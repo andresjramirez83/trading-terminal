@@ -1531,6 +1531,8 @@ export class ChartEngine {
     this.studyRenderer.render({
       canonicalStructure,
       classifiedLiquidity:this.getClassifiedLiquidity(canonicalStructure),
+      premarketTimeframe:String(this.timeframe??""),
+      premarketLevels:this.externalLiquidityLevels,
       bars:this.bars,
       settings:this.chartSettings,
     });

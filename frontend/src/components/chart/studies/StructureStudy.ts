@@ -998,7 +998,7 @@ function calculateUnifiedStructure(bars: CleanBar[], settings: StructureStudySet
 }
 
 function calculateSignificantLevelBreaks(bars:CleanBar[],settings:StructureStudySettings,existing:StructureStudyLine[]):StructureStudyLine[]{
-  const pivots=detectStructurePivots(bars,settings.majorSwingStrength,settings.priceSource);
+  const indices=new Map(bars.map((bar,i)=>[Number(bar.time),i])); const pivots:StructurePivot[]=[]; for(const line of existing){if(line.layer!=="major"||line.pending||!["mH","mL","mHH","mLH","mHL","mLL"].includes(line.label)) continue; const index=indices.get(Number(line.pointTime)); const confirmationIndex=indices.get(Number(line.confirmationTime)); if(index===undefined||confirmationIndex===undefined) continue; pivots.push({index,confirmationIndex,side:line.side,price:line.price});} pivots.sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
   const result:StructureStudyLine[]=[];
   const pending:StructurePivot[]=[];
   const eps=1e-9;
@@ -1012,9 +1012,9 @@ function calculateSignificantLevelBreaks(bars:CleanBar[],settings:StructureStudy
     for(const side of ["high","low"] as const){
       const crossed=pending.filter(p=>p.side===side && (side==="high"?close>p.price+eps:close<p.price-eps));
       if(!crossed.length) continue;
-      const chosen=crossed.reduce((best,p)=>side==="high"?(p.price>best.price?p:best):(p.price<best.price?p:best));
+      const protectedPivots=pending.filter(p=>p.side===side); const chosen=protectedPivots.reduce((best,p)=>side==="high"?(p.price>best.price?p:best):(p.price<best.price?p:best));
       for(let j=pending.length-1;j>=0;j--) if(crossed.includes(pending[j])) pending.splice(j,1);
-      const startTime=bars[chosen.index].time as Time;
+      if(!crossed.includes(chosen)) continue; const startTime=bars[chosen.index].time as Time;
       const pointTime=bars[t].time as Time;
       const alreadyMarked=existing.some(line=>!line.pending && line.layer!=="internal" && line.side===side && (line.label.endsWith("CHoCH") || line.label.endsWith("BOS")) && Math.abs(line.price-chosen.price)<=eps && Number(line.pointTime)<=Number(pointTime) && (Number(line.startTime)===Number(startTime) || Number(line.pointTime)===Number(pointTime)));
       if(alreadyMarked) continue;

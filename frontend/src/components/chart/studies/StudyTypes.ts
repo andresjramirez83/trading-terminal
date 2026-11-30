@@ -20,6 +20,8 @@ export type StudyMarkerPoint = {
 
 export type StudyRenderContext = {
   classifiedLiquidity?:ClassifiedLiquidityAnalysis|null;
+  premarketTimeframe?:string;
+  premarketLevels?:import("../analysis/LiquiditySweepEngine").ExternalLiquidityLevel[];
   canonicalStructure?: ReturnType<typeof buildCanonicalStructureSnapshot>;
   bars: CleanBar[];
   settings: ChartSettings;

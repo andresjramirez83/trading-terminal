@@ -16,7 +16,7 @@ import {
   buildCanonicalStructureSnapshot,
   type StructureStudyLine,
 } from "./StructureStudy";
-import { analyzeLiquidity, canonicalLiquidityStructure, summarizeClassifiedLiquidity, type ClassifiedLiquidityAnalysis, type LiquidityEvent } from "../analysis/LiquiditySweepEngine";
+import { analyzeLiquidity, canonicalLiquidityStructure, summarizeClassifiedLiquidity, buildSessionLiquidityLevels, type ClassifiedLiquidityAnalysis, type LiquidityEvent } from "../analysis/LiquiditySweepEngine";
 
 import {
   buildSmartSwingFailures,
@@ -1310,6 +1310,40 @@ export class StudyRenderer {
       };
       const last=bars.at(-1);
       const right=last?timeScale.timeToCoordinate(last.time as Time):null;
+      if(last&&right!==null&&this.latestContext){
+        const tf=this.latestContext.premarketTimeframe?.toLowerCase()??"";
+        const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600};
+        const duration=seconds[tf];
+        const asOf=Number(last.time);
+        if(duration&&Number.isFinite(asOf)){
+          const clock=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+          const minuteAt=(time:number)=>{const p=clock.formatToParts(new Date(time*1000));return Number(p.find(v=>v.type==="hour")?.value)*60+Number(p.find(v=>v.type==="minute")?.value);};
+          const recent=bars.filter(b=>Number(b.time)>=asOf-86400&&b.volume>0);
+          const local=duration<=1800?buildSessionLiquidityLevels(recent,duration,asOf,true):[];
+          const levels=new Map([...local,...(this.latestContext.premarketLevels??[])].filter(v=>v.availableAt<=asOf&&(v.label==="PMH"||v.label==="PML")).map(v=>[v.id,v]));
+          const color="#cbd5e1";
+          for(const level of levels.values()){
+            const minute=minuteAt(level.availableAt);
+            const developing=minute<570;
+            const sessionEnd=level.availableAt+(1200-minute)*60;
+            if(developing&&asOf>=level.availableAt+(570-minute)*60) continue;
+            const start=developing?level.availableAt-(minute-240)*60:level.availableAt;
+            const first=bars.find(b=>Number(b.time)>=start&&Number(b.time)<sessionEnd);
+            const final=bars.slice().reverse().find(b=>Number(b.time)>=start&&Number(b.time)<sessionEnd);
+            if(!first||!final) continue;
+            const x=timeScale.timeToCoordinate(first.time as Time);
+            const endX=timeScale.timeToCoordinate(final.time as Time);
+            const y=this.series.priceToCoordinate(level.price);
+            if(x===null||endX===null||y===null) continue;
+            const left=Math.max(0,x),end=Math.min(viewportWidth,endX);
+            if(end<=left) continue;
+            const line=document.createElement("div");
+            Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"1px dotted "+color,pointerEvents:"none",opacity:"0.9"});
+            fragment.appendChild(line);
+            drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":""),color);
+          }
+        }
+      }
       for(const pool of this.classifiedLiquidity.potentialStopHunts.slice(-20)){
         const first=bars[pool.firstTouchIndex];
         if(!first||right===null) continue;

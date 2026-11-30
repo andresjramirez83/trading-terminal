@@ -700,8 +700,8 @@ export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonl
   return result;
 }
 
-export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:number,asOf:number):ExternalLiquidityLevel[]{
-  if(![60,300,900].includes(barSeconds) || !Number.isFinite(asOf)) return [];
+export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:number,asOf:number,displayPremarket=false):ExternalLiquidityLevel[]{
+  if(!(displayPremarket?[60,300,900,1800]:[60,300,900]).includes(barSeconds) || !Number.isFinite(asOf)) return [];
   const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
   const sessions=[{key:"PM",start:240,end:570,high:"PMH",low:"PML",open:"PMO"},{key:"RTH",start:570,end:960,high:"RTH H",low:"RTH L",open:"RTH O"},{key:"AH",start:960,end:1200,high:"AH H",low:"AH L",open:"AHO"}];
   type SessionGroup={key:string;config:typeof sessions[number];firstMinute:number;lastMinute:number;firstTime:number;lastTime:number;open:number;high:number;low:number};
@@ -732,6 +732,12 @@ export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:
   for(const g of groups.values()){
     if(g.firstMinute===g.config.start){
       levels.push({id:g.key+":open",label:g.config.open,source:"session-open",price:g.open,availableAt:g.firstTime+barSeconds});
+    }
+    if(displayPremarket&&g.config.key==="PM"&&g.firstMinute===g.config.start&&asOf<g.firstTime+(g.config.end-g.firstMinute)*60){
+      const availableAt=g.lastTime+barSeconds;
+      levels.push({id:g.key+":high",label:"PMH",source:"session-high-low",price:g.high,availableAt,side:"buy-side"});
+      levels.push({id:g.key+":low",label:"PML",source:"session-high-low",price:g.low,availableAt,side:"sell-side"});
+      continue;
     }
     if(g.firstMinute!==g.config.start || g.lastMinute+barSeconds/60!==g.config.end) continue;
     const availableAt=g.lastTime+barSeconds;
