@@ -1310,7 +1310,8 @@ export class StudyRenderer {
       };
       const last=bars.at(-1);
       const right=last?timeScale.timeToCoordinate(last.time as Time):null;
-      if(last&&right!==null&&this.latestContext){
+      const liquiditySourceColor=(level:{source:string;label:string}):string=>{const label=level.label.toUpperCase(); if(label.startsWith("PM"))return "#ffffff"; if(label.startsWith("AH"))return "#fb923c"; if(label.startsWith("RTH"))return "#cbd5e1"; if(level.source==="previous-week"||label.startsWith("1W"))return "#c084fc"; if(level.source==="previous-day")return "#7dd3fc"; if(label.startsWith("1D"))return "#2563eb"; if(label.startsWith("4H"))return "#22d3ee"; if(label.startsWith("1H"))return "#60a5fa"; if(label.startsWith("15M"))return "#eab308"; return "#94a3b8";};
+      const displayedPremarketIds=new Set<string>(); if(last&&right!==null&&this.latestContext){
         const tf=this.latestContext.premarketTimeframe?.toLowerCase()??"";
         const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600};
         const duration=seconds[tf];
@@ -1321,7 +1322,7 @@ export class StudyRenderer {
           const recent=bars.filter(b=>Number(b.time)>=asOf-86400&&b.volume>0);
           const local=duration<=1800?buildSessionLiquidityLevels(recent,duration,asOf,true):[];
           const levels=new Map([...local,...(this.latestContext.premarketLevels??[])].filter(v=>v.availableAt<=asOf&&(v.label==="PMH"||v.label==="PML")).map(v=>[v.id,v]));
-          const color="#cbd5e1";
+          const color=liquiditySourceColor({source:"session-high-low",label:"PMH"});
           for(const level of levels.values()){
             const minute=minuteAt(level.availableAt);
             const developing=minute<570;
@@ -1338,9 +1339,9 @@ export class StudyRenderer {
             const left=Math.max(0,x),end=Math.min(viewportWidth,endX);
             if(end<=left) continue;
             const line=document.createElement("div");
-            Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"1px dotted "+color,pointerEvents:"none",opacity:"0.9"});
+            Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none",opacity:"0.9"});
             fragment.appendChild(line);
-            drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":""),color);
+            displayedPremarketIds.add(level.id); drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":""),color);
           }
         }
       }
@@ -1358,14 +1359,7 @@ export class StudyRenderer {
         fragment.appendChild(line);
         drawLabel(Math.max(35,Math.min(viewportWidth-35,(left+end)/2)),y+(pool.side==="buy-side"?-10:10),"pSH x"+pool.touches,color);
       }
-      const liquiditySourceColor=(level:{source:string;label:string}):string=>{
-        if(level.source==="previous-week"||level.label.startsWith("1W")) return "#c084fc";
-        if(level.source==="previous-day"||level.label.startsWith("1D")) return "#60a5fa";
-        if(level.label==="PMH"||level.label==="PML"||level.label==="PMO") return "#ffffff"; if(level.source==="session-high-low"||level.source==="session-open") return "#cbd5e1";
-        if(level.label.startsWith("4H")) return "#22d3ee";
-        if(level.label.startsWith("1H")) return "#3b82f6"; if(level.label.startsWith("15M")) return "#eab308";
-        return "#94a3b8";
-      };
+
       const liquidityView=summarizeClassifiedLiquidity(bars,this.classifiedLiquidity);
       const completed=bars[bars.length-2];
       if(completed&&right!==null){
@@ -1374,10 +1368,10 @@ export class StudyRenderer {
         type Target=ReturnType<typeof buildDynamicLiquidityTargets>[number];
         type Segment={target:Target;start:number;end:number};
         const active=new Map<string,Segment>();
-        const segments:Segment[]=[];
+        const segments:Segment[]=[]; const persistent=new Map<string,Target>(); const records=new Map(snapshot.externalLevels.map(r=>[r.level.id,r]));
         const lastClosed=bars.length-2;
         for(let i=Math.max(0,lastClosed-239);i<=lastClosed;i++){
-          const targets=buildDynamicLiquidityTargets(bars,snapshot,i);
+          const targets=buildDynamicLiquidityTargets(bars,snapshot,i); const asOf=Number(bars[i].time); for(const target of targets){const r=target.record; if((r.level.source==="previous-day"||r.level.source==="previous-week")&&r.status==="untouched")persistent.set(r.level.id,target);} for(const [id,target] of persistent){const r=records.get(id); if(!r||(r.breachIndex!==undefined&&r.breachIndex<=i)||snapshot.externalLevels.some(v=>v.level.label===r.level.label&&v.level.availableAt>r.level.availableAt&&v.level.availableAt<=asOf)){persistent.delete(id);continue;} if(!targets.some(v=>v.record.level.id===id))targets.push(target);}
           const keys=new Set<string>();
           for(const target of targets){
             const key=target.record.level.id+":"+target.reason;
@@ -1388,8 +1382,8 @@ export class StudyRenderer {
           for(const key of active.keys()){if(!keys.has(key))active.delete(key);}
         }
         for(const segment of segments){
-          const {record:target,reason}=segment.target;
-          const first=bars[segment.start],final=bars[segment.end];
+          const {record:target,reason}=segment.target; if(displayedPremarketIds.has(target.level.id))continue;
+          const first=bars[segment.start],final=bars[Math.min(segment.end+1,bars.length-1)];
           if(!first||!final)continue;
           const x=timeScale.timeToCoordinate(first.time as Time);
           const endX=timeScale.timeToCoordinate(final.time as Time);
@@ -1398,11 +1392,11 @@ export class StudyRenderer {
           const ongoing=segment.end===bars.length-1;
           const left=Math.max(0,x),end=Math.min(viewportWidth,ongoing?viewportWidth:endX);
           if(end<=left)continue;
-          const color=liquiditySourceColor(target.level);
+          if(!ongoing&&end-left<65&&target.level.source!=="previous-day"&&target.level.source!=="previous-week")continue; const color=liquiditySourceColor(target.level);
           const line=document.createElement("div");
-          Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"1px dotted "+color,pointerEvents:"none",opacity:ongoing?"0.95":"0.55"});
+          Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none",opacity:ongoing?"1":"0.75"});
           fragment.appendChild(line);
-          if(ongoing||end-left>65)drawLabel(Math.max(45,Math.min(viewportWidth-55,end-40)),y-10,reason+" "+target.level.label,color);
+          drawLabel(Math.max(45,Math.min(viewportWidth-55,end-40)),y-10,reason+" "+target.level.label,color);
         }
       }
       const meaningfulSweeps=liquidityView.meaningfulSweeps; for(const event of meaningfulSweeps.slice(-80)){
