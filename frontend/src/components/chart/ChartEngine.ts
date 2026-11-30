@@ -1510,7 +1510,7 @@ export class ChartEngine {
   }
 
   private getClassifiedLiquidity(structure:ReturnType<typeof buildCanonicalStructureSnapshot>):ClassifiedLiquidityAnalysis|null {
-    if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="1") return null;
+    if(new URLSearchParams(window.location.search).get("liquidityPreview")==="0") return null;
     const cached=this.liquiditySnapshotCache;
     if(cached&&cached.structure===structure&&cached.levels===this.externalLiquidityLevels) return cached.result;
     const minutes:Record<string,number>={"1m":1,"5m":5,"15m":15,"30m":30,"1h":60,"4h":240,"1d":1440,"1w":10080};

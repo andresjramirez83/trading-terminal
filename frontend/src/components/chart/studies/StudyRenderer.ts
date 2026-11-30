@@ -828,7 +828,7 @@ export class StudyRenderer {
       : [];
     const consolidationIndices = new Map(consolidationBars.map((bar,index) => [bar.time,index] as const));
     const isMinorConsolidationEvent=(index:number,origin:number,price:number,confirmation:number=index):boolean=>{
-      if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="1") return false;
+      if(new URLSearchParams(window.location.search).get("liquidityPreview")==="0") return false;
       const bar=consolidationBars[index];
       if(!bar||!Number.isFinite(price)) return false;
       return consolidationRanges.some(pattern=>{

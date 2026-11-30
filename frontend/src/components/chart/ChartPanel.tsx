@@ -2320,7 +2320,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         snapshot.currentBar != null;
 
       engine.setMarketContext(symbol, timeframe);
-      if(new URLSearchParams(window.location.search).get("liquidityPreview")==="1") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
+      if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="0") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
       if (movedForwardOne && snapshot.currentBar) {
         engine.updateBar(snapshot.currentBar);
       } else {
@@ -2397,7 +2397,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           if (cancelled) return;
 
           engine.setMarketContext(symbol, timeframe);
-          if(new URLSearchParams(window.location.search).get("liquidityPreview")==="1") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
+          if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="0") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
           engine.setBars(snapshot.visibleBars);
           replayIndexRef.current = snapshot.currentIndex;
           drawingEngineRef.current?.setWorkspace(symbol, timeframe);
@@ -2492,7 +2492,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             engine.fitContent();
           }
           historyAlreadyApplied = true;
-          if(!liquidityStarted && marketDataMode==="live" && new URLSearchParams(window.location.search).get("liquidityPreview")==="1"){
+          if(!liquidityStarted && marketDataMode==="live" && new URLSearchParams(window.location.search).get("liquidityPreview")!=="0"){
             liquidityStarted=true;
             const refreshLiquidity=async()=>{
               if(cancelled||controller.signal.aborted||liquidityBusy) return;
