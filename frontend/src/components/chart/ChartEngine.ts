@@ -233,10 +233,10 @@ function getEasternMinutes(time: Time): number | null {
 }
 
 const SESSION_WEEKDAY_FORMATTER = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",weekday:"short"});
-function getSessionBandKey(time: Time): ChartSessionBandKey | null {
+function getSessionBandKey(time: Time): ChartSessionBandKey | "closed" | null {
   if(typeof time !== "number" || !Number.isFinite(time)) return null;
   const weekday = SESSION_WEEKDAY_FORMATTER.format(new Date(time * 1000));
-  if(weekday === "Sat" || weekday === "Sun") return null;
+  if(weekday === "Sat" || weekday === "Sun") return "closed";
   const minutes = getEasternMinutes(time);
   if (minutes == null) return null;
 
@@ -244,15 +244,15 @@ function getSessionBandKey(time: Time): ChartSessionBandKey | null {
   if (minutes >= 9 * 60 + 30 && minutes < 16 * 60) return "regular";
   if (minutes >= 16 * 60 && minutes < 20 * 60) return "afterHours";
 
-  return null;
+  return "closed";
 }
 
 function getSessionBandColor(
-  key: ChartSessionBandKey,
+  key: ChartSessionBandKey | "closed",
   opacity: number,
 ): string {
   if (key === "premarket") return `rgba(59, 130, 246, ${opacity})`;
-  if (key === "regular") return `rgba(255, 255, 255, ${opacity * 0.45})`;
+  if (key === "regular") return "transparent"; if (key === "closed") return `rgba(192, 192, 192, ${opacity})`;
   return `rgba(168, 85, 247, ${opacity})`;
 }
 
@@ -510,7 +510,7 @@ export class ChartEngine {
       layout: {
         background: {
           type: ColorType.Solid,
-          color: "#111315",
+          color: "#000000",
         },
         textColor: "#d0d0d0",
       },
@@ -1556,12 +1556,12 @@ export class ChartEngine {
     this.sessionOverlay.replaceChildren();
   }
 
-  private isSessionBandEnabled(key: ChartSessionBandKey): boolean {
+  private isSessionBandEnabled(key: ChartSessionBandKey | "closed"): boolean {
     const settings = this.chartSettings.sessionBands;
 
     if (!settings.enabled) return false;
     if (key === "premarket") return settings.premarket;
-    if (key === "regular") return settings.regular;
+    if (key === "regular") return settings.regular; if (key === "closed") return true;
     return settings.afterHours;
   }
 
@@ -1570,7 +1570,7 @@ export class ChartEngine {
 
     this.clearSessionBands();
 
-    if (!settings.enabled || !this.bars.length) return;
+    if (!settings.enabled || !this.bars.length || !/^\d+(m|min|h|hour)$/i.test(String(this.timeframe))) return;
 
     const timeScale = this.chart.timeScale();
     const points = this.bars
@@ -1584,7 +1584,7 @@ export class ChartEngine {
 
         return { x, key };
       })
-      .filter(Boolean) as Array<{ x: number; key: ChartSessionBandKey }>;
+      .filter(Boolean) as Array<{ x: number; key: ChartSessionBandKey | "closed" }>;
 
     if (!points.length) return;
     const halfSpacing = timeScale.options().barSpacing / 2;
@@ -1593,7 +1593,7 @@ export class ChartEngine {
     const segments: Array<{
       left: number;
       right: number;
-      key: ChartSessionBandKey;
+      key: ChartSessionBandKey | "closed";
     }> = [];
 
     for (let index = 0; index < points.length; index += 1) {
