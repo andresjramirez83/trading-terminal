@@ -232,7 +232,11 @@ function getEasternMinutes(time: Time): number | null {
   return normalizedHour * 60 + minute;
 }
 
+const SESSION_WEEKDAY_FORMATTER = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",weekday:"short"});
 function getSessionBandKey(time: Time): ChartSessionBandKey | null {
+  if(typeof time !== "number" || !Number.isFinite(time)) return null;
+  const weekday = SESSION_WEEKDAY_FORMATTER.format(new Date(time * 1000));
+  if(weekday === "Sat" || weekday === "Sun") return null;
   const minutes = getEasternMinutes(time);
   if (minutes == null) return null;
 
@@ -1583,6 +1587,8 @@ export class ChartEngine {
       .filter(Boolean) as Array<{ x: number; key: ChartSessionBandKey }>;
 
     if (!points.length) return;
+    const halfSpacing = timeScale.options().barSpacing / 2;
+    if (!Number.isFinite(halfSpacing) || halfSpacing <= 0) return;
 
     const segments: Array<{
       left: number;
@@ -1592,21 +1598,12 @@ export class ChartEngine {
 
     for (let index = 0; index < points.length; index += 1) {
       const current = points[index];
-      const previous = points[index - 1];
-      const next = points[index + 1];
-
-      const left =
-        previous != null
-          ? (previous.x + current.x) / 2
-          : current.x - Math.max(2, next ? Math.abs(next.x - current.x) / 2 : 4);
-      const right =
-        next != null
-          ? (current.x + next.x) / 2
-          : current.x + Math.max(2, previous ? Math.abs(current.x - previous.x) / 2 : 4);
+      const left = current.x - halfSpacing;
+      const right = current.x + halfSpacing;
 
       const last = segments[segments.length - 1];
 
-      if (last && last.key === current.key && Math.abs(left - last.right) <= 2) {
+      if (last && last.key === current.key && Math.abs(left - last.right) <= Math.min(0.01, halfSpacing / 4)) {
         last.right = right;
       } else {
         segments.push({
