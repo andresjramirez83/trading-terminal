@@ -13,7 +13,7 @@ export type StructureLineSide = "high" | "low";
 
 export type StructureLayer = "external" | "internal" | "major";
 
-export type StructureLabel = "HL Break" | "LH Break" | "dHH" | "dLL" | "mdHH" | "mdLL" | "idHH" | "idLL" | "mH" | "mL" | "mHH" | "mHL" | "mLH" | "mLL" | "mEQH" | "mEQL" | "mBOS" | "mCHoCH" | "mpHH" | "mpHL" | "mpLH" | "mpLL" | "ipHH" | "ipHL" | "ipLH" | "ipLL" | "pEQH" | "pEQL" | "mpEQH" | "mpEQL" | "ipEQH" | "ipEQL" | "pHH" | "pLL" | "pHL" | "pLH" | MarketStructurePointType | PendingMarketStructurePointType | "H" | "L" | "iH" | "iL" | "iHH" | "iHL" | "iLH" | "iLL" | "EQH" | "EQL" | "iEQH" | "iEQL" | "BOS" | "CHoCH" | "iBOS" | "iCHoCH";
+export type StructureLabel = "TH Break" | "TL Break" | "HL Break" | "LH Break" | "dHH" | "dLL" | "mdHH" | "mdLL" | "idHH" | "idLL" | "mH" | "mL" | "mHH" | "mHL" | "mLH" | "mLL" | "mEQH" | "mEQL" | "mBOS" | "mCHoCH" | "mpHH" | "mpHL" | "mpLH" | "mpLL" | "ipHH" | "ipHL" | "ipLH" | "ipLL" | "pEQH" | "pEQL" | "mpEQH" | "mpEQL" | "ipEQH" | "ipEQL" | "pHH" | "pLL" | "pHL" | "pLH" | MarketStructurePointType | PendingMarketStructurePointType | "H" | "L" | "iH" | "iL" | "iHH" | "iHL" | "iLH" | "iLL" | "EQH" | "EQL" | "iEQH" | "iEQL" | "BOS" | "CHoCH" | "iBOS" | "iCHoCH";
 
 export interface StructureStudyLine {
   id: string;
@@ -699,6 +699,9 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
   const eps = 1e-9;
   let high: StructurePivot | undefined;
   let low: StructurePivot | undefined;
+  let lastQualifiedHigh: StructurePivot | undefined;
+  let lastQualifiedLow: StructurePivot | undefined;
+  const hasUnpairedExtreme = (anchor: StructurePivot | undefined, previous: StructurePivot | undefined, candidate: StructurePivot): boolean => !!anchor && anchor.index < candidate.index && (!previous || anchor.index > previous.index);
   let bias: -1 | 0 | 1 = 0;
   let protectedPivot: StructurePivot | undefined;
   let continuation: StructurePivot | undefined;
@@ -758,10 +761,11 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
             continue;
           }
         }
-        if (label === "LH" && blockedByRejectedExtreme(rejectedLowIndex, p.index)) continue;
+        if (label === "LH" && (!hasUnpairedExtreme(lastQualifiedLow, high, p) || blockedByRejectedExtreme(rejectedLowIndex, p.index))) continue;
         if (label === "HH") rejectedHighIndex = -1;
         setStructurePoint(lines,bars,settings,p,label,"external",t);
         high=p;
+        if (label === "H" || label === "HH") lastQualifiedHigh=p;
       } else {
         const label: StructureLabel = !low ? "L" : Math.abs(p.price-low.price)<=eps ? "EQL" : p.price>low.price ? "HL" : "LL";
 
@@ -791,10 +795,11 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
             continue;
           }
         }
-        if (label === "HL" && blockedByRejectedExtreme(rejectedHighIndex, p.index)) continue;
+        if (label === "HL" && (!hasUnpairedExtreme(lastQualifiedHigh, low, p) || blockedByRejectedExtreme(rejectedHighIndex, p.index))) continue;
         if (label === "LL") rejectedLowIndex = -1;
         setStructurePoint(lines,bars,settings,p,label,"external",t);
         low=p;
+        if (label === "L" || label === "LL") lastQualifiedLow=p;
       }
     }
     const close=bars[t].close;
@@ -813,6 +818,10 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
     if (protectedPivot && (bias===1 ? close<protectedPivot.price-eps : close>protectedPivot.price+eps)) {
       emitStructureBreak(lines,bars,settings,protectedPivot,"external",t,true);
       bias=bias===1 ? -1 : 1;
+      lastQualifiedHigh=bias===1 ? high : undefined;
+      lastQualifiedLow=bias===-1 ? low : undefined;
+      rejectedHighIndex=-1;
+      rejectedLowIndex=-1;
       protectedPivot=bias===1 ? low : high;
       continuation=bias===1 ? high : low;
       continuationBroken=bias===1 ? close>continuation.price+eps : close<continuation.price-eps;
@@ -988,10 +997,38 @@ function calculateUnifiedStructure(bars: CleanBar[], settings: StructureStudySet
   return lines;
 }
 
-export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Partial<StructureStudySettings>): StructureStudyLine[] {
-  const settings = normalizeStructureStudySettings(settingsInput);
-  if (!settings.enabled || bars.length < 4) return [];
+function calculateSignificantLevelBreaks(bars:CleanBar[],settings:StructureStudySettings,existing:StructureStudyLine[]):StructureStudyLine[]{
+  const pivots=detectStructurePivots(bars,settings.majorSwingStrength,settings.priceSource);
+  const result:StructureStudyLine[]=[];
+  const pending:StructurePivot[]=[];
+  const eps=1e-9;
+  let cursor=0;
+  for(let t=0;t<bars.length-1;t++){
+    while(cursor<pivots.length && pivots[cursor].confirmationIndex<=t){
+      const pivot=pivots[cursor++];
+      if(!pending.some(p=>p.side===pivot.side && Math.abs(p.price-pivot.price)<=eps)) pending.push(pivot);
+    }
+    const close=bars[t].close;
+    for(const side of ["high","low"] as const){
+      const crossed=pending.filter(p=>p.side===side && (side==="high"?close>p.price+eps:close<p.price-eps));
+      if(!crossed.length) continue;
+      const chosen=crossed.reduce((best,p)=>side==="high"?(p.price>best.price?p:best):(p.price<best.price?p:best));
+      for(let j=pending.length-1;j>=0;j--) if(crossed.includes(pending[j])) pending.splice(j,1);
+      const startTime=bars[chosen.index].time as Time;
+      const pointTime=bars[t].time as Time;
+      const alreadyMarked=existing.some(line=>!line.pending && line.layer!=="internal" && line.side===side && (line.label.endsWith("CHoCH") || line.label.endsWith("BOS")) && Math.abs(line.price-chosen.price)<=eps && Number(line.pointTime)<=Number(pointTime) && (Number(line.startTime)===Number(startTime) || Number(line.pointTime)===Number(pointTime)));
+      if(alreadyMarked) continue;
+      result.push({id:"significant-break-"+side+"-"+String(startTime),layer:"major",side,label:side==="high"?"TH Break":"TL Break",price:chosen.price,pointTime,confirmationTime:pointTime,startTime,endTime:pointTime,color:side==="high"?settings.bullishHighColor:settings.bearishLowColor,lineWidth:2,lineStyle:"dashed",pending:false});
+    }
+  }
+  return result;
+}
+
+export function buildCanonicalStructureLines(bars: CleanBar[], settingsInput?: Partial<StructureStudySettings>): StructureStudyLine[] {
+  const settings = normalizeStructureStudySettings({...settingsInput,enabled:true,showPending:true});
+  if (bars.length < 4) return [];
   const lines = [...calculateIndependentStructure(bars, settings, "major", settings.majorSwingStrength), ...calculateIndependentStructure(bars, settings, "external", settings.swingStrength), ...calculateIndependentStructure(bars, settings, "internal", settings.internalSwingStrength)];
+  lines.push(...calculateSignificantLevelBreaks(bars,settings,lines));
   const externalPivots = lines.filter(line => line.layer === "external" && !line.pending && !line.label.endsWith("BOS") && !line.label.endsWith("CHoCH")).sort((a,b) => Number(a.pointTime)-Number(b.pointTime));
   for (let i=0; i<externalPivots.length-1; i++) {
     const current=externalPivots[i];
@@ -1012,6 +1049,15 @@ export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Parti
       break;
     }
   }
+  return lines;
+}
+
+// Presentation only. Never use display-filtered lines as structural intelligence.
+export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Partial<StructureStudySettings>, canonicalLines?: readonly StructureStudyLine[]): StructureStudyLine[] {
+  const settings = normalizeStructureStudySettings(settingsInput);
+  if (!settings.enabled || bars.length < 4) return [];
+  const lines = (canonicalLines ?? buildCanonicalStructureLines(bars,settings)).map(line=>({...line}));
+  const externalPivots = lines.filter(line => line.layer === "external" && !line.pending && !line.label.endsWith("BOS") && !line.label.endsWith("CHoCH")).sort((a,b) => Number(a.pointTime)-Number(b.pointTime));
   const visible = lines.filter(line => {
     if (line.layer === "major" && !settings.showMajor) return false;
     if (line.layer === "internal" && !settings.showInternal) return false;
@@ -1053,8 +1099,9 @@ export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Parti
   };
 
   const selected = [
+    ...selectHistoricalLevels(visible.filter(line=>line.layer==="major" && line.label.endsWith(" Break")),settings.maxMajorLevels),
     ...selectHistoricalLevels(
-      visible.filter(line => line.layer === "major"),
+      visible.filter(line => line.layer === "major" && !line.label.endsWith(" Break")),
       settings.maxMajorLevels
     ),
     ...visible.filter(
@@ -1090,4 +1137,60 @@ export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Parti
     const distance = Math.abs((positions.get(Number(other.pointTime)) ?? -100) - (positions.get(Number(line.pointTime)) ?? -200));
     return sameCandle || (distance<=1 && (line.layer === "internal" || Math.abs(other.price-line.price)<=1e-9));
   }));
+}
+
+export function buildCanonicalStructureSnapshot(bars:CleanBar[],settingsInput?:Partial<StructureStudySettings>){
+  const settings=normalizeStructureStudySettings(settingsInput);
+  const lines=buildCanonicalStructureLines(bars,settings);
+  const indices=new Map(bars.map((bar,index)=>[Number(bar.time),index] as const));
+  const isBreak=(line:StructureStudyLine)=>line.label.endsWith("BOS")||line.label.endsWith("CHoCH")||line.label.endsWith(" Break");
+  const points=lines.filter(line=>!isBreak(line)).flatMap(line=>{
+    const index=indices.get(Number(line.pointTime));
+    const confirmationIndex=indices.get(Number(line.confirmationTime));
+    if(index===undefined||confirmationIndex===undefined)return [];
+    const bar=bars[index];
+    return [{id:line.id,label:line.label,layer:line.layer??"external",side:line.side,index,confirmationIndex,pointTime:line.pointTime,confirmationTime:line.confirmationTime,price:line.price,wickPrice:line.side==="high"?bar.high:bar.low,bodyPrice:line.side==="high"?Math.max(bar.open,bar.close):Math.min(bar.open,bar.close),pending:line.pending}];
+  });
+  const breaks=lines.filter(isBreak).flatMap(line=>{
+    const index=indices.get(Number(line.pointTime));
+    const referenceIndex=indices.get(Number(line.startTime));
+    if(index===undefined||referenceIndex===undefined)return [];
+    return [{id:line.id,label:line.label,layer:line.layer??"external",side:line.side,price:line.price,index,referenceIndex,time:line.pointTime,referenceTime:line.startTime}];
+  });
+  return {lines,points,confirmedPoints:points.filter(p=>!p.pending),pendingPoints:points.filter(p=>p.pending),breaks,asOfIndex:bars.length-2};
+}
+
+export function summarizeCanonicalMarketStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>){
+  const points=snapshot.confirmedPoints.filter(p=>p.layer==="external" && p.confirmationIndex<=snapshot.asOfIndex).sort((a,b)=>a.index-b.index);
+  const breaks=snapshot.breaks.filter(b=>b.layer==="external" && b.index<=snapshot.asOfIndex && (b.label==="BOS" || b.label==="CHoCH")).sort((a,b)=>a.index-b.index);
+  const high=points.filter(p=>p.side==="high").at(-1);
+  const low=points.filter(p=>p.side==="low").at(-1);
+  const latest=breaks.at(-1);
+  const trend:"bullish"|"bearish"|"neutral"=latest?(latest.side==="high"?"bullish":"bearish"):"neutral";
+  let continuationCount=0;
+  if(latest){
+    for(let i=breaks.length-1;i>=0;i--){
+      if(breaks[i].side!==latest.side) break;
+      continuationCount++;
+      if(breaks[i].label==="CHoCH") break;
+    }
+  }
+  const adjustment=Math.min(20,continuationCount*5);
+  const strength=trend==="bullish"?65+adjustment:trend==="bearish"?35-adjustment:50;
+  return {
+    trend,
+    bos:latest?.label==="BOS" && latest.index===snapshot.asOfIndex,
+    choch:latest?.label==="CHoCH" && latest.index===snapshot.asOfIndex,
+    higherHighs:high?.label==="HH",
+    higherLows:low?.label==="HL",
+    lowerHighs:high?.label==="LH",
+    lowerLows:low?.label==="LL",
+    swingHigh:high?.price,
+    swingLow:low?.price,
+    lastSwingHigh:high?.price,
+    lastSwingLow:low?.price,
+    bullishCount:trend==="bullish"?continuationCount:0,
+    bearishCount:trend==="bearish"?continuationCount:0,
+    strength
+  };
 }

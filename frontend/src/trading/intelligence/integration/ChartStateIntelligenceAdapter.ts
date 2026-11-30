@@ -12,8 +12,8 @@ import type { Time } from "lightweight-charts";
 
 import type { ChartState } from "../../../components/chart/ChartState";
 import type { CleanBar } from "../../../components/chart/ChartTypes";
-import { analyzeLiquidity } from "../../../components/chart/analysis/LiquiditySweepEngine";
-import { buildMarketStructure } from "../../../components/chart/analysis/MarketStructureEngine";
+import { analyzeLiquidity, canonicalLiquidityStructure, summarizeClassifiedLiquidity } from "../../../components/chart/analysis/LiquiditySweepEngine";
+import { buildCanonicalStructureSnapshot } from "../../../components/chart/studies/StructureStudy";
 import type {
   IntelligenceConsumer,
   MarketIntelligenceReport,
@@ -300,12 +300,8 @@ export function buildMarketIntelligenceRequestFromChartState(
     averageVolume > 0
       ? lastBar.volume / averageVolume
       : undefined);
-  const automaticStructure = buildMarketStructure(chartState.bars);
-  const liquidity = analyzeLiquidity(chartState.bars, {
-    swingHigh: chartState.structure.lastSwingHigh ?? chartState.structure.swingHigh,
-    swingLow: chartState.structure.lastSwingLow ?? chartState.structure.swingLow,
-    points: automaticStructure.points,
-  });
+  const canonicalStructure = chartState.canonicalStructure ?? buildCanonicalStructureSnapshot(chartState.bars);
+  const liquidity = chartState.classifiedLiquidity ? summarizeClassifiedLiquidity(chartState.bars,chartState.classifiedLiquidity) : analyzeLiquidity(chartState.bars,canonicalLiquidityStructure(canonicalStructure));
   const liquidityEvent = liquidity.latestEvent;
   const structureDirection = normalizeDirection(chartState.structure.trend);
   const structureScore = intelligenceStructureScore(
@@ -484,6 +480,11 @@ export function buildMarketIntelligenceRequestFromChartState(
             eventBarIndex: liquidityEvent?.barIndex,
             eventSource: liquidityEvent?.source,
             poolCount: liquidity.pools.length,
+          classificationMode: chartState.classifiedLiquidity ? "classified" : "legacy",
+          potentialStopHunts: chartState.classifiedLiquidity?.potentialStopHunts.map(pool=>({side:pool.side,price:pool.price,touches:pool.touches})),
+          latestStopHunt: chartState.classifiedLiquidity?.stopHunts.at(-1),
+          latestExternalSweep: chartState.classifiedLiquidity?.liquiditySweeps.at(-1),
+          latestExternalBreak: chartState.classifiedLiquidity?.externalBreaks.at(-1),
           },
           previousBar: priorBar
             ? {

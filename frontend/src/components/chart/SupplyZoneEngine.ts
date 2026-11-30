@@ -3,10 +3,7 @@
 import type { UTCTimestamp, Time } from "lightweight-charts";
 import type { Candle } from "../../types/market";
 import type { CleanBar, RectangleModel } from "./ChartTypes";
-import {
-  buildMarketStructure,
-  type MarketStructureResult,
-} from "./analysis/MarketStructureEngine";
+import { buildCanonicalStructureSnapshot } from "./studies/StructureStudy";
 
 export interface SupplyZone extends RectangleModel {
   candleTime: UTCTimestamp;
@@ -28,7 +25,7 @@ export interface AutomaticSupplyZone {
 
 export interface AutomaticSupplyZoneOptions {
   maxZones?: number;
-  structure?: MarketStructureResult;
+  structure?: ReturnType<typeof buildCanonicalStructureSnapshot>;
 }
 
 export interface SupplyZoneOptions {
@@ -103,13 +100,13 @@ function significantBearishDisplacement(
 }
 
 function priorStructuralSupport(
-  structure: MarketStructureResult,
+  structure: ReturnType<typeof buildCanonicalStructureSnapshot>,
   beforeIndex: number,
 ): { index: number; price: number } | undefined {
-  return structure.points
+  return structure.confirmedPoints
     .filter(
       (point) =>
-        (point.type === "HL" || point.type === "LL") &&
+        point.layer === "external" && (point.label === "HL" || point.label === "LL") &&
         point.index < beforeIndex &&
         point.confirmationIndex < beforeIndex,
     )
@@ -131,7 +128,7 @@ export function buildAutomaticSupplyZones(
 ): AutomaticSupplyZone[] {
   if (bars.length < 4 || bars.some((bar) => !finiteBar(bar))) return [];
 
-  const structure = options.structure ?? buildMarketStructure(bars);
+  const structure = options.structure ?? buildCanonicalStructureSnapshot(bars);
   const maxZones = Math.max(1, options.maxZones ?? 24);
   const candidates = new Map<number, AutomaticSupplyZone>();
 

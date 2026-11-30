@@ -1,3 +1,4 @@
+import { analyzeClassifiedLiquidity, type ClassifiedLiquidityAnalysis, type ExternalLiquidityLevel } from "./analysis/LiquiditySweepEngine";
 // src/components/chart/ChartEngine.ts
 
 import {
@@ -40,7 +41,8 @@ import {
   buildPocStdDevLines,
   shouldResetPocEachSession,
 } from "./studies/PocStdDevStudy";
-import { buildMarketStructure } from "./analysis/MarketStructureEngine";
+
+import { buildCanonicalStructureSnapshot, summarizeCanonicalMarketStructure } from "./studies/StructureStudy";
 import { buildCompression } from "./analysis/CompressionEngine";
 import { buildMomentum } from "./analysis/MomentumEngine";
 import {
@@ -463,7 +465,10 @@ export class ChartEngine {
   // Structure, compression and momentum only need a full recalculation when a
   // new bar arrives (or historical data/context is replaced).
   private derivedStateCacheKey = "";
-  private cachedStructure: ReturnType<typeof buildMarketStructure> | null = null;
+  private externalLiquidityLevels:ExternalLiquidityLevel[]=[];
+  private liquiditySnapshotCache:{structure:ReturnType<typeof buildCanonicalStructureSnapshot>;levels:ExternalLiquidityLevel[];result:ClassifiedLiquidityAnalysis}|null=null;
+  private cachedCanonicalStructure: ReturnType<typeof buildCanonicalStructureSnapshot> | null = null;
+  private cachedStructure: ReturnType<typeof summarizeCanonicalMarketStructure> | null = null;
   private cachedCompression: ReturnType<typeof buildCompression> | null = null;
   private cachedMomentum: ReturnType<typeof buildMomentum> | null = null;
 
@@ -1417,12 +1422,14 @@ export class ChartEngine {
   private invalidateDerivedStateCache(): void {
     this.derivedStateCacheKey = "";
     this.cachedStructure = null;
+    this.cachedCanonicalStructure = null;
     this.cachedCompression = null;
     this.cachedMomentum = null;
   }
 
   private getDerivedStateAnalysis(): {
-    structure: ReturnType<typeof buildMarketStructure>;
+    structure: ReturnType<typeof summarizeCanonicalMarketStructure>;
+    canonicalStructure: ReturnType<typeof buildCanonicalStructureSnapshot>;
     compression: ReturnType<typeof buildCompression>;
     momentum: ReturnType<typeof buildMomentum>;
   } {
@@ -1437,17 +1444,20 @@ export class ChartEngine {
     if (
       cacheKey !== this.derivedStateCacheKey ||
       !this.cachedStructure ||
+      !this.cachedCanonicalStructure ||
       !this.cachedCompression ||
       !this.cachedMomentum
     ) {
       this.derivedStateCacheKey = cacheKey;
-      this.cachedStructure = buildMarketStructure(this.bars);
+      this.cachedCanonicalStructure = buildCanonicalStructureSnapshot(this.bars);
+      this.cachedStructure = summarizeCanonicalMarketStructure(this.cachedCanonicalStructure);
       this.cachedCompression = buildCompression(this.bars);
       this.cachedMomentum = buildMomentum(this.bars);
     }
 
     return {
       structure: this.cachedStructure!,
+      canonicalStructure: this.cachedCanonicalStructure!,
       compression: this.cachedCompression!,
       momentum: this.cachedMomentum!,
     };
@@ -1493,11 +1503,36 @@ export class ChartEngine {
     this.series.pocLower3.setData(bands.lower3);
   }
 
+  setLiquidityContextLevels(symbol:string,timeframe:string,levels:ExternalLiquidityLevel[],redraw=true):void {
+    if(String(this.symbol??"").toUpperCase()!==symbol.toUpperCase() || String(this.timeframe??"").toLowerCase()!==timeframe.toLowerCase()) return;
+    this.externalLiquidityLevels=levels.slice();
+    if(redraw && this.bars.length) this.renderStudies();
+  }
+
+  private getClassifiedLiquidity(structure:ReturnType<typeof buildCanonicalStructureSnapshot>):ClassifiedLiquidityAnalysis|null {
+    if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="1") return null;
+    const cached=this.liquiditySnapshotCache;
+    if(cached&&cached.structure===structure&&cached.levels===this.externalLiquidityLevels) return cached.result;
+    const minutes:Record<string,number>={"1m":1,"5m":5,"15m":15,"30m":30,"1h":60,"4h":240,"1d":1440,"1w":10080};
+    const chartMinutes=minutes[String(this.timeframe??"").toLowerCase()];
+    const levels=this.externalLiquidityLevels.filter(level=>{
+      if(level.source!=="htf-swing") return true;
+      const sourceMinutes=minutes[level.label.split(" ")[0].toLowerCase()];
+      return !chartMinutes||!sourceMinutes||sourceMinutes>chartMinutes;
+    });
+    const result=analyzeClassifiedLiquidity(this.bars,levels);
+    this.liquiditySnapshotCache={structure,levels:this.externalLiquidityLevels,result};
+    return result;
+  }
+
   private renderStudies(): void {
     this.lastLiveStudyRenderAt = performance.now();
+    const canonicalStructure = this.getDerivedStateAnalysis().canonicalStructure;
     this.studyRenderer.render({
-      bars: this.bars,
-      settings: this.chartSettings,
+      canonicalStructure,
+      classifiedLiquidity:this.getClassifiedLiquidity(canonicalStructure),
+      bars:this.bars,
+      settings:this.chartSettings,
     });
     this.renderPocStdDevBands();
   }
@@ -1988,6 +2023,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
   const symbolChanged = this.symbol !== nextSymbol;
   this.symbol = nextSymbol;
   this.timeframe = nextTimeframe;
+  this.externalLiquidityLevels=[];
   this.invalidateDerivedStateCache();
   this.mobileViewNeedsReset = true;
 
@@ -2551,8 +2587,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
     const ema200 = getCurrentEMA(this.bars, 200);
     const vwap = this.currentVwapValue ?? getCurrentVWAP(this.bars);
     const atr = getCurrentATR(this.bars);
-    const { structure, compression, momentum } =
-      this.getDerivedStateAnalysis();
+    const { structure, canonicalStructure, compression, momentum } = this.getDerivedStateAnalysis();
 
 
     return {
@@ -2585,6 +2620,8 @@ setMarketContext(symbol?: string, timeframe?: string): void {
         average: avgVolume,
         relative: lastBar && avgVolume ? lastBar.volume / avgVolume : undefined,
       },
+      canonicalStructure,
+      classifiedLiquidity:this.getClassifiedLiquidity(canonicalStructure),
       structure: {
         trend: structure.trend,
         bos: structure.bos,

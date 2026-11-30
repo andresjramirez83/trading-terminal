@@ -1,3 +1,5 @@
+import type { ClassifiedLiquidityAnalysis } from "./analysis/LiquiditySweepEngine";
+import type { buildCanonicalStructureSnapshot } from "./studies/StructureStudy";
 import type { CleanBar } from "./ChartTypes";
 import type { StudyResults } from "./studies/StudyResultTypes";
 
@@ -6,6 +8,8 @@ export interface ChartState {
   timeframe?: string;
 
   bars: CleanBar[];
+  canonicalStructure?: ReturnType<typeof buildCanonicalStructureSnapshot>;
+  classifiedLiquidity?:ClassifiedLiquidityAnalysis|null;
 
   lastBar?: CleanBar;
   price?: number;

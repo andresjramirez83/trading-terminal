@@ -2,11 +2,9 @@
 
 import type { Time, UTCTimestamp } from "lightweight-charts";
 import type { CleanBar, DemandZone } from "./ChartTypes";
-import {
-  buildMarketStructure,
-  type MarketStructurePoint,
-  type MarketStructureResult,
-} from "./analysis/MarketStructureEngine";
+import { buildCanonicalStructureSnapshot } from "./studies/StructureStudy";
+type CanonicalDemandStructure = ReturnType<typeof buildCanonicalStructureSnapshot>;
+type DemandStructurePoint = CanonicalDemandStructure["confirmedPoints"][number];
 
 export type AutomaticDemandZoneSetup = "continuation" | "reversal";
 export type AutomaticDemandZoneStatus =
@@ -24,6 +22,8 @@ export interface AutomaticDemandZone {
   originIndex: number;
   originTime: Time;
   confirmationIndex: number;
+  breakoutIndex?: number;
+  swingConfirmationIndex?: number;
   confirmationTime: Time;
   higherHighIndex: number;
   higherHighTime: Time;
@@ -58,7 +58,7 @@ export interface AutomaticDemandZoneOptions {
   /** Keep reversal demand zones whose origin formed below the prior HL. */
   includeReversalZones?: boolean;
   maxZones?: number;
-  structure?: MarketStructureResult;
+  structure?: CanonicalDemandStructure;
 }
 
 export interface DemandZoneOptions {
@@ -131,16 +131,16 @@ function getPreFvgCandleIndex(
 }
 
 function latestPointBefore(
-  points: MarketStructurePoint[],
+  points: DemandStructurePoint[],
   confirmationIndex: number,
-  types: MarketStructurePoint["type"][],
-): MarketStructurePoint | undefined {
+  types: DemandStructurePoint["label"][],
+): DemandStructurePoint | undefined {
   return points
     .filter(
       (point) =>
         point.confirmationIndex < confirmationIndex &&
         point.index < confirmationIndex &&
-        types.includes(point.type),
+        types.includes(point.label),
     )
     .sort((a, b) => {
       if (a.confirmationIndex !== b.confirmationIndex) {
@@ -157,13 +157,13 @@ function latestPointBefore(
  * from validating the wrong leg.
  */
 function previousHigherHighByIndex(
-  points: MarketStructurePoint[],
-  current: MarketStructurePoint,
-): MarketStructurePoint | undefined {
+  points: DemandStructurePoint[],
+  current: DemandStructurePoint,
+): DemandStructurePoint | undefined {
   return points
     .filter(
       (point) =>
-        point.type === "HH" &&
+        point.label === "HH" &&
         point.index < current.index &&
         point.confirmationIndex < current.confirmationIndex,
     )
@@ -231,14 +231,14 @@ function findLatestLocalLegBase(
 }
 
 function getConfirmedBullishLegs(
-  structure: MarketStructureResult,
-): MarketStructurePoint[] {
+  structure: CanonicalDemandStructure,
+): DemandStructurePoint[] {
   /**
    * Evaluate every completed HH. BOS/CHoCH classification does not validate
    * demand by itself; the actual prior-HH wick/body test below is authoritative.
    */
-  return structure.points
-    .filter((point) => point.type === "HH")
+  return structure.confirmedPoints
+    .filter((point) => point.layer === "external" && point.label === "HH")
     .slice()
     .sort((a, b) => {
       if (a.confirmationIndex !== b.confirmationIndex) {
@@ -260,7 +260,7 @@ function evaluateLifecycle(
   const height = Math.max(zone.top - zone.bottom, 0.0000001);
   const startIndex =
     Math.max(
-      zone.confirmationIndex,
+      zone.breakoutIndex ?? zone.confirmationIndex,
       zone.higherHighIndex,
       zone.fvgIndex,
     ) + 1;
@@ -338,21 +338,16 @@ export function buildAutomaticDemandZones(
 
   const includeReversalZones = options.includeReversalZones ?? true;
   const maxZones = Math.max(1, options.maxZones ?? 24);
-  const structure = options.structure ?? buildMarketStructure(bars);
+  const structure = options.structure ?? buildCanonicalStructureSnapshot(bars);
+  const points = structure.confirmedPoints.filter(p=>p.layer==="external" && p.confirmationIndex<=structure.asOfIndex);
+  const completedBars = bars.slice(0,structure.asOfIndex+1);
   const bullishLegs = getConfirmedBullishLegs(structure);
   const zones: AutomaticDemandZone[] = [];
 
   for (const higherHighPoint of bullishLegs) {
-    const confirmationIndex = higherHighPoint.confirmationIndex;
-    const confirmationBar = bars[confirmationIndex];
+    const swingConfirmationIndex = higherHighPoint.confirmationIndex;
     const higherHighBar = bars[higherHighPoint.index];
-
-    if (
-      !isFiniteBar(confirmationBar) ||
-      !isFiniteBar(higherHighBar)
-    ) {
-      continue;
-    }
+    if (!isFiniteBar(higherHighBar) || swingConfirmationIndex>structure.asOfIndex) continue;
 
     /**
      * Select the immediately preceding confirmed HH by chart position. A
@@ -360,7 +355,7 @@ export function buildAutomaticDemandZones(
      * demand.
      */
     const previousHighPoint = previousHigherHighByIndex(
-      structure.points,
+      points,
       higherHighPoint,
     );
 
@@ -369,7 +364,13 @@ export function buildAutomaticDemandZones(
     const previousHighBar = bars[previousHighPoint.index];
     if (!isFiniteBar(previousHighBar)) continue;
 
-    const previousHighWick = previousHighPoint.price;
+    const previousHighWick = previousHighPoint.wickPrice;
+    let confirmationIndex = -1;
+    for(let j=Math.max(previousHighPoint.index+1,previousHighPoint.confirmationIndex+1);j<=Math.min(higherHighPoint.index,structure.asOfIndex);j++){
+      if(bars[j].close>previousHighWick){confirmationIndex=j;break;}
+    }
+    if(confirmationIndex<0) continue;
+    const confirmationBar=bars[confirmationIndex];
 
     /**
      * Exact approved validation:
@@ -379,7 +380,7 @@ export function buildAutomaticDemandZones(
      * A wick-only sweep is liquidity interaction, not a structural break.
      */
     const completedHigherHigh =
-      higherHighPoint.price > previousHighWick;
+      higherHighPoint.wickPrice > previousHighWick;
     const closedAbovePreviousWick =
       confirmationBar.close > previousHighWick;
 
@@ -410,10 +411,7 @@ export function buildAutomaticDemandZones(
      * below still rejects any FVG whose displacement candle occurs after the
      * breakout, preventing later top-of-leg imbalances from being selected.
      */
-    const fvgSearchEnd = Math.min(
-      bars.length - 1,
-      confirmationIndex + 1,
-    );
+    const fvgSearchEnd = Math.min(structure.asOfIndex,confirmationIndex+1);
 
     let selectedFvgIndex: number | null = null;
     let selectedOriginIndex: number | null = null;
@@ -459,18 +457,20 @@ export function buildAutomaticDemandZones(
 
     const origin = bars[selectedOriginIndex];
     const previousHigherLow = latestPointBefore(
-      structure.points,
+      points,
       confirmationIndex,
       ["HL"],
     );
 
     const setup: AutomaticDemandZoneSetup =
-      previousHigherLow && origin.low > previousHigherLow.price
+      previousHigherLow && origin.low > previousHigherLow.wickPrice
         ? "continuation"
         : "reversal";
 
     if (setup === "reversal" && !includeReversalZones) continue;
 
+    const zoneConfirmationIndex=Math.max(confirmationIndex,swingConfirmationIndex,selectedFvgIndex);
+    if(zoneConfirmationIndex>structure.asOfIndex) continue;
     const baseZone: AutomaticDemandZone = {
       id: [
         "auto-demand",
@@ -479,17 +479,19 @@ export function buildAutomaticDemandZones(
       ].join("-"),
       originIndex: selectedOriginIndex,
       originTime: origin.time,
-      confirmationIndex,
-      confirmationTime: confirmationBar.time,
+      confirmationIndex: zoneConfirmationIndex,
+      confirmationTime: bars[zoneConfirmationIndex].time,
+      breakoutIndex: confirmationIndex,
+      swingConfirmationIndex,
       higherHighIndex: higherHighPoint.index,
       higherHighTime: higherHighBar.time,
-      higherHighPrice: higherHighPoint.price,
+      higherHighPrice: higherHighPoint.wickPrice,
       fvgIndex: selectedFvgIndex,
       fvgTime: bars[selectedFvgIndex].time,
       bottom: origin.low,
       top: origin.high,
       previousHigh: previousHighWick,
-      previousHigherLow: previousHigherLow?.price,
+      previousHigherLow: previousHigherLow?.wickPrice,
       setup,
       status: "fresh",
       active: true,
@@ -497,7 +499,9 @@ export function buildAutomaticDemandZones(
       mitigationPercent: 0,
     };
 
-    zones.push(evaluateLifecycle(bars, baseZone));
+    const evaluated=evaluateLifecycle(completedBars,baseZone);
+    if(evaluated.invalidationIndex!==undefined && evaluated.invalidationIndex<=zoneConfirmationIndex) continue;
+    zones.push(evaluated);
   }
 
   return zones.slice(-maxZones);

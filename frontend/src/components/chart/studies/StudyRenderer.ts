@@ -1,4 +1,5 @@
-import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern } from "./ConsolidationStudy";
+import { detectRoundedPatterns, type RoundedPattern } from "./ConsolidationStudy";
+import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern, detectReversalPatterns, reversalNecklineAt, type ReversalPattern } from "./ConsolidationStudy";
 // src/components/chart/studies/StudyRenderer.ts
 
 import type { IChartApi, Time } from "lightweight-charts";
@@ -12,10 +13,11 @@ import type {
 } from "./StudyTypes";
 import {
   buildStructureStudyLines,
+  buildCanonicalStructureSnapshot,
   type StructureStudyLine,
 } from "./StructureStudy";
-import { analyzeLiquidity, type LiquidityEvent } from "../analysis/LiquiditySweepEngine";
-import { buildMarketStructure } from "../analysis/MarketStructureEngine";
+import { analyzeLiquidity, canonicalLiquidityStructure, summarizeClassifiedLiquidity, type ClassifiedLiquidityAnalysis, type LiquidityEvent } from "../analysis/LiquiditySweepEngine";
+
 import {
   buildSmartSwingFailures,
   type SwingFailurePattern,
@@ -505,7 +507,15 @@ export class StudyRenderer {
   private renderFrame: number | null = null;
   private latestContext: StudyRenderContext | null = null;
   private structureLines: StructureStudyLine[] = [];
+  private canonicalStructure: ReturnType<typeof buildCanonicalStructureSnapshot> | null = null;
+  private reversalPatterns: ReversalPattern[] = [];
+  private roundedPatterns: RoundedPattern[] = [];
+  private patternDisplayMode: "auto"|"labels"|"all" = "auto";
+  private patternOverrides = new Map<string,boolean>();
+  private patternMenuKey: string|null = null;
+  private showHistoricalPatterns = false;
   private liquiditySweepEvents: LiquidityEvent[] = [];
+  private classifiedLiquidity: ClassifiedLiquidityAnalysis | null = null;
   private swingFailurePatterns: SwingFailurePattern[] = [];
   private demandZones: AutomaticDemandZone[] = [];
   private bullishFvgs: FairValueGap[] = [];
@@ -541,13 +551,16 @@ export class StudyRenderer {
 
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
+    this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
+    this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars);
+    this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
     const atrSettings = context.settings.atrExpansion;
 
-    const structure = buildMarketStructure(context.bars);
+
     const detectedDemandZones = this.demandZonesVisible
       ? buildAutomaticDemandZones(context.bars, {
-          structure,
+          structure: this.canonicalStructure,
           includeReversalZones: true,
           maxZones: 24,
         })
@@ -577,19 +590,16 @@ export class StudyRenderer {
     };
 
     this.structureLines = this.structureVisible
-      ? buildStructureStudyLines(context.bars)
+      ? buildStructureStudyLines(context.bars,undefined,this.canonicalStructure.lines)
       : [];
 
-    const liquidityEvents = analyzeLiquidity(context.bars, {
-      swingHigh: structure.swingHigh,
-      swingLow: structure.swingLow,
-      points: structure.points,
-    }).sweepEvents;
+    this.classifiedLiquidity=context.classifiedLiquidity??null;
+    const liquidityEvents = analyzeLiquidity(context.bars,canonicalLiquidityStructure(this.canonicalStructure)).sweepEvents;
 
     // SFP labels come ONLY from a raided three-candle SFP swing. Confirmed
     // Market Structure HH/HL/LH/LL remains separate and does not create SFPs.
     this.swingFailurePatterns = this.swingFailureVisible
-      ? buildSmartSwingFailures(context.bars, structure, liquidityEvents)
+      ? buildSmartSwingFailures(context.bars, this.canonicalStructure, liquidityEvents)
       : [];
     this.liquiditySweepEvents = liquidityEvents
       .filter((event) => event.source !== "structure")
@@ -607,7 +617,7 @@ export class StudyRenderer {
 
     this.structureLines =
       visible && this.latestContext?.bars.length
-        ? buildStructureStudyLines(this.latestContext.bars)
+        ? buildStructureStudyLines(this.latestContext.bars,undefined,this.canonicalStructure?.lines)
         : [];
 
     this.scheduleOverlayRender();
@@ -625,17 +635,9 @@ export class StudyRenderer {
       return;
     }
 
-    const structure = buildMarketStructure(bars);
-    const liquidityEvents = analyzeLiquidity(bars, {
-      swingHigh: structure.swingHigh,
-      swingLow: structure.swingLow,
-      points: structure.points,
-    }).sweepEvents;
-    this.swingFailurePatterns = buildSmartSwingFailures(
-      bars,
-      structure,
-      liquidityEvents,
-    );
+    const structure = this.canonicalStructure;
+    if (!structure) return;
+    this.swingFailurePatterns = buildSmartSwingFailures(bars,structure,[]);
     this.scheduleOverlayRender();
   }
 
@@ -697,8 +699,10 @@ export class StudyRenderer {
     this.clear();
     this.overlay.remove();
     this.latestContext = null;
+    this.canonicalStructure = null;
     this.structureLines = [];
     this.liquiditySweepEvents = [];
+    this.classifiedLiquidity=null;
     this.swingFailurePatterns = [];
     this.demandZones = [];
     this.bullishFvgs = [];
@@ -823,6 +827,26 @@ export class StudyRenderer {
       ? detectStructuralPatterns(consolidationBars, "hybrid")
       : [];
     const consolidationIndices = new Map(consolidationBars.map((bar,index) => [bar.time,index] as const));
+    const isMinorConsolidationEvent=(index:number,origin:number,price:number,confirmation:number=index):boolean=>{
+      if(new URLSearchParams(window.location.search).get("liquidityPreview")!=="1") return false;
+      const bar=consolidationBars[index];
+      if(!bar||!Number.isFinite(price)) return false;
+      return consolidationRanges.some(pattern=>{
+        const last=pattern.breakout?pattern.endIndex-1:pattern.endIndex;
+        if(index<pattern.confirmationIndex||index>last||confirmation>last||origin<pattern.startIndex||origin>index) return false;
+        const edge=patternBoundaryAt(pattern,index);
+        const width=edge.high-edge.low;
+        if(width<=0) return false;
+        const margin=Math.max(pattern.tolerance,width*.15);
+        if(price<=edge.low+margin||price>=edge.high-margin) return false;
+        for(const j of [index,confirmation]){
+          const candle=consolidationBars[j];
+          const boundary=patternBoundaryAt(pattern,j);
+          if(!candle||candle.high>boundary.high+pattern.tolerance||candle.low<boundary.low-pattern.tolerance) return false;
+        }
+        return true;
+      });
+    };
     const hidePatternStructure = (line: StructureStudyLine): boolean => {
       // Always preserve major trend structure.
       if (line.layer === "major") return false;
@@ -879,7 +903,14 @@ export class StudyRenderer {
     const visibleStructureLabels: {line: StructureStudyLine; x: number; y: number}[] = [];
     const placedStructureLabels: {left:number; right:number; top:number; bottom:number; line:StructureStudyLine; y:number}[] = [];
     for (const line of this.structureLines) {
-      const hiddenByPattern = hidePatternStructure(line);
+      const isStructuralBreak=line.label.endsWith("BOS")||line.label.endsWith("CHoCH")||line.label.endsWith(" Break");
+      if(isStructuralBreak){
+        const point=consolidationIndices.get(line.pointTime);
+        const origin=consolidationIndices.get(line.startTime);
+        const confirmation=consolidationIndices.get(line.confirmationTime);
+        if(point!==undefined&&origin!==undefined&&confirmation!==undefined&&isMinorConsolidationEvent(point,origin,line.price,confirmation)) continue;
+      }
+      const hiddenByPattern = (line.layer === "internal" || line.pending) && hidePatternStructure(line);
 
       const confirmedSwing =
         line.layer === "external" &&
@@ -914,23 +945,6 @@ export class StudyRenderer {
         createStructureLineElement(line.label.endsWith("CHoCH") ? {...line,lineWidth:line.layer === "internal" ? 2 : 3,lineStyle:"solid",color:line.side === "high" ? "#22c55e" : "#ef4444"} : line, left, right, y),
       );
 
-      if (!hiddenByPattern && line.layer === "external" && !line.pending && (line.label === "HL" || line.label === "LH") && right-left >= Math.max(54,structureBarSpacing*1.8) && isVisibleX(right)) {
-        const levelLabel=document.createElement("div");
-        levelLabel.textContent=line.label;
-        Object.assign(levelLabel.style,{
-          position:"absolute",
-          left:(right-5)+"px",
-          top:(y+(line.label==="HL" ? 4 : -4))+"px",
-          transform:line.label==="HL" ? "translate(-100%,0)" : "translate(-100%,-100%)",
-          color:line.color,
-          fontSize:"12px",
-          fontWeight:"800",
-          textShadow:"0 0 3px #000000, 0 0 5px #000000",
-          pointerEvents:"none",
-          zIndex:"6"
-        });
-        fragment.appendChild(levelLabel);
-      }
       let labelY = y;
 
       if (confirmedSwing) {
@@ -960,14 +974,14 @@ export class StudyRenderer {
         Number.isFinite(pointX) &&
         isVisibleX(pointX)
       ) {
-        if ((line.layer !== "internal" || structureBarSpacing >= (line.label.endsWith("CHoCH") ? 5 : 8))) visibleStructureLabels.push({line,x:pointX,y:labelY});
+        if ((line.layer !== "internal" || structureBarSpacing >= (line.label.endsWith("CHoCH") ? 5 : 8))) if (line.layer !== "internal" || /(?:CHoCH|BOS|EQH|EQL| Break)$/.test(line.label)) { const breakLabel=line.label.endsWith("CHoCH") || line.label.endsWith("BOS") || line.label.endsWith(" Break"); const middle=(left+right)/2; visibleStructureLabels.push({line,x:breakLabel && isVisibleX(middle) ? middle : pointX,y:breakLabel || ["HH","HL","LH","LL"].includes(line.label) ? y : labelY}); }
       }
     }
     visibleStructureLabels.sort((a,b) => structurePriority(b.line)-structurePriority(a.line) || a.x-b.x);
-    for (const {line,x,y} of visibleStructureLabels) {
+    const compactLabels=structureBarSpacing<6; for (const {line,x,y} of visibleStructureLabels) { if(compactLabels && line.layer!=="major" && !(line.layer==="external" && line.label.endsWith("CHoCH"))) continue;
       const choch = line.label.endsWith("CHoCH");
       const name = line.label.replace(/^[mi]/,"");
-      if (placedStructureLabels.some(p => p.line.pointTime === line.pointTime && p.line.side === line.side && p.line.label.replace(/^[mi]/,"") === name && Math.abs(p.y-y) <= 3)) continue;
+      if (placedStructureLabels.some(p => p.line.layer === line.layer && p.line.pointTime === line.pointTime && p.line.side === line.side && p.line.label.replace(/^[mi]/,"") === name && Math.abs(p.y-y) <= 3)) continue;
       const element = createStructureLabelElement(line,x,y);
       if (choch) {
         const bullish = line.side === "high";
@@ -975,7 +989,7 @@ export class StudyRenderer {
         Object.assign(element.style,{fontSize:"12px",fontWeight:"900",opacity:"1",color:"#ffffff",background:bullish ? "#166534" : "#991b1b",border:bullish ? "2px solid #4ade80" : "2px solid #f87171",padding:"2px 6px",lineHeight:"16px",zIndex:"5"});
       }
       const displayStructureLabel = (value: StructureStudyLine): string => {
-        if (value.layer === "external") return value.label;
+        if (value.label==="TH Break" || value.label==="TL Break") return value.label; if (value.layer === "external") return value.label;
         if (value.layer === "major" && value.label.endsWith("CHoCH")) return "TCHoCH";
         if (value.layer === "major" && value.label.endsWith("BOS")) return "TBOS";
         if (value.label.endsWith("CHoCH") || value.label.endsWith("BOS") || value.label.endsWith("EQH") || value.label.endsWith("EQL")) return value.label;
@@ -989,19 +1003,19 @@ export class StudyRenderer {
       const width = (element.textContent?.length ?? 0)*7+10;
       const height = 16;
       const above = line.side === "high";
-      const clearance = choch ? 18 : 12;
+      const clearance = choch || line.label.endsWith("BOS") || line.label.endsWith(" Break") ? 3 : (["HH","HL","LH","LL"].includes(line.label) ? 3 : 12);
       const appendFloatingStructureLabel = (top: number) => {
         element.style.top = top+"px";
         element.style.transform = "translate(-50%,0)";
         fragment.appendChild(element);
       };
       let placed = false;
-      for (let lane=0;lane<(structureBarSpacing < 8 ? 2 : 3);lane++) {
-        const top = above ? y-clearance-height-lane*20 : y+clearance+lane*20;
+      const swingLabel=["HH","HL","LH","LL"].includes(line.label); const preferredX=swingLabel ? x+width/2+4 : x; if(swingLabel){element.style.background="rgba(15,19,24,0.90)"; element.style.zIndex="3";} for(let lane=0;lane<(compactLabels ? 3 : 14);lane++){const row=Math.floor(lane/7); const offset=[0,1,-1,2,-2,3,-3][lane%7]; const labelX=preferredX+offset*Math.max(14,width/2+4); if(!isVisibleX(labelX)) continue;
+        const top = above ? y-clearance-height-row*20 : y+clearance+row*20;
         if (top < 0) continue;
-        const rect = {left:x-width/2,right:x+width/2,top,bottom:top+height,line,y};
+        const rect = {left:labelX-width/2,right:labelX+width/2,top,bottom:top+height,line,y};
         if (placedStructureLabels.some(p => rect.left < p.right+3 && rect.right > p.left-3 && rect.top < p.bottom+3 && rect.bottom > p.top-3)) continue;
-        appendFloatingStructureLabel(top);
+        element.style.left=labelX+"px"; appendFloatingStructureLabel(top);
         placedStructureLabels.push(rect);
         placed = true;
         break;
@@ -1025,6 +1039,14 @@ export class StudyRenderer {
         overflow: "hidden"
       });
 
+      type PatternItem={key:string;title:string;left:number;right:number;y:number;geometry:SVGGElement;detail:string;family:string;start:number;finish:number;level:number;tolerance:number;rank:number};
+      const patternItems:PatternItem[]=[];
+      const patternKey=(family:string,start:number,confirmation:number,kind:string)=>[family,bars[start]?.time,bars[start]?.open,bars[confirmation]?.time,kind].join(":");
+      const registerPattern=(key:string,title:string,left:number,right:number,y:number,geometry:SVGGElement,start:number,historical=false,family="",finish=start,level=0,tolerance=0,rank=0)=>{
+        geometry.style.display="none";
+        if(historical && !this.showHistoricalPatterns) return;
+        patternItems.push({key,title,left:Math.max(0,Math.min(left,right)),right:Math.min(viewportWidth,Math.max(left,right)),y,geometry,family,start,finish,level,tolerance,rank,detail:new Date(Number(bars[start].time)*1000).toLocaleString()});
+      };
       for (const pattern of consolidationRanges) {
         const first = bars[pattern.startIndex];
         const last = bars[pattern.endIndex];
@@ -1049,6 +1071,7 @@ export class StudyRenderer {
         if (u1 == null || u2 == null || l1 == null || l2 == null) continue;
         if (![u1,u2,l1,l2].every(Number.isFinite)) continue;
 
+        const geometry=document.createElementNS(ns,"g");
         const area = document.createElementNS(ns,"polygon");
 
         area.setAttribute("points",
@@ -1059,7 +1082,7 @@ export class StudyRenderer {
         area.setAttribute("fill-opacity","0.065");
         area.setAttribute("stroke","none");
 
-        svg.appendChild(area);
+        geometry.appendChild(area);
 
         const drawBoundary = (y1:number,y2:number) => {
           const line = document.createElementNS(ns,"line");
@@ -1070,36 +1093,190 @@ export class StudyRenderer {
           line.setAttribute("stroke","#facc15");
           line.setAttribute("stroke-width","1.5");
           line.setAttribute("stroke-opacity","0.9");
-          svg.appendChild(line);
+          geometry.appendChild(line);
         };
 
         drawBoundary(u1,u2);
         drawBoundary(l1,l2);
 
-        const label = document.createElementNS(ns,"text");
-
-        const labelX = Math.max(8,x1+5);
-        const fraction = Math.max(0,Math.min(1,
-          (labelX-x1)/Math.max(1,x2-x1)
-        ));
-
-        const labelY = Math.max(12,u1+(u2-u1)*fraction-5);
-
-        label.setAttribute("x",String(labelX));
-        label.setAttribute("y",String(labelY));
-        label.setAttribute("fill","#facc15");
-        label.setAttribute("font-size","10");
-        label.setAttribute("font-weight","700");
-        label.setAttribute("stroke","#111827");
-        label.setAttribute("stroke-width","2");
-        label.setAttribute("paint-order","stroke");
-
-        label.textContent = pattern.kind;
-
-        svg.appendChild(label);
+        svg.appendChild(geometry);
+        registerPattern(patternKey("geometry",pattern.startIndex,pattern.confirmationIndex,pattern.kind),pattern.kind,x1,x2,Math.min(u1,u2)-15,geometry,pattern.startIndex,false,"geometry:"+pattern.kind,pattern.confirmationIndex,(start.high+start.low)/2,pattern.tolerance,pattern.breakout?4:2);
       }
 
       fragment.insertBefore(svg,fragment.firstChild);
+      const reversalSvg=document.createElementNS(ns,"svg");
+      Object.assign(reversalSvg.style,{position:"absolute",left:"0",top:"0",width:"100%",height:"100%",pointerEvents:"none",overflow:"hidden"});
+      const reversalPoint=(index:number,price:number)=>{
+        const bar=bars[index]; if(!bar) return null;
+        const x=timeScale.timeToCoordinate(bar.time as Time), y=this.series.priceToCoordinate(price);
+        return x==null || y==null || !Number.isFinite(x) || !Number.isFinite(y) ? null : {x,y};
+      };
+      for(const pattern of this.roundedPatterns){
+        const raw=pattern.curve.map(p=>reversalPoint(p.index,p.price));
+        if(raw.some(p=>p===null)) continue;
+        const xy=raw.filter((p):p is NonNullable<typeof p>=>p!==null);
+        if(xy.length<3) continue;
+        const start=reversalPoint(pattern.startIndex,pattern.rimPrice);
+        const rim=reversalPoint(pattern.rimIndex,pattern.rimPrice);
+        const end=reversalPoint(pattern.endIndex,pattern.rimPrice);
+        if(!start || !rim || !end || !intersectsVisibleX(start.x,end.x)) continue;
+        if(rim.x-start.x<45) continue;
+        const group=document.createElementNS(ns,"g");
+        const faded=pattern.status==="invalidated" || pattern.status==="expired";
+        group.setAttribute("opacity",faded?".45":".95");
+        let d="M "+start.x+" "+start.y;
+        for(let i=0;i<xy.length-1;i++){
+          const a=xy[i],b=xy[i+1];
+          d+=" Q "+a.x+" "+a.y+" "+((a.x+b.x)/2)+" "+((a.y+b.y)/2);
+        }
+        const last=xy[xy.length-1];
+        const sign=pattern.direction==="up"?1:-1;
+        const roundedCupEnd=reversalPoint(pattern.rimIndex,sign*Math.min(sign*pattern.rimPrice,sign*bars[pattern.rimIndex].close));
+        if(!roundedCupEnd) continue;
+        d+=" Q "+last.x+" "+last.y+" "+roundedCupEnd.x+" "+roundedCupEnd.y;
+        const area=document.createElementNS(ns,"path");
+        area.setAttribute("d",d+" L "+rim.x+" "+rim.y+" Z");
+        area.setAttribute("fill","#eab308");
+        area.setAttribute("fill-opacity",".055");
+        group.appendChild(area);
+        const curve=document.createElementNS(ns,"path");
+        curve.setAttribute("d",d);
+        curve.setAttribute("fill","none");
+        curve.setAttribute("stroke","#facc15");
+        curve.setAttribute("stroke-width","2");
+        curve.setAttribute("stroke-linecap","round");
+        group.appendChild(curve);
+        const level=document.createElementNS(ns,"line");
+        level.setAttribute("x1",String(start.x));
+        level.setAttribute("x2",String(end.x));
+        level.setAttribute("y1",String(start.y));
+        level.setAttribute("y2",String(end.y));
+        level.setAttribute("stroke","#facc15");
+        level.setAttribute("stroke-width","1.5");
+        level.setAttribute("stroke-dasharray","6 4");
+        group.appendChild(level);
+        if(pattern.handle){
+          const h=reversalPoint(pattern.handle.index,pattern.handle.price);
+          const hc=reversalPoint(pattern.handle.confirmationIndex,bars[pattern.handle.confirmationIndex].close);
+          let reachedIndex=pattern.rimIndex;
+          while(reachedIndex<pattern.handle.index && sign*bars[reachedIndex].close<sign*pattern.rimPrice-pattern.depth*.1) reachedIndex++;
+          const handleStart=reversalPoint(reachedIndex,bars[reachedIndex].close);
+          if(h && hc && handleStart){
+            const handle=document.createElementNS(ns,"path");
+            handle.setAttribute("d","M "+handleStart.x+" "+handleStart.y+" Q "+h.x+" "+(2*h.y-(handleStart.y+hc.y)/2)+" "+hc.x+" "+hc.y);
+            handle.setAttribute("fill","none");
+            handle.setAttribute("stroke","#facc15");
+            handle.setAttribute("stroke-width","2");
+            group.appendChild(handle);
+          }
+        }
+        if(pattern.breakoutIndex!==undefined){
+          const hit=reversalPoint(pattern.breakoutIndex,pattern.rimPrice);
+          if(hit){
+            const marker=document.createElementNS(ns,"circle");
+            marker.setAttribute("cx",String(hit.x));
+            marker.setAttribute("cy",String(hit.y));
+            marker.setAttribute("r","4");
+            marker.setAttribute("fill",pattern.direction==="up"?"#22c55e":"#ef4444");
+            group.appendChild(marker);
+          }
+        }
+        const title=pattern.kind+(pattern.status==="breakout"?" BREAKOUT":pattern.status==="invalidated"?" FAILED":pattern.status==="expired"?" EXPIRED":"");
+        registerPattern(patternKey("rounded",pattern.startIndex,pattern.confirmationIndex,pattern.direction),title,start.x,end.x,pattern.direction==="up"?Math.max(...xy.map(p=>p.y))+15:Math.min(...xy.map(p=>p.y))-15,group,pattern.startIndex,faded,"rounded:"+pattern.direction,pattern.confirmationIndex,pattern.rimPrice,pattern.tolerance,(pattern.status==="breakout"?6:faded?0:2)+(pattern.handle?2:0));
+        reversalSvg.appendChild(group);
+      }
+      for(const pattern of this.reversalPatterns){
+        const points=pattern.points.map(p=>reversalPoint(p.index,p.price));
+        if(points.some(p=>p===null)) continue;
+        const xy=points.filter((p):p is NonNullable<typeof p>=>p!==null);
+        if(xy.length<3) continue;
+        const first=xy[0];
+        const neckStart=reversalPoint(pattern.startIndex,reversalNecklineAt(pattern,pattern.startIndex));
+        const neckEnd=reversalPoint(pattern.endIndex,reversalNecklineAt(pattern,pattern.endIndex));
+        const neckLast=reversalPoint(pattern.points[pattern.points.length-1].index,reversalNecklineAt(pattern,pattern.points[pattern.points.length-1].index));
+        if(!neckStart || !neckEnd || !neckLast || !intersectsVisibleX(first.x,neckEnd.x)) continue;
+        const faded=pattern.status==="invalidated" || pattern.status==="expired";
+        const group=document.createElementNS(ns,"g"); group.setAttribute("opacity",faded?".65":".95");
+        const area=document.createElementNS(ns,"polygon");
+        area.setAttribute("points",[...xy,neckLast,neckStart].map(p=>p.x+","+p.y).join(" "));
+        area.setAttribute("fill","#eab308"); area.setAttribute("fill-opacity",".065"); group.appendChild(area);
+        const outline=document.createElementNS(ns,"polyline");
+        outline.setAttribute("points",xy.map(p=>p.x+","+p.y).join(" "));
+        outline.setAttribute("fill","none"); outline.setAttribute("stroke","#facc15"); outline.setAttribute("stroke-width","1.5"); outline.setAttribute("stroke-linejoin","round"); group.appendChild(outline);
+        const neck=document.createElementNS(ns,"line");
+        neck.setAttribute("x1",String(neckStart.x)); neck.setAttribute("y1",String(neckStart.y)); neck.setAttribute("x2",String(neckEnd.x)); neck.setAttribute("y2",String(neckEnd.y)); neck.setAttribute("stroke","#facc15"); neck.setAttribute("stroke-width","1.5"); neck.setAttribute("stroke-dasharray",pattern.status==="breakout"?"none":"5 3"); group.appendChild(neck);
+        if(pattern.breakoutIndex!==undefined){
+          const hit=reversalPoint(pattern.breakoutIndex,reversalNecklineAt(pattern,pattern.breakoutIndex));
+          if(hit){const marker=document.createElementNS(ns,"circle"); marker.setAttribute("cx",String(hit.x)); marker.setAttribute("cy",String(hit.y)); marker.setAttribute("r","3.5"); marker.setAttribute("fill",pattern.expectedBreakout==="up"?"#22c55e":"#ef4444"); group.appendChild(marker);}
+        }
+        const title=pattern.kind+(pattern.status==="breakout"?" BREAKOUT":pattern.status==="invalidated"?" FAILED":pattern.status==="expired"?" EXPIRED":"");
+        registerPattern(patternKey("reversal",pattern.startIndex,pattern.confirmationIndex,pattern.kind),title,first.x,neckEnd.x,pattern.expectedBreakout==="down"?Math.min(...xy.map(p=>p.y))-15:Math.max(...xy.map(p=>p.y))+15,group,pattern.startIndex,faded,"reversal:"+pattern.kind,pattern.confirmationIndex,pattern.necklinePrice,pattern.tolerance,pattern.status==="breakout"?6:faded?0:2);
+        reversalSvg.appendChild(group);
+      }
+      type PatternCluster={left:number;right:number;items:PatternItem[]};
+      const clusters:PatternCluster[]=[];
+      const uniquePatternItems:PatternItem[]=[];
+      const rankedPatterns=[...patternItems].sort((a,b)=>Number(this.patternOverrides.get(b.key)===true)-Number(this.patternOverrides.get(a.key)===true) || b.rank-a.rank || (b.finish-b.start)-(a.finish-a.start));
+      for(const item of rankedPatterns){
+        const duplicate=uniquePatternItems.some(other=>{
+          if(item.family!==other.family) return false;
+          const overlap=Math.max(0,Math.min(item.finish,other.finish)-Math.max(item.start,other.start)+1);
+          const span=Math.max(item.finish-item.start+1,other.finish-other.start+1);
+          const priceTolerance=Math.max(item.tolerance,other.tolerance,Math.abs(item.level)*.003,1e-9);
+          return overlap/span>=.8 && Math.abs(item.level-other.level)<=priceTolerance;
+        });
+        if(!duplicate) uniquePatternItems.push(item);
+      }
+      for(const item of uniquePatternItems.sort((a,b)=>a.left-b.left || b.right-a.right)){
+        if(item.right<item.left) continue;
+        const cluster=clusters[clusters.length-1];
+        if(cluster && item.left<cluster.right){cluster.items.push(item);cluster.right=Math.max(cluster.right,item.right);}
+        else clusters.push({left:item.left,right:item.right,items:[item]});
+      }
+      const interactive=(element:HTMLElement)=>{
+        element.style.pointerEvents="auto";
+        for(const type of ["pointerdown","pointerup","mousedown","mouseup","dblclick","touchstart","touchend","wheel","click"]) element.addEventListener(type,event=>event.stopPropagation());
+      };
+      const button=(name:string,action:()=>void)=>{
+        const el=document.createElement("button");el.type="button";el.textContent=name;
+        Object.assign(el.style,{background:"#242217",border:"1px solid #a16207",color:"#facc15",borderRadius:"4px",fontSize:"10px",fontWeight:"700",padding:"4px 7px",cursor:"pointer",whiteSpace:"nowrap"});
+        interactive(el);el.addEventListener("click",action);return el;
+      };
+      const controls=document.createElement("div");
+      Object.assign(controls.style,{position:"absolute",top:"8px",left:"8px",zIndex:"20",display:"flex",gap:"5px",alignItems:"center",background:"rgba(15,19,24,.95)",padding:"4px",borderRadius:"5px",fontSize:"10px",color:"#facc15"});
+      interactive(controls);
+      const mode=document.createElement("select");
+      for(const [value,name] of [["auto","Patterns: Auto"],["labels","Labels only"],["all","Show all"]]){const option=document.createElement("option");option.value=value;option.textContent=name;mode.appendChild(option);}
+      mode.value=this.patternDisplayMode;Object.assign(mode.style,{background:"#161b22",color:"#facc15",border:"1px solid #a16207",borderRadius:"4px",fontSize:"10px",padding:"4px"});
+      mode.addEventListener("change",()=>{this.patternDisplayMode=mode.value as "auto"|"labels"|"all";this.patternOverrides.clear();this.patternMenuKey=null;this.scheduleOverlayRender();});controls.appendChild(mode);
+      const history=document.createElement("label");const check=document.createElement("input");check.type="checkbox";check.checked=this.showHistoricalPatterns;check.addEventListener("change",()=>{this.showHistoricalPatterns=check.checked;this.patternMenuKey=null;this.scheduleOverlayRender();});history.append(check,document.createTextNode(" Failed/expired"));controls.appendChild(history);
+      controls.appendChild(button("Reset",()=>{this.patternOverrides.clear();this.patternMenuKey=null;this.scheduleOverlayRender();}));fragment.appendChild(controls);
+      const boxes=placedStructureLabels.map(({left,right,top,bottom})=>({left,right,top,bottom}));boxes.push({left:0,right:290,top:0,bottom:40});
+      const height=this.overlay.clientHeight;
+      for(const cluster of clusters){
+        const items=cluster.items;const expanded=(item:PatternItem)=>this.patternOverrides.get(item.key)??(this.patternDisplayMode==="all" || (this.patternDisplayMode==="auto" && items.length===1));
+        for(const item of items) item.geometry.style.display=expanded(item)?"":"none";
+        const toggle=(item:PatternItem)=>{this.patternOverrides.set(item.key,!expanded(item));this.scheduleOverlayRender();};
+        const open=items.some(item=>item.key===this.patternMenuKey);
+        const name=items.length===1?(expanded(items[0])?"- ":"+ ")+items[0].title:"Patterns ("+items.length+") "+(open?"-":"+");
+        const badge=button(name,()=>{if(items.length===1) toggle(items[0]);else{this.patternMenuKey=open?null:items[0].key;this.scheduleOverlayRender();}});
+        badge.title=items.map(item=>item.title+" | "+item.detail).join(String.fromCharCode(10));
+        const width=Math.min(viewportWidth-8,Math.max(65,name.length*6.5+18));if(width<20) continue;
+        const center=(cluster.left+cluster.right)/2;const preferredY=items[0].y;
+        const x=Math.max(4,Math.min(viewportWidth-width-4,center-width/2));
+        let top=Math.max(42,Math.min(height-23,preferredY));
+        for(const dy of [0,-22,22,-44,44,-66,66,-88,88,-110,110]){const y=Math.max(42,Math.min(height-23,preferredY+dy));if(!boxes.some(b=>x<b.right+4 && x+width>b.left-4 && y<b.bottom+3 && y+20>b.top-3)){top=y;break;}}
+        boxes.push({left:x,right:x+width,top,bottom:top+20});
+        Object.assign(badge.style,{position:"absolute",left:x+"px",top:top+"px",width:width+"px",overflow:"hidden",textOverflow:"ellipsis",zIndex:"12"});fragment.appendChild(badge);
+        if(items.length>1 && open){
+          const menu=document.createElement("div");
+          Object.assign(menu.style,{position:"absolute",left:"8px",top:"42px",width:Math.min(310,viewportWidth-16)+"px",maxHeight:Math.max(80,Math.min(320,height-55))+"px",overflowY:"auto",background:"#111827",border:"1px solid #a16207",borderRadius:"5px",padding:"6px",display:"flex",flexDirection:"column",gap:"4px",zIndex:"25"});interactive(menu);
+          menu.appendChild(button("Close pattern list",()=>{this.patternMenuKey=null;this.scheduleOverlayRender();}));
+          for(const item of items){const row=button((expanded(item)?"Hide: ":"Show: ")+item.title,()=>toggle(item));row.title=item.detail;Object.assign(row.style,{textAlign:"left",whiteSpace:"normal",background:expanded(item)?"#423719":"#1b2028"});menu.appendChild(row);}
+          fragment.appendChild(menu);
+        }
+      }
+      fragment.insertBefore(reversalSvg,svg);
     }
 
     for (const pattern of this.swingFailurePatterns) {
@@ -1123,7 +1300,81 @@ export class StudyRenderer {
       fragment.appendChild(createSwingFailureLabelElement(pattern, x, y));
     }
 
-    for (const event of this.liquiditySweepEvents) {
+    if(this.classifiedLiquidity){
+      const bars=this.latestContext.bars;
+      const drawLabel=(x:number,y:number,label:string,color:string)=>{
+        const el=document.createElement("span");
+        el.textContent=label;
+        Object.assign(el.style,{position:"absolute",left:x+"px",top:y+"px",transform:"translate(-50%,-50%)",color,background:"rgba(2,6,23,.88)",fontSize:"10px",fontWeight:"800",padding:"2px 4px",borderRadius:"3px",whiteSpace:"nowrap",pointerEvents:"none"});
+        fragment.appendChild(el);
+      };
+      const last=bars.at(-1);
+      const right=last?timeScale.timeToCoordinate(last.time as Time):null;
+      for(const pool of this.classifiedLiquidity.potentialStopHunts.slice(-20)){
+        const first=bars[pool.firstTouchIndex];
+        if(!first||right===null) continue;
+        const x=timeScale.timeToCoordinate(first.time as Time);
+        const y=this.series.priceToCoordinate(pool.price);
+        if(x===null||y===null||right<0||x>viewportWidth) continue;
+        const left=Math.max(0,x),end=Math.min(viewportWidth,right);
+        if(end<=left) continue;
+        const color=pool.touches>=4?"#ef4444":pool.touches===3?"#f97316":"#eab308";
+        const line=document.createElement("div");
+        Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"1px dashed "+color,pointerEvents:"none"});
+        fragment.appendChild(line);
+        drawLabel(Math.max(35,Math.min(viewportWidth-35,(left+end)/2)),y+(pool.side==="buy-side"?-10:10),"pSH x"+pool.touches,color);
+      }
+      const liquiditySourceColor=(level:{source:string;label:string}):string=>{
+        if(level.source==="previous-week"||level.label.startsWith("1W")) return "#c084fc";
+        if(level.source==="previous-day"||level.label.startsWith("1D")) return "#60a5fa";
+        if(level.source==="session-high-low"||level.source==="session-open") return "#e2e8f0";
+        if(level.label.startsWith("4H")) return "#22d3ee";
+        if(level.label.startsWith("1H")) return "#38bdf8";
+        return "#94a3b8";
+      };
+      const liquidityView=summarizeClassifiedLiquidity(bars,this.classifiedLiquidity);
+      const completed=bars[bars.length-2];
+      if(completed&&right!==null){
+        const current=completed.close;
+        const {above,below}=liquidityView;
+        for(const target of [above,below]){
+          if(!target) continue;
+          const origin=bars.find(bar=>Number(bar.time)>=target.level.availableAt);
+          if(!origin) continue;
+          const x=timeScale.timeToCoordinate(origin.time as Time);
+          const y=this.series.priceToCoordinate(target.level.price);
+          if(x===null||y===null) continue;
+          const left=Math.max(0,x),end=Math.min(viewportWidth,right);
+          if(end<=left) continue;
+          const color=liquiditySourceColor(target.level);
+          const line=document.createElement("div");
+          Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"1px dashed "+color,pointerEvents:"none",opacity:"0.85"});
+          fragment.appendChild(line);
+          drawLabel(Math.max(50,Math.min(viewportWidth-60,end-45)),y-10,"LQ "+target.level.label,color);
+        }
+      }
+      const meaningfulSweeps=liquidityView.meaningfulSweeps; for(const event of meaningfulSweeps.slice(-80)){
+        if(event.breachIndex===undefined) continue;
+        const bar=bars[event.breachIndex];
+        if(!bar) continue;
+        const high=event.side==="buy-side";
+        const x=timeScale.timeToCoordinate(bar.time as Time);
+        const y=this.series.priceToCoordinate(high?bar.high:bar.low);
+        if(x===null||y===null||!isVisibleX(x)) continue;
+        drawLabel(x,y+(high?-28:28),"LS "+event.level.label,liquiditySourceColor(event.level));
+      }
+      for(const event of this.classifiedLiquidity.stopHunts.slice(-80)){
+        if(event.pool.touches<3&&isMinorConsolidationEvent(event.barIndex,event.pool.firstTouchIndex,event.pool.price)) continue;
+        const bar=bars[event.barIndex];
+        if(!bar) continue;
+        const high=event.pool.side==="buy-side";
+        const x=timeScale.timeToCoordinate(bar.time as Time);
+        const y=this.series.priceToCoordinate(high?bar.high:bar.low);
+        if(x===null||y===null||!isVisibleX(x)) continue;
+        drawLabel(x,y+(high?-18:18),"SH","#f97316");
+      }
+    }
+    for (const event of (this.classifiedLiquidity ? [] : this.liquiditySweepEvents)) {
       const bar = this.latestContext.bars[event.barIndex];
       if (!bar) continue;
 

@@ -6,7 +6,8 @@ import type { Time } from "lightweight-charts";
 import { ChartEngine } from "./ChartEngine";
 import type { ChartState } from "./ChartState";
 import type { CleanBar, CrosshairInfo, LiveStatus, StudyVisibility } from "./ChartTypes";
-import { connectLiveBars, loadHistoricalBars, peekHistoricalBars } from "./LiveDataEngine";
+import { connectLiveBars, loadHistoricalBars, peekHistoricalBars, loadLiquidityContextBars, buildReplayLiquidityLevels } from "./LiveDataEngine";
+import { buildHigherTimeframeLiquidityLevels, buildSessionLiquidityLevels, type ExternalLiquidityLevel } from "./analysis/LiquiditySweepEngine";
 import { getSharedReplayRuntime } from "../../trading/replay/ReplayRuntime";
 import {
   MARKET_DATA_MODE_CHANGE_EVENT,
@@ -2309,7 +2310,8 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
       if (marketDataMode !== "replay") return;
 
       const engine = engineRef.current;
-      if (!engine || snapshot.bars.length === 0) return;
+      if (!engine || snapshot.visibleBars.length === 0) return;
+      if(snapshot.symbol.toUpperCase()!==symbol.toUpperCase()||snapshot.timeframe.toLowerCase()!==timeframe.toLowerCase()) return;
 
       const previousIndex = replayIndexRef.current;
       const movedForwardOne =
@@ -2318,7 +2320,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         snapshot.currentBar != null;
 
       engine.setMarketContext(symbol, timeframe);
-
+      if(new URLSearchParams(window.location.search).get("liquidityPreview")==="1") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
       if (movedForwardOne && snapshot.currentBar) {
         engine.updateBar(snapshot.currentBar);
       } else {
@@ -2341,7 +2343,9 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-
+    let liquidityTimer:number|null=null;
+    let liquidityStarted=false;
+    let liquidityBusy=false;
     async function load() {
       try {
         const engine = engineRef.current;
@@ -2372,8 +2376,8 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         liveViewportContextRef.current =
           marketDataMode === "live" ? { symbol, timeframe } : null;
         engine.setMarketContext(symbol, timeframe);
+        engine.setLiquidityContextLevels(symbol,timeframe,[],false);
         tradeEngineRef.current?.setWorkspace({ symbol, timeframe });
-
         if (marketDataMode === "replay") {
           setLiveStatus("connecting");
 
@@ -2393,6 +2397,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           if (cancelled) return;
 
           engine.setMarketContext(symbol, timeframe);
+          if(new URLSearchParams(window.location.search).get("liquidityPreview")==="1") engine.setLiquidityContextLevels(symbol,timeframe,buildReplayLiquidityLevels(snapshot.visibleBars,timeframe),false);
           engine.setBars(snapshot.visibleBars);
           replayIndexRef.current = snapshot.currentIndex;
           drawingEngineRef.current?.setWorkspace(symbol, timeframe);
@@ -2487,6 +2492,28 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             engine.fitContent();
           }
           historyAlreadyApplied = true;
+          if(!liquidityStarted && marketDataMode==="live" && new URLSearchParams(window.location.search).get("liquidityPreview")==="1"){
+            liquidityStarted=true;
+            const refreshLiquidity=async()=>{
+              if(cancelled||controller.signal.aborted||liquidityBusy) return;
+              liquidityBusy=true;
+              try{
+                const asOf=Math.floor(Date.now()/1000);
+                const histories=await loadLiquidityContextBars({symbol,asOf,signal:controller.signal});
+                if(cancelled||controller.signal.aborted||engineRef.current!==engine) return;
+                const levels:ExternalLiquidityLevel[]=[];
+                for(const history of histories){
+                  if(history.error){console.warn("[liquidity-context]",history.timeframe,history.error);continue;}
+                  levels.push(...buildHigherTimeframeLiquidityLevels(history.bars,history.timeframe,asOf));
+                  if(history.timeframe==="15m") levels.push(...buildSessionLiquidityLevels(history.bars.map(item=>item.bar),900,asOf));
+                }
+                engine.setLiquidityContextLevels(symbol,timeframe,levels);
+                commitChartState(engine,"liquidity-context-refreshed");
+              }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
+            };
+            void refreshLiquidity();
+            liquidityTimer=window.setInterval(()=>void refreshLiquidity(),300000);
+          }
         };
 
         if (cached) {
@@ -2527,6 +2554,8 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
     return () => {
       cancelled = true;
       controller.abort();
+      if(liquidityTimer!==null) window.clearInterval(liquidityTimer);
+      engineRef.current?.setLiquidityContextLevels(symbol,timeframe,[],false);
     };
   }, [
     marketDataMode,

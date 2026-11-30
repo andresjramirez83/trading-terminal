@@ -1,3 +1,4 @@
+import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import type { CleanBar } from "../ChartTypes";
 
 export type LiquiditySide = "buy-side" | "sell-side";
@@ -554,4 +555,301 @@ export function analyzeLiquidity(
       ? Math.min(0.95, 0.70 + Math.max(0, strongestTouches - 3) * 0.05)
       : 0.70,
   };
+}
+
+export interface StopHuntPool {
+  id:string;
+  side:LiquiditySide;
+  anchorPrice:number;
+  price:number;
+  tolerance:number;
+  touches:number;
+  firstTouchIndex:number;
+  lastTouchIndex:number;
+  establishedIndex:number;
+}
+export interface StopHuntEvent {
+  pool:StopHuntPool;
+  barIndex:number;
+  penetration:number;
+  reclaimed:boolean;
+}
+export interface StopHuntAnalysis {
+  activePools:StopHuntPool[];
+  stopHunts:StopHuntEvent[];
+}
+export function analyzeStopHunts(bars:readonly CleanBar[]):StopHuntAnalysis {
+  const pools:StopHuntPool[]=[];
+  const stopHunts:StopHuntEvent[]=[];
+  const strength=3,minSeparation=6,maxAge=160;
+  for(let t=0;t<bars.length-1;t++){
+    const bar=bars[t];
+    const atr=averageTrueRange(bars,Math.max(0,t-1));
+    for(let k=pools.length-1;k>=0;k--){
+      const pool=pools[k];
+      const penetration=pool.side==="buy-side"?bar.high-pool.price:pool.price-bar.low;
+      if(t-pool.lastTouchIndex>maxAge){pools.splice(k,1);continue;}
+      if(penetration>pool.tolerance){
+        if(pool.touches>=2 && t>pool.establishedIndex){
+          stopHunts.push({pool:{...pool},barIndex:t,penetration,reclaimed:pool.side==="buy-side"?bar.close<pool.price:bar.close>pool.price});
+        }
+        pools.splice(k,1);
+      }
+    }
+    if(t<strength*2) continue;
+    const j=t-strength;
+    const candidates:{side:LiquiditySide;price:number}[]=[];
+    if(isPivotHigh(bars,j)) candidates.push({side:"buy-side",price:bars[j].high});
+    if(isPivotLow(bars,j)) candidates.push({side:"sell-side",price:bars[j].low});
+    for(const candidate of candidates){
+      const {side,price}=candidate;
+      const tolerance=Math.max(.0001,Math.abs(price)*.00035,atr*.07);
+      const matches=pools.filter(p=>p.side===side && Math.abs(price-p.anchorPrice)<=p.tolerance).sort((a,b)=>Math.abs(price-a.anchorPrice)-Math.abs(price-b.anchorPrice));
+      const pool=matches[0];
+      if(pool){
+        if(j-pool.lastTouchIndex<minSeparation) continue;
+        const distance=Math.max(pool.tolerance*3,atr*.5);
+        let separated=false;
+        for(let i=pool.lastTouchIndex+1;i<j;i++){
+          if(side==="buy-side"?bars[i].close<=pool.price-distance:bars[i].close>=pool.price+distance){separated=true;break;}
+        }
+        if(!separated) continue;
+        pool.touches++;
+        pool.lastTouchIndex=j;
+        pool.price=side==="buy-side"?Math.max(pool.price,price):Math.min(pool.price,price);
+        if(pool.touches===2) pool.establishedIndex=t;
+      } else {
+        pools.push({id:"sh:"+side+":"+String(bars[j].time),side,anchorPrice:price,price,tolerance,touches:1,firstTouchIndex:j,lastTouchIndex:j,establishedIndex:t});
+      }
+    }
+  }
+  return {activePools:pools.filter(p=>p.touches>=2),stopHunts:stopHunts.sort((a,b)=>a.barIndex-b.barIndex)};
+}
+
+export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal";
+export interface ExternalLiquidityLevel {
+  id:string;
+  label:string;
+  source:ExternalLiquiditySource;
+  price:number;
+  availableAt:number;
+  side?:LiquiditySide;
+}
+export interface ExternalLiquidityRecord {
+  level:ExternalLiquidityLevel;
+  side?:LiquiditySide;
+  status:"untouched"|"taken"|"swept"|"broken";
+  tolerance:number;
+  penetration:number;
+  acceptanceCount:number;
+  breachIndex?:number;
+  reclaimIndex?:number;
+  confirmationIndex?:number;
+}
+export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[]):ExternalLiquidityRecord[]{
+  const result:ExternalLiquidityRecord[]=[];
+  if(bars.length<2) return result;
+  const firstTime=Number(bars[0].time);
+  const seen=new Set<string>();
+  const sorted=levels.filter(l=>Number.isFinite(l.price) && l.price>0 && Number.isFinite(l.availableAt) && l.availableAt>=firstTime).slice().sort((a,b)=>a.availableAt-b.availableAt);
+  const active:ExternalLiquidityRecord[]=[];
+  let cursor=0;
+  for(let t=0;t<bars.length-1;t++){
+    const bar=bars[t],time=Number(bar.time);
+    const atr=t>0?averageTrueRange(bars,t-1):0;
+    while(cursor<sorted.length && sorted[cursor].availableAt<=time){
+      const level=sorted[cursor++];
+      if(seen.has(level.id)) continue;
+      seen.add(level.id);
+      const record:ExternalLiquidityRecord={level,side:level.side,status:"untouched",tolerance:Math.max(.0001,level.price*.00035,atr*.07),penetration:0,acceptanceCount:0};
+      result.push(record);active.push(record);
+    }
+    for(let k=active.length-1;k>=0;k--){
+      const r=active[k],price=r.level.price,tol=r.tolerance;
+      let side=r.side;
+      if(!side){
+        if(t===0 || Number(bars[t-1].time)<r.level.availableAt) continue;
+        const previous=bars[t-1].close;
+        if(previous>price+tol) side="sell-side";
+        else if(previous<price-tol) side="buy-side";
+        else continue;
+      }
+      const sign=side==="buy-side"?1:-1;
+      const penetration=side==="buy-side"?bar.high-price:price-bar.low;
+      const closeDistance=sign*(bar.close-price);
+      if(r.status==="untouched"){
+        if(penetration<=tol) continue;
+        r.status="taken";r.side=side;r.breachIndex=t;
+      }
+      if(r.breachIndex===undefined) continue;
+      r.penetration=Math.max(r.penetration,penetration);
+      r.acceptanceCount=closeDistance>tol?r.acceptanceCount+1:0;
+      if(r.acceptanceCount>=2){
+        r.status="broken";r.confirmationIndex=t;active.splice(k,1);continue;
+      }
+      if(r.reclaimIndex!==undefined && t===r.reclaimIndex+1){
+        if(closeDistance<=0){
+          r.status="swept";r.confirmationIndex=t;active.splice(k,1);continue;
+        }
+        r.reclaimIndex=undefined;
+      }
+      if(closeDistance < -tol*.25 && r.reclaimIndex===undefined && t-r.breachIndex<=2) r.reclaimIndex=t;
+      if(t-r.breachIndex>=3) active.splice(k,1);
+    }
+  }
+  return result;
+}
+
+export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:number,asOf:number):ExternalLiquidityLevel[]{
+  if(![60,300,900].includes(barSeconds) || !Number.isFinite(asOf)) return [];
+  const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+  const sessions=[{key:"PM",start:240,end:570,high:"PMH",low:"PML",open:"PMO"},{key:"RTH",start:570,end:960,high:"RTH H",low:"RTH L",open:"RTH O"},{key:"AH",start:960,end:1200,high:"AH H",low:"AH L",open:"AHO"}];
+  type SessionGroup={key:string;config:typeof sessions[number];firstMinute:number;lastMinute:number;firstTime:number;lastTime:number;open:number;high:number;low:number};
+  const groups=new Map<string,SessionGroup>();
+  const levels:ExternalLiquidityLevel[]=[];
+  const sorted=bars.slice().sort((a,b)=>Number(a.time)-Number(b.time));
+  for(const bar of sorted){
+    const time=Number(bar.time);
+    if(!Number.isFinite(time) || time+barSeconds>asOf || ![bar.open,bar.high,bar.low].every(v=>Number.isFinite(v)&&v>0)) continue;
+    const parts=formatter.formatToParts(new Date(time*1000));
+    const part=(name:string)=>parts.find(p=>p.type===name)?.value??"";
+    const date=part("year")+"-"+part("month")+"-"+part("day");
+    const minute=Number(part("hour"))*60+Number(part("minute"));
+    if(Number(part("second"))!==0) continue;
+    const config=sessions.find(v=>minute>=v.start && minute+barSeconds/60<=v.end && (minute-v.start)%(barSeconds/60)===0);
+    if(!config) continue;
+    const key=date+":"+config.key;
+    const existing=groups.get(key);
+    if(existing){
+      existing.high=Math.max(existing.high,bar.high);
+      existing.low=Math.min(existing.low,bar.low);
+      existing.lastMinute=minute;
+      existing.lastTime=time;
+    } else {
+      groups.set(key,{key,config,firstMinute:minute,lastMinute:minute,firstTime:time,lastTime:time,open:bar.open,high:bar.high,low:bar.low});
+    }
+  }
+  for(const g of groups.values()){
+    if(g.firstMinute===g.config.start){
+      levels.push({id:g.key+":open",label:g.config.open,source:"session-open",price:g.open,availableAt:g.firstTime+barSeconds});
+    }
+    if(g.firstMinute!==g.config.start || g.lastMinute+barSeconds/60!==g.config.end) continue;
+    const availableAt=g.lastTime+barSeconds;
+    levels.push({id:g.key+":high",label:g.config.high,source:"session-high-low",price:g.high,availableAt,side:"buy-side"});
+    levels.push({id:g.key+":low",label:g.config.low,source:"session-high-low",price:g.low,availableAt,side:"sell-side"});
+  }
+  return levels.sort((a,b)=>a.availableAt-b.availableAt);
+}
+
+export type LiquidityHigherTimeframe="15m"|"1h"|"4h"|"1d"|"1w";
+export interface CompletedLiquidityBar {
+  bar:CleanBar;
+  closedAt:number;
+}
+export function buildHigherTimeframeLiquidityLevels(input:readonly CompletedLiquidityBar[],timeframe:LiquidityHigherTimeframe,asOf:number):ExternalLiquidityLevel[]{
+  const levels:ExternalLiquidityLevel[]=[];
+  const sorted=input.filter(v=>Number.isFinite(v.closedAt)&&v.closedAt<=asOf&&v.closedAt>Number(v.bar.time)&&Number.isFinite(v.bar.high)&&Number.isFinite(v.bar.low)&&v.bar.high>=v.bar.low&&v.bar.low>0&&v.bar.volume>0).slice().sort((a,b)=>Number(a.bar.time)-Number(b.bar.time));
+  const unique=sorted.filter((v,i)=>i===0||Number(v.bar.time)!==Number(sorted[i-1].bar.time));
+  if(!unique.length) return levels;
+  for(const current of unique){
+    if(timeframe!=="1d"&&timeframe!=="1w") continue;
+    const daily=timeframe==="1d";
+    const source:ExternalLiquiditySource=daily?"previous-day":"previous-week";
+    const key=timeframe+":"+String(current.bar.time);
+    levels.push({id:key+":period-high",label:daily?"PDH":"PWH",source,price:current.bar.high,availableAt:current.closedAt,side:"buy-side"});
+    levels.push({id:key+":period-low",label:daily?"PDL":"PWL",source,price:current.bar.low,availableAt:current.closedAt,side:"sell-side"});
+  }
+  const bars=unique.map(v=>v.bar);
+  const last=unique[unique.length-1];
+  bars.push({...last.bar,time:last.closedAt as CleanBar["time"],open:last.bar.close,high:last.bar.close,low:last.bar.close,volume:0});
+  const snapshot=buildCanonicalStructureSnapshot(bars);
+  const name=timeframe.toUpperCase();
+  for(const point of snapshot.confirmedPoints){
+    if(point.layer!=="external"&&point.layer!=="major") continue;
+    const confirmation=unique[point.confirmationIndex];
+    const origin=unique[point.index];
+    if(!confirmation||!origin||point.confirmationIndex>snapshot.asOfIndex) continue;
+    const high=point.side==="high";
+    levels.push({id:timeframe+":"+point.id,label:name+(high?" H":" L"),source:"htf-swing",price:point.wickPrice,availableAt:confirmation.closedAt,side:high?"buy-side":"sell-side"});
+  }
+  return levels.sort((a,b)=>a.availableAt-b.availableAt);
+}
+
+export interface ClassifiedLiquidityAnalysis {
+  potentialStopHunts:StopHuntPool[];
+  stopHunts:StopHuntEvent[];
+  externalLevels:ExternalLiquidityRecord[];
+  liquiditySweeps:ExternalLiquidityRecord[];
+  externalBreaks:ExternalLiquidityRecord[];
+}
+function externalLiquidityPriority(level:ExternalLiquidityLevel):number {
+  if(level.source==="previous-week") return 100;
+  if(level.source==="previous-day") return 90;
+  if(level.source==="session-high-low") return 80;
+  if(level.source==="session-open") return 75;
+  if(level.label.startsWith("1W")) return 74;
+  if(level.label.startsWith("1D")) return 72;
+  if(level.label.startsWith("4H")) return 70;
+  if(level.label.startsWith("1H")) return 60;
+  if(level.label.startsWith("15M")) return 50;
+  return 40;
+}
+export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[]):ClassifiedLiquidityAnalysis {
+  const clean:CleanBar[]=[];
+  const indices:number[]=[];
+  for(let i=0;i<bars.length;i++){
+    if(i!==bars.length-1 && !(bars[i].volume>0)) continue;
+    clean.push(bars[i]);indices.push(i);
+  }
+  const internal=analyzeStopHunts(clean);
+  const external=analyzeExternalLiquidity(clean,levels);
+  const remap=(i:number|undefined)=>i===undefined?undefined:indices[i];
+  const mapPool=(p:StopHuntPool):StopHuntPool=>({...p,firstTouchIndex:indices[p.firstTouchIndex],lastTouchIndex:indices[p.lastTouchIndex],establishedIndex:indices[p.establishedIndex]});
+  const externalRaids=new Set(external.filter(r=>r.breachIndex!==undefined).map(r=>r.side+":"+r.breachIndex));
+  const internalEvents=new Map<string,StopHuntEvent>();
+  for(const event of internal.stopHunts){
+    const key=event.pool.side+":"+event.barIndex;
+    if(externalRaids.has(key)) continue;
+    const previous=internalEvents.get(key);
+    if(!previous || event.pool.touches>previous.pool.touches) internalEvents.set(key,event);
+  }
+  const records=external.map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  const selectEvents=(status:"swept"|"broken")=>{
+    const selected=new Map<string,ExternalLiquidityRecord>();
+    for(const r of records){
+      if(r.status!==status || r.breachIndex===undefined) continue;
+      const key=r.side+":"+r.breachIndex;
+      const previous=selected.get(key);
+      if(!previous || externalLiquidityPriority(r.level)>externalLiquidityPriority(previous.level)) selected.set(key,r);
+    }
+    return [...selected.values()].sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
+  };
+  return {potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
+}
+
+export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):LiquidityStructureLevels {
+  const points:LiquidityStructurePoint[]=snapshot.confirmedPoints.flatMap((point):LiquidityStructurePoint[]=>{
+    const type=point.label;
+    if(point.layer!=="external" || point.confirmationIndex>snapshot.asOfIndex || (type!=="HH" && type!=="HL" && type!=="LH" && type!=="LL")) return [];
+    return [{type,index:point.index,confirmationIndex:point.confirmationIndex,price:point.wickPrice}];
+  });
+  return {points};
+}
+
+export function summarizeClassifiedLiquidity(bars:readonly CleanBar[],snapshot:ClassifiedLiquidityAnalysis){
+  const completed=bars[bars.length-2];
+  const current=completed?.close??0;
+  const untouched=snapshot.externalLevels.filter(record=>record.status==="untouched"&&completed&&record.level.availableAt<=Number(completed.time));
+  const above=untouched.filter(record=>record.level.price>current&&record.side!=="sell-side").sort((a,b)=>a.level.price-b.level.price||externalLiquidityPriority(b.level)-externalLiquidityPriority(a.level))[0];
+  const below=untouched.filter(record=>record.level.price<current&&record.side!=="buy-side").sort((a,b)=>b.level.price-a.level.price||externalLiquidityPriority(b.level)-externalLiquidityPriority(a.level))[0];
+  const meaningfulSweeps:ExternalLiquidityRecord[]=[];
+  for(const event of snapshot.liquiditySweeps){
+    if(event.breachIndex===undefined) continue;
+    const duplicate=meaningfulSweeps.some(previous=>previous.breachIndex!==undefined&&previous.side===event.side&&event.breachIndex!-previous.breachIndex<=8&&Math.abs(previous.level.price-event.level.price)<=Math.max(event.level.price*.005,event.tolerance*3)&&externalLiquidityPriority(previous.level)>=externalLiquidityPriority(event.level));
+    if(!duplicate) meaningfulSweeps.push(event);
+  }
+  const cutoff=Math.max(0,bars.length-1-EVENT_PERSISTENCE_BARS);
+  const record=[...meaningfulSweeps,...snapshot.externalBreaks].filter(event=>event.confirmationIndex!==undefined&&event.confirmationIndex>=cutoff&&event.confirmationIndex<=bars.length-2&&event.side!==undefined).sort((a,b)=>(b.confirmationIndex??0)-(a.confirmationIndex??0)||externalLiquidityPriority(b.level)-externalLiquidityPriority(a.level))[0];
+  const latestEvent=record&&record.side&&record.breachIndex!==undefined?{type:record.status==="swept"?"sweep" as const:"break" as const,side:record.side,direction:(record.status==="swept"?record.side==="sell-side":record.side==="buy-side")?"bullish" as const:"bearish" as const,price:record.level.price,touches:undefined,barIndex:record.breachIndex,confirmationBarIndex:record.confirmationIndex,reclaimed:record.status==="swept",source:record.level.source}:undefined;
+  return {above,below,meaningfulSweeps,latestEvent,confidence:latestEvent?.reclaimed?.valueOf()===true?0.70:latestEvent?0.70:0,nearestAbove:above?{price:above.level.price}:undefined,nearestBelow:below?{price:below.level.price}:undefined,equalHighs:snapshot.potentialStopHunts.some(pool=>pool.side==="buy-side"),equalLows:snapshot.potentialStopHunts.some(pool=>pool.side==="sell-side"),pools:[...untouched,...snapshot.potentialStopHunts]};
 }

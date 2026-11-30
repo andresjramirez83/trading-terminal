@@ -1,9 +1,9 @@
 import type { CleanBar } from "../ChartTypes";
 import type { LiquidityEvent } from "./LiquiditySweepEngine";
-import type {
-  MarketStructurePoint,
-  MarketStructureResult,
-} from "./MarketStructureEngine";
+import type { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
+type CanonicalSfpSnapshot = ReturnType<typeof buildCanonicalStructureSnapshot>;
+type SfpStructurePoint = { id:string; type:"HH"|"HL"|"LH"|"LL"; index:number; confirmationIndex:number; price:number };
+type SfpStructureContext = { points:SfpStructurePoint[] };
 
 export type SwingFailureDirection = "bullish" | "bearish";
 export type SwingFailureGrade = "A" | "A+";
@@ -473,7 +473,7 @@ function fastReactionAnchorQuality(
 }
 
 function overlapsConfirmedStructure(
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
   direction: SwingFailureDirection,
   price: number,
   pivotIndex: number,
@@ -554,7 +554,7 @@ function internalPivotQuality(
 
 function buildQualifiedInternalAnchors(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
 ): InternalAnchor[] {
   // SFP swing detection is deliberately independent from Market Structure.
   // HH/HL/LH/LL can overlap these pivots, but they do not create, suppress,
@@ -638,7 +638,7 @@ function buildQualifiedInternalAnchors(
 
 function buildFastReactionInternalAnchors(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
 ): InternalAnchor[] {
   if (bars.length < INTERNAL_FAST_LEFT_STRENGTH + 6) return [];
 
@@ -753,7 +753,7 @@ function buildFastReactionInternalAnchors(
 
 function buildAllInternalAnchors(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
 ): InternalAnchor[] {
   const confirmed = buildQualifiedInternalAnchors(bars, structure);
 
@@ -767,24 +767,6 @@ function buildAllInternalAnchors(
   }
 
   return confirmed;
-}
-
-function matchingStructurePoint(
-  event: LiquidityEvent,
-  structure: MarketStructureResult,
-  atr: number,
-): MarketStructurePoint | undefined {
-  const wantedType = event.side === "buy-side" ? "HH" : "LL";
-  const tolerance = levelTolerance(event.price, atr);
-
-  return structure.points
-    .filter(
-      (point) =>
-        point.type === wantedType &&
-        point.confirmationIndex < event.barIndex &&
-        Math.abs(point.price - event.price) <= tolerance,
-    )
-    .sort((left, right) => right.confirmationIndex - left.confirmationIndex)[0];
 }
 
 function priorInternalTouches(
@@ -985,12 +967,12 @@ function confirmationHeld(
 
 function matchingContinuationStructurePoint(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
   direction: SwingFailureDirection,
   sweepIndex: number,
   confirmationIndex: number,
   atr: number,
-): MarketStructurePoint | undefined {
+): SfpStructurePoint | undefined {
   const wantedType = direction === "bullish" ? "HL" : "LH";
   const sweepBar = bars[sweepIndex];
   const confirmationBar = bars[confirmationIndex];
@@ -1191,7 +1173,7 @@ function scorePattern(
   // a generic internal pivot. The setup must still pass every normal SFP gate
   // above; this bonus only upgrades the grade once that structural liquidity
   // sweep/reclaim has been independently verified.
-  if (inputs.supportingStructureType && inputs.supportingStructureConfidence != null) {
+  if (inputs.supportingStructureType) {
     confidence = Math.min(100, confidence + CONTINUATION_STRUCTURE_BONUS);
   }
 
@@ -1226,41 +1208,9 @@ function scorePattern(
   };
 }
 
-function buildStructurePattern(
-  bars: readonly CleanBar[],
-  structure: MarketStructureResult,
-  event: LiquidityEvent,
-): SwingFailurePattern | null {
-  if (event.source !== "structure" || event.confirmationBarIndex == null) {
-    return null;
-  }
-
-  const atr = Math.max(
-    averageTrueRange(bars, Math.max(0, event.barIndex - 1), 14),
-    0.000001,
-  );
-  const structurePoint = matchingStructurePoint(event, structure, atr);
-  if (!structurePoint) return null;
-
-  const direction: SwingFailureDirection =
-    event.side === "sell-side" ? "bullish" : "bearish";
-
-  return scorePattern(bars, {
-    direction,
-    levelType: direction === "bullish" ? "LL" : "HH",
-    anchorSource: "structure",
-    levelPrice: event.price,
-    swingIndex: structurePoint.index,
-    barIndex: event.barIndex,
-    confirmationBarIndex: event.confirmationBarIndex,
-    anchorQuality: clamp(structurePoint.confidence, 0, 100),
-    touches: Math.max(1, event.touches),
-  });
-}
-
 function buildInternalPatterns(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  structure: SfpStructureContext,
 ): SwingFailurePattern[] {
   const anchors = buildAllInternalAnchors(bars, structure);
   const patterns: SwingFailurePattern[] = [];
@@ -1332,7 +1282,7 @@ function buildInternalPatterns(
         supportingStructureType: supportingStructure?.type === "HL" || supportingStructure?.type === "LH"
           ? supportingStructure.type
           : undefined,
-        supportingStructureConfidence: supportingStructure?.confidence,
+
       });
 
       if (pattern) {
@@ -1349,7 +1299,7 @@ function buildInternalPatterns(
 
 export function buildSmartSwingFailures(
   bars: readonly CleanBar[],
-  structure: MarketStructureResult,
+  snapshot: CanonicalSfpSnapshot,
   liquidityEvents: readonly LiquidityEvent[],
 ): SwingFailurePattern[] {
   // IMPORTANT: liquidityEvents / confirmed HH-LL sweeps do NOT create SFPs.
@@ -1357,8 +1307,14 @@ export function buildSmartSwingFailures(
   // Market structure may still contribute context to A/A+ grading, but the
   // ONLY trigger is a raided three-candle SFP swing inside buildInternalPatterns.
   void liquidityEvents;
-  void buildStructurePattern;
 
+
+  const points:SfpStructurePoint[]=snapshot.confirmedPoints.flatMap((point):SfpStructurePoint[]=>{
+    const type=point.label;
+    if(point.layer!=="external" || point.confirmationIndex>snapshot.asOfIndex || (type!=="HH" && type!=="HL" && type!=="LH" && type!=="LL")) return [];
+    return [{id:point.id,type,index:point.index,confirmationIndex:point.confirmationIndex,price:point.wickPrice}];
+  });
+  const structure:SfpStructureContext={points};
   const internalPatterns = buildInternalPatterns(bars, structure);
 
   // A single raid candle can sweep more than one nearby three-candle pivot.

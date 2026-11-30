@@ -423,3 +423,178 @@ export function detectStructuralPatterns(
 
   return result;
 }
+
+
+export type ReversalPatternKind = "HEAD AND SHOULDERS" | "INVERSE HEAD AND SHOULDERS" | "DOUBLE TOP" | "DOUBLE BOTTOM" | "TRIPLE TOP" | "TRIPLE BOTTOM";
+export interface ReversalPivot { index:number; price:number; side:"high"|"low"; }
+export interface ReversalPattern {
+  kind:ReversalPatternKind; points:ReversalPivot[]; startIndex:number; confirmationIndex:number; endIndex:number;
+  necklineStart:number; necklinePrice:number; necklineSlope:number; invalidationPrice:number; tolerance:number;
+  expectedBreakout:"up"|"down"; status:"confirmed"|"breakout"|"invalidated"|"expired"; breakoutIndex?:number;
+}
+export function reversalNecklineAt(p:ReversalPattern,i:number):number { return p.necklinePrice+p.necklineSlope*(i-p.necklineStart); }
+export function detectReversalPatterns(bars:CleanBar[]):ReversalPattern[] {
+  const result:ReversalPattern[]=[]; const pivots:ReversalPivot[]=[]; const active:ReversalPattern[]=[]; const eps=1e-9;
+  const advance=(p:ReversalPattern,t:number)=>{
+    p.endIndex=t; const sign=p.expectedBreakout==="down"?1:-1; const close=bars[t].close;
+    if(sign*(close-p.invalidationPrice)>p.tolerance) p.status="invalidated";
+    else if(sign*(close-reversalNecklineAt(p,t)) < -p.tolerance){p.status="breakout";p.breakoutIndex=t;}
+    else if(t-p.confirmationIndex>Math.max(12,p.confirmationIndex-p.startIndex)) p.status="expired";
+  };
+  for(let t=0;t<bars.length-1;t++){
+    for(let k=active.length-1;k>=0;k--){advance(active[k],t);if(active[k].status!=="confirmed") active.splice(k,1);}
+    if(t<4) continue;
+    const j=t-2, v=bars[j].close;
+    const high=v>=bars[j-2].close && v>=bars[j-1].close && v>bars[j+1].close && v>bars[j+2].close;
+    const low=v<=bars[j-2].close && v<=bars[j-1].close && v<bars[j+1].close && v<bars[j+2].close;
+    if(high===low) continue;
+    const ranges=bars.slice(Math.max(0,j-19),j+1).map(b=>b.high-b.low).sort((a,b)=>a-b);
+    const noise=Math.max(ranges[Math.floor(ranges.length/2)]||0,Math.abs(v)*.002,eps);
+    const pivot:ReversalPivot={index:j,price:v,side:high?"high":"low"}; const prev=pivots[pivots.length-1];
+    if(prev && prev.side===pivot.side){if(high?v<=prev.price:v>=prev.price) continue;pivots[pivots.length-1]=pivot;}
+    else {if(prev && Math.abs(v-prev.price)<noise*.65) continue;pivots.push(pivot);}
+    if(pivots.length>=5){
+      const points=pivots.slice(-5);
+      const [a,b,c,d,e]=points;
+      const sign=high?1:-1;
+      const span=e.index-a.index;
+      const gaps=points.slice(1).map((p,i)=>p.index-points[i].index);
+      const slope=(d.price-b.price)/(d.index-b.index);
+      const neck=(i:number)=>b.price+slope*(i-b.index);
+      const extremes=[a,c,e];
+      const prices=extremes.map(p=>p.price);
+      const depths=extremes.map(p=>sign*(p.price-neck(p.index)));
+      const depth=Math.max(...depths);
+      const similar=Math.max(...prices)-Math.min(...prices)<=Math.max(noise*.8,depth*.25);
+      const balanced=Math.min(...gaps)>=2 && Math.max(...gaps)<=4*Math.min(...gaps);
+      const necklineValid=Math.abs(d.price-b.price)<=Math.max(noise,depth*.35);
+      const before=Math.max(0,a.index-Math.min(20,span));
+      const priorTrend=sign*(a.price-bars[before].close)>=Math.max(noise*1.25,depth*.45);
+      const kind:ReversalPatternKind=high?"TRIPLE TOP":"TRIPLE BOTTOM";
+      if(a.side===pivot.side && span>=8 && span<=80 && a.index>=3 && balanced && similar && necklineValid && priorTrend && Math.min(...depths)>=noise*1.5 && depth>=noise*2 && !result.some(p=>p.kind===kind && p.startIndex===a.index) && !active.some(p=>p.kind===kind)){
+        const pattern:ReversalPattern={kind,points,startIndex:a.index,confirmationIndex:t,endIndex:t,necklineStart:b.index,necklinePrice:b.price,necklineSlope:slope,invalidationPrice:high?Math.max(...prices):Math.min(...prices),tolerance:noise*.25,expectedBreakout:high?"down":"up",status:"confirmed"};
+        advance(pattern,t);
+        if(pattern.status!=="invalidated"){result.push(pattern);if(pattern.status==="confirmed") active.push(pattern);}
+      }
+    }
+    for(const count of [5,3]){
+      if(pivots.length<count) continue;
+      const points=pivots.slice(-count), a=points[0], b=points[1], c=points[2], last=points[count-1];
+      const sign=high?1:-1, span=last.index-a.index;
+      if(a.side!==pivot.side || span<6 || span>80 || a.index<3) continue;
+      const gaps=points.slice(1).map((p,i)=>p.index-points[i].index);
+      if(Math.min(...gaps)<2 || Math.max(...gaps)>4*Math.min(...gaps)) continue;
+      const neckSlope=count===5?(points[3].price-b.price)/(points[3].index-b.index):0;
+      const neck=(i:number)=>b.price+neckSlope*(i-b.index);
+      const depth=sign*(c.price-neck(c.index));
+      const leftDepth=sign*(a.price-neck(a.index)), rightDepth=sign*(last.price-neck(last.index));
+      if(Math.min(leftDepth,rightDepth)<1.5*noise || depth<2*noise) continue;
+      if(Math.abs(a.price-last.price)>Math.max(.8*noise,.25*depth)) continue;
+      if(count===5 && (sign*(c.price-a.price)<Math.max(.75*noise,.16*depth) || sign*(c.price-last.price)<Math.max(.75*noise,.16*depth) || Math.abs(points[3].price-b.price)>Math.max(noise,.35*depth))) continue;
+      const before=Math.max(0,a.index-Math.min(20,span));
+      if(sign*(a.price-bars[before].close)<Math.max(1.25*noise,.45*depth)) continue;
+      const kind:ReversalPatternKind=count===5?(high?"HEAD AND SHOULDERS":"INVERSE HEAD AND SHOULDERS"):(high?"DOUBLE TOP":"DOUBLE BOTTOM");
+      if(result.some(p=>p.kind===kind && p.startIndex===a.index) || active.some(p=>p.expectedBreakout===(high?"down":"up") && p.kind===kind)) continue;
+      const p:ReversalPattern={kind,points,startIndex:a.index,confirmationIndex:t,endIndex:t,necklineStart:b.index,necklinePrice:b.price,necklineSlope:neckSlope,invalidationPrice:high?Math.max(...points.map(p=>p.price)):Math.min(...points.map(p=>p.price)),tolerance:noise*.25,expectedBreakout:high?"down":"up",status:"confirmed"};
+      advance(p,t); if(p.status==="invalidated") continue; result.push(p);if(p.status==="confirmed") active.push(p);break;
+    }
+  }
+  return result;
+}
+
+export type RoundedPatternKind="ROUNDING BOTTOM"|"ROUNDING TOP"|"CUP AND HANDLE"|"INVERSE CUP AND HANDLE";
+export interface RoundedPattern {
+  kind:RoundedPatternKind; startIndex:number; rimIndex:number; confirmationIndex:number; endIndex:number;
+  direction:"up"|"down"; rimPrice:number; depth:number; tolerance:number;
+  curve:{index:number;price:number}[];
+  handle?:{index:number;price:number;confirmationIndex:number};
+  status:"confirmed"|"breakout"|"invalidated"|"expired"; breakoutIndex?:number;
+}
+export function detectRoundedPatterns(bars:CleanBar[]):RoundedPattern[]{
+  const result:RoundedPattern[]=[];
+  const active:{pattern:RoundedPattern;reached:number;extreme:number;extremeIndex:number}[]=[];
+  const anchors:{index:number;sign:number;price:number}[]=[];
+  const sums:number[]=[0];
+  for(const b of bars) sums.push(sums[sums.length-1]+b.close);
+  const body=(i:number,sign:number)=>Math.max(sign*bars[i].open,sign*bars[i].close);
+  for(let t=0;t<bars.length-1;t++){
+    for(let k=active.length-1;k>=0;k--){
+      const state=active[k],p=state.pattern,sign=p.direction==="up"?1:-1;
+      const close=sign*bars[t].close,rim=sign*p.rimPrice;
+      p.endIndex=t;
+      if(close>rim+p.tolerance){p.status="breakout";p.breakoutIndex=t;}
+      else if(close<rim-p.depth-p.tolerance){p.status="invalidated";}
+      else if(t-p.confirmationIndex>Math.max(32,Math.round((p.rimIndex-p.startIndex)*.85))){p.status="expired";}
+      else if(state.reached<0){
+        if(close>=rim-p.depth*.1){state.reached=t;state.extreme=close;state.extremeIndex=t;}
+      } else {
+        if(close<state.extreme){state.extreme=close;state.extremeIndex=t;}
+        const pullback=rim-state.extreme;
+        if(p.handle && pullback>p.depth*.5){p.handle=undefined;p.kind=sign===1?"ROUNDING BOTTOM":"ROUNDING TOP";}
+        if(!p.handle && t-state.reached>=3 && state.extremeIndex>state.reached && t>state.extremeIndex && pullback>=p.depth*.12 && pullback<=p.depth*.5 && close-state.extreme>=p.depth*.06){
+          p.handle={index:state.extremeIndex,price:sign*state.extreme,confirmationIndex:t};
+          p.kind=sign===1?"CUP AND HANDLE":"INVERSE CUP AND HANDLE";
+        }
+      }
+      if(p.status!=="confirmed") active.splice(k,1);
+    }
+    if(t>=8){
+      const j=t-4;
+      for(const sign of [1,-1] as const){
+        const price=body(j,sign);let valid=true;
+        for(let d=1;d<=4;d++){if(body(j-d,sign)>price || body(j+d,sign)>=price){valid=false;break;}}
+        if(valid) anchors.push({index:j,sign,price});
+      }
+    }
+    while(anchors.length && t-anchors[0].index>320) anchors.shift();
+    if(t<48) continue;
+    const ranges=bars.slice(Math.max(0,t-19),t+1).map(b=>b.high-b.low).sort((a,b)=>a-b);
+    const noise=Math.max(ranges[Math.floor(ranges.length/2)]||0,Math.abs(bars[t].close)*.002,1e-9);
+    for(const sign of [1,-1] as const){
+      const direction=sign===1?"up":"down";
+      let best:RoundedPattern|undefined;let bestScore=-Infinity;
+      for(const anchor of anchors){
+        if(anchor.sign!==sign) continue;
+        const start=anchor.index,n=t-start,rim=anchor.price;
+        if(n<48 || n>320) continue;
+        const means:number[]=[];const curve:{index:number;price:number}[]=[];
+        for(let j=0;j<12;j++){
+          const a=start+Math.floor(j*n/12),b=start+Math.floor((j+1)*n/12);
+          const value=sign*(sums[b]-sums[a])/(b-a);
+          means.push(value);curve.push({index:Math.floor((a+b-1)/2),price:sign*value});
+        }
+        const bottom=Math.min(...means.slice(2,10)),depth=rim-bottom;
+        if(depth<Math.max(noise*3.5,Math.abs(rim)*.04)) continue;
+        const bi=means.indexOf(bottom);
+        if(bi<2 || bi>9) continue;
+        if(means[0]<bottom+depth*.4) continue;
+        const base=means.filter(v=>v<=bottom+depth*.32).length;
+        if(base<3 || !means.some((v,j)=>j>0 && v<=bottom+depth*.32 && means[j-1]<=bottom+depth*.32)) continue;
+        if(means[11]<bottom+depth*.22) continue;
+        const close=sign*bars[t].close;
+        const previous=sign*bars[t-1].close;
+        if(close<bottom+depth*.68) continue;
+        let floor=Infinity;
+        for(let j=start;j<t;j++) floor=Math.min(floor,sign*bars[j].open,sign*bars[j].close);
+        const actualDepth=rim-floor;
+        const tolerance=Math.max(noise*.18,actualDepth*.018);
+        const broken=close>rim+tolerance;
+        if(broken && previous>rim+tolerance) continue;
+        if(result.some(p=>p.direction===direction && Math.abs(p.rimPrice-sign*rim)<=Math.max(tolerance,p.tolerance)*2 && (Math.abs(p.startIndex-start)<=12 || Math.max(0,Math.min(t,p.rimIndex)-Math.max(start,p.startIndex))>=.8*Math.max(n,p.rimIndex-p.startIndex)))) continue;
+        const score=(broken?2:0)+n/320+Math.min(1,(close-bottom)/depth)+base/12;
+        if(score<=bestScore) continue;
+        bestScore=score;
+        best={kind:sign===1?"ROUNDING BOTTOM":"ROUNDING TOP",startIndex:start,rimIndex:t,confirmationIndex:t,endIndex:t,direction,rimPrice:sign*rim,depth:actualDepth,tolerance,curve,status:broken?"breakout":"confirmed"};
+        if(broken) best.breakoutIndex=t;
+      }
+      if(best){
+        result.push(best);
+        if(best.status==="confirmed"){
+          const close=sign*bars[t].close;
+          active.push({pattern:best,reached:close>=sign*best.rimPrice-best.depth*.1?t:-1,extreme:close,extremeIndex:t});
+        }
+      }
+    }
+  }
+  return result;
+}

@@ -1,3 +1,4 @@
+import { buildHigherTimeframeLiquidityLevels, buildSessionLiquidityLevels, type ExternalLiquidityLevel } from "./analysis/LiquiditySweepEngine";
 // src/components/chart/LiveDataEngine.ts
 
 import type { Time } from "lightweight-charts";
@@ -343,3 +344,102 @@ export class LiveDataEngine {
 }
 
 export const liveDataEngine = new LiveDataEngine();
+
+export interface LiquidityContextHistory {
+  timeframe:"15m"|"1h"|"4h"|"1d"|"1w";
+  bars:{bar:CleanBar;closedAt:number}[];
+  error?:string;
+}
+
+export async function loadLiquidityContextBars(params:{symbol:string;asOf:number;signal?:AbortSignal}):Promise<LiquidityContextHistory[]>{
+  const requests=[{timeframe:"15m",seconds:900,lookback:"10d",limit:1200},{timeframe:"1h",seconds:3600,lookback:"60d",limit:1200}] as const;
+  const histories=await Promise.all(requests.map(async(request):Promise<LiquidityContextHistory>=>{
+    try{
+      const history=await loadHistoricalBars({symbol:params.symbol,timeframe:request.timeframe,lookback:request.lookback,limit:request.limit,signal:params.signal});
+      const sorted=history.filter(bar=>Number.isFinite(Number(bar.time))&&bar.volume>0&&bar.low>0&&bar.high>=bar.low).sort((a,b)=>Number(a.time)-Number(b.time));
+      const unique=sorted.filter((bar,index)=>index===0||Number(bar.time)!==Number(sorted[index-1].time));
+      const bars=unique.slice(0,-1).map(bar=>({bar,closedAt:Number(bar.time)+request.seconds})).filter(item=>item.closedAt<=params.asOf);
+      return {timeframe:request.timeframe,bars};
+    }catch(error){
+      if(params.signal?.aborted) throw error;
+      return {timeframe:request.timeframe,bars:[],error:error instanceof Error?error.message:String(error)};
+    }
+  }));
+  const hourly=histories.find(item=>item.timeframe==="1h");
+  if(hourly&&!hourly.error){
+    for(const timeframe of ["4h","1d","1w"] as const){
+      histories.push({timeframe,bars:aggregateLiquidityHistory(hourly.bars,timeframe,params.asOf)});
+    }
+  }
+  return histories;
+}
+
+function aggregateLiquidityHistory(input:LiquidityContextHistory["bars"],timeframe:"4h"|"1d"|"1w",asOf:number):LiquidityContextHistory["bars"]{
+  const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+  const sorted=input.filter(item=>item.closedAt<=asOf&&item.bar.volume>0).slice().sort((a,b)=>Number(a.bar.time)-Number(b.bar.time));
+  if(!sorted.length) return [];
+  const coveredThrough=sorted[sorted.length-1].closedAt;
+  const groups=new Map<number,{bar:CleanBar;closedAt:number}>();
+  for(const item of sorted){
+    const time=Number(item.bar.time);
+    const parts=formatter.formatToParts(new Date(time*1000));
+    const part=(name:string)=>Number(parts.find(p=>p.type===name)?.value);
+    const hour=part("hour");
+    if(hour<4||hour>=20||part("minute")!==0||part("second")!==0) continue;
+    const weekday=new Date(Date.UTC(part("year"),part("month")-1,part("day"))).getUTCDay();
+    if(weekday===0||weekday===6) continue;
+    const dayStart=time-(hour-4)*3600;
+    const start=timeframe==="4h"?time-(hour%4)*3600:timeframe==="1d"?dayStart:dayStart-(weekday-1)*86400;
+    const end=start+(timeframe==="4h"?14400:timeframe==="1d"?57600:403200);
+    if(end>asOf||end>coveredThrough||item.closedAt>end) continue;
+    const existing=groups.get(start);
+    if(existing){
+      existing.bar.high=Math.max(existing.bar.high,item.bar.high);
+      existing.bar.low=Math.min(existing.bar.low,item.bar.low);
+      existing.bar.close=item.bar.close;
+      existing.bar.volume+=item.bar.volume;
+    }else{
+      groups.set(start,{bar:{...item.bar,time:start as CleanBar["time"]},closedAt:end});
+    }
+  }
+  const results=[...groups.values()].sort((a,b)=>Number(a.bar.time)-Number(b.bar.time));
+  return results.slice(1);
+}
+
+export function buildReplayLiquidityLevels(visibleBars:readonly CleanBar[],timeframe:string):ExternalLiquidityLevel[]{
+  const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600};
+  const sourceSeconds=seconds[timeframe.toLowerCase()];
+  const asOf=Number(visibleBars.at(-1)?.time);
+  if(!sourceSeconds||!Number.isFinite(asOf)||visibleBars.length<2) return [];
+  const raw=visibleBars.slice(0,-1).filter(bar=>Number.isFinite(Number(bar.time))&&Number(bar.time)+sourceSeconds<=asOf&&bar.volume>0&&bar.low>0&&bar.high>=bar.low).sort((a,b)=>Number(a.time)-Number(b.time));
+  const completed=raw.filter((bar,index)=>index===0||Number(bar.time)!==Number(raw[index-1].time));
+  if(!completed.length) return [];
+  const levels:ExternalLiquidityLevel[]=[];
+  if([60,300,900].includes(sourceSeconds)) levels.push(...buildSessionLiquidityLevels(completed,sourceSeconds,asOf));
+  let hourly:LiquidityContextHistory["bars"]=[];
+  for(const target of ["15m","1h"] as const){
+    const duration=seconds[target];
+    if(duration<sourceSeconds||duration%sourceSeconds!==0) continue;
+    const groups=new Map<number,{bar:CleanBar;closedAt:number}>();
+    for(const bar of completed){
+      const time=Number(bar.time);
+      const start=Math.floor(time/duration)*duration;
+      const end=start+duration;
+      if(start<Number(completed[0].time)||end>asOf||time+sourceSeconds>end||time%sourceSeconds!==0) continue;
+      const group=groups.get(start);
+      if(group){
+        group.bar.high=Math.max(group.bar.high,bar.high);
+        group.bar.low=Math.min(group.bar.low,bar.low);
+        group.bar.close=bar.close;
+        group.bar.volume+=bar.volume;
+      }else groups.set(start,{bar:{...bar,time:start as CleanBar["time"]},closedAt:end});
+    }
+    const history=[...groups.values()].sort((a,b)=>Number(a.bar.time)-Number(b.bar.time));
+    if(target==="1h") hourly=history;
+    levels.push(...buildHigherTimeframeLiquidityLevels(history,target,asOf));
+  }
+  for(const target of ["4h","1d","1w"] as const){
+    levels.push(...buildHigherTimeframeLiquidityLevels(aggregateLiquidityHistory(hourly,target,asOf),target,asOf));
+  }
+  return levels.filter(level=>level.availableAt<=asOf);
+}
