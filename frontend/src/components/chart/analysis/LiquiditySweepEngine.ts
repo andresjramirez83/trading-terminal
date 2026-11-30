@@ -842,6 +842,41 @@ export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCano
   return {points};
 }
 
+export function buildDynamicLiquidityTargets(bars:readonly CleanBar[],snapshot:ClassifiedLiquidityAnalysis,completedIndex=bars.length-2){
+  const completed=bars.slice(0,completedIndex+1).filter(b=>b.volume>0);
+  const last=completed.at(-1);
+  if(!last)return [];
+  const current=last.close;
+  const index=bars.lastIndexOf(last);
+  const asOf=Number(last.time);
+  const atr=averageTrueRange(completed,completed.length-1,14);
+  const proximity=Math.max(current*.02,Math.min(current*.08,atr*2));
+  const known=snapshot.externalLevels.filter(r=>r.level.availableAt<=asOf).map((r):ExternalLiquidityRecord=>{if(r.breachIndex===undefined||r.breachIndex>index)return {...r,status:"untouched",side:r.level.side}; if(r.confirmationIndex===undefined||r.confirmationIndex>index)return {...r,status:"taken"}; return r;});
+  const latest=new Map<string,ExternalLiquidityRecord>();
+  for(const r of known){
+    if(r.level.source!=="previous-day"&&r.level.source!=="previous-week"&&r.level.source!=="session-high-low"&&r.level.source!=="session-open")continue;
+    const old=latest.get(r.level.label);
+    if(!old||old.level.availableAt<r.level.availableAt)latest.set(r.level.label,r);
+  }
+  const candidates=known.filter(r=>latest.has(r.level.label)?latest.get(r.level.label)===r:true);
+  const selected:{record:ExternalLiquidityRecord;reason:string}[]=[];
+  const add=(record:ExternalLiquidityRecord|undefined,reason:string)=>{if(!record||selected.some(v=>v.record.level.id===record.level.id))return;selected.push({record,reason});};
+  const pdh=latest.get("PDH"),pdl=latest.get("PDL"),pwh=latest.get("PWH"),pwl=latest.get("PWL");
+  if(pdh&&pwh&&current>pdh.level.price&&current<pwh.level.price&&pwh.status==="untouched")add(pwh,"NEXT");
+  if(pdl&&pwl&&current<pdl.level.price&&current>pwl.level.price&&pwl.status==="untouched")add(pwl,"NEXT");
+  for(const high of [true,false]){
+    const side=candidates.filter(r=>high?r.level.price>=current:r.level.price<current);
+    const nearby=side.filter(r=>Math.abs(r.level.price-current)<=proximity).sort((a,b)=>externalLiquidityPriority(b.level)-externalLiquidityPriority(a.level)||Math.abs(a.level.price-current)-Math.abs(b.level.price-current));
+    for(const r of nearby){
+      if(selected.filter(v=>high?v.record.level.price>=current:v.record.level.price<current).length>=2)break;
+      add(r,r.status==="broken"&&(r.confirmationIndex??Infinity)<=index?"RETEST":r.status==="untouched"?"LQ":"KEY");
+    }
+    const nearest=side.filter(r=>r.status==="untouched"&&(high?r.side!=="sell-side":r.side!=="buy-side")).sort((a,b)=>Math.abs(a.level.price-current)-Math.abs(b.level.price-current))[0];
+    if(selected.filter(v=>high?v.record.level.price>=current:v.record.level.price<current).length<2)add(nearest,"LQ");
+  }
+  return selected;
+}
+
 export function summarizeClassifiedLiquidity(bars:readonly CleanBar[],snapshot:ClassifiedLiquidityAnalysis){
   const completed=bars[bars.length-2];
   const current=completed?.close??0;
