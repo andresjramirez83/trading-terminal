@@ -1,4 +1,4 @@
-import { detectRoundedPatterns, type RoundedPattern } from "./ConsolidationStudy";
+import { detectRoundedPatterns, type RoundedPattern, selectChronologicalPatternLocks, type PatternLockCandidate } from "./ConsolidationStudy";
 import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern, detectReversalPatterns, reversalNecklineAt, type ReversalPattern } from "./ConsolidationStudy";
 // src/components/chart/studies/StudyRenderer.ts
 
@@ -552,7 +552,7 @@ export class StudyRenderer {
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
-    this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars);
+    this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
     const atrSettings = context.settings.atrExpansion;
@@ -1042,12 +1042,12 @@ export class StudyRenderer {
       const directionalColor=(direction?:string)=>direction==="up"?"#22c55e":direction==="down"?"#ef4444":"#eab308"; const structuralPatternColor=(kind:string,breakout?:string)=>{const name=kind.toUpperCase().replace(/[-_]/g," "); if(/ASCENDING TRIANGLE|FALLING WEDGE|BULL(ISH)? (FLAG|PENNANT)/.test(name))return directionalColor("up"); if(/DESCENDING TRIANGLE|RISING WEDGE|BEAR(ISH)? (FLAG|PENNANT)/.test(name))return directionalColor("down"); return directionalColor(breakout);}; type PatternItem={key:string;title:string;left:number;right:number;y:number;geometry:SVGGElement;detail:string;family:string;start:number;finish:number;level:number;tolerance:number;rank:number;color:string;quality:number;low:number;high:number;stage:number;lockIndex:number};
       const patternItems:PatternItem[]=[]; const clampQuality=(n:number)=>Math.max(0,Math.min(1,n)); const roundedQuality=(p:RoundedPattern)=>{const sign=p.direction==="up"?1:-1;const values=p.curve.map(c=>sign*c.price);const bottom=Math.min(...values),bi=values.indexOf(bottom),scale=Math.max(...values)-bottom;if(bi<=0||bi>=values.length-1||scale<=0)return 0;let error=0,violations=0;for(let j=0;j<values.length;j++){const left=j<=bi;const u=left?(bi-j)/bi:(j-bi)/(values.length-1-bi);const expected=bottom+((left?values[0]:values[values.length-1])-bottom)*u*u;error+=Math.abs(values[j]-expected)/scale;if(j>0)violations+=Math.max(0,j<=bi?values[j]-values[j-1]:values[j-1]-values[j])/scale;}const rim=sign*p.rimPrice;const rimFit=clampQuality(1-(Math.abs(rim-values[0])+Math.max(0,rim-sign*bars[p.rimIndex].close))/(2*Math.max(p.depth,1e-9)));return clampQuality(1-error/values.length)*.55+clampQuality(1-violations)*.25+rimFit*.20;}; const reversalQuality=(p:ReversalPattern)=>{const first=p.points[0],last=p.points[p.points.length-1],middle=p.points[Math.floor(p.points.length/2)];const depth=Math.max(1e-9,...p.points.map(v=>Math.abs(v.price-reversalNecklineAt(p,v.index))));const symmetry=clampQuality(1-Math.abs(first.price-last.price)/depth);const a=middle.index-first.index,b=last.index-middle.index;const balance=Math.min(a,b)/Math.max(1,a,b);const left=Math.abs(first.price-reversalNecklineAt(p,first.index)),right=Math.abs(last.price-reversalNecklineAt(p,last.index));const depthFit=Math.min(left,right)/Math.max(1e-9,left,right);return symmetry*.45+balance*.25+depthFit*.30;};
       const patternKey=(family:string,start:number,confirmation:number,kind:string)=>[family,bars[start]?.time,bars[start]?.open,bars[confirmation]?.time,kind].join(":");
-      const registerPattern=(key:string,title:string,left:number,right:number,y:number,geometry:SVGGElement,start:number,historical=false,family="",finish=start,level=0,tolerance=0,rank=0,color="#eab308",quality=.5,low=level,high=level,stage=1,lockIndex=Infinity)=>{
+      const candidates:PatternLockCandidate<StructuralPattern|RoundedPattern|ReversalPattern>[]=[]; for(const p of consolidationRanges){const first=patternBoundaryAt(p,p.startIndex),last=patternBoundaryAt(p,p.confirmationIndex);candidates.push({pattern:p,family:"geometry:"+p.kind,start:p.startIndex,finish:p.confirmationIndex,level:(first.high+first.low)/2,tolerance:p.tolerance,low:Math.min(first.low,last.low),high:Math.max(first.high,last.high),quality:clampQuality(p.score/100),releaseAt:p.breakout?Infinity:p.endIndex+1,breakoutAt:p.breakout?p.endIndex:undefined});} for(const p of this.roundedPatterns){const extreme=p.rimPrice-(p.direction==="up"?1:-1)*p.depth;candidates.push({pattern:p,family:"rounded:"+p.direction,start:p.startIndex,finish:p.confirmationIndex,level:p.rimPrice,tolerance:p.tolerance,low:Math.min(p.rimPrice,extreme),high:Math.max(p.rimPrice,extreme),quality:roundedQuality(p),releaseAt:p.status==="invalidated"||p.status==="expired"?p.endIndex:Infinity,breakoutAt:p.breakoutIndex});} for(const p of this.reversalPatterns){candidates.push({pattern:p,family:"reversal:"+p.kind,start:p.startIndex,finish:p.confirmationIndex,level:p.necklinePrice,tolerance:p.tolerance,low:Math.min(...p.points.map(v=>v.price)),high:Math.max(...p.points.map(v=>v.price)),quality:reversalQuality(p),releaseAt:p.status==="invalidated"||p.status==="expired"?p.endIndex:Infinity,breakoutAt:p.breakoutIndex});} const lockedPatterns=new Set(selectChronologicalPatternLocks(candidates).map(c=>c.pattern)); const registerPattern=(key:string,title:string,left:number,right:number,y:number,geometry:SVGGElement,start:number,historical=false,family="",finish=start,level=0,tolerance=0,rank=0,color="#eab308",quality=.5,low=level,high=level,stage=1,lockIndex=Infinity)=>{
         geometry.style.display="none";
         if(historical && !this.showHistoricalPatterns) return;
         patternItems.push({key,title,left:Math.max(0,Math.min(left,right)),right:Math.min(viewportWidth,Math.max(left,right)),y,geometry,family,start,finish,level,tolerance,rank,color,quality,low,high,stage,lockIndex,detail:new Date(Number(bars[start].time)*1000).toLocaleString()});
       };
-      for (const pattern of consolidationRanges) {
+      for (const pattern of consolidationRanges) { if(!lockedPatterns.has(pattern))continue;
         const first = bars[pattern.startIndex];
         const last = bars[pattern.endIndex];
 
@@ -1111,7 +1111,7 @@ export class StudyRenderer {
         const x=timeScale.timeToCoordinate(bar.time as Time), y=this.series.priceToCoordinate(price);
         return x==null || y==null || !Number.isFinite(x) || !Number.isFinite(y) ? null : {x,y};
       };
-      for(const pattern of this.roundedPatterns){const patternColor=directionalColor(pattern.direction);
+      for(const pattern of this.roundedPatterns){if(!lockedPatterns.has(pattern))continue;const patternColor=directionalColor(pattern.direction);
         const raw=pattern.curve.map(p=>reversalPoint(p.index,p.price));
         if(raw.some(p=>p===null)) continue;
         const xy=raw.filter((p):p is NonNullable<typeof p>=>p!==null);
@@ -1185,7 +1185,7 @@ export class StudyRenderer {
         registerPattern(patternKey("rounded",pattern.startIndex,pattern.confirmationIndex,pattern.direction),title,start.x,end.x,pattern.direction==="up"?Math.max(...xy.map(p=>p.y))+15:Math.min(...xy.map(p=>p.y))-15,group,pattern.startIndex,faded,"rounded:"+pattern.direction,pattern.confirmationIndex,pattern.rimPrice,pattern.tolerance,(pattern.status==="breakout"?6:faded?0:2)+(pattern.handle?2:0),patternColor,roundedQuality(pattern),Math.min(pattern.rimPrice,pattern.rimPrice-sign*pattern.depth),Math.max(pattern.rimPrice,pattern.rimPrice-sign*pattern.depth),pattern.status==="breakout"?2:faded?0:1,pattern.breakoutIndex??Infinity);
         reversalSvg.appendChild(group);
       }
-      for(const pattern of this.reversalPatterns){const patternColor=directionalColor(pattern.expectedBreakout);
+      for(const pattern of this.reversalPatterns){if(!lockedPatterns.has(pattern))continue;const patternColor=directionalColor(pattern.expectedBreakout);
         const points=pattern.points.map(p=>reversalPoint(p.index,p.price));
         if(points.some(p=>p===null)) continue;
         const xy=points.filter((p):p is NonNullable<typeof p>=>p!==null);
@@ -1215,19 +1215,7 @@ export class StudyRenderer {
       }
       type PatternCluster={left:number;right:number;items:PatternItem[]};
       const clusters:PatternCluster[]=[];
-      const uniquePatternItems:PatternItem[]=[];
-      const rankedPatterns=[...patternItems].sort((a,b)=>b.stage-a.stage || (a.stage===2&&b.stage===2?a.lockIndex-b.lockIndex:Number(this.patternOverrides.get(b.key)===true)-Number(this.patternOverrides.get(a.key)===true)) || b.quality-a.quality || b.rank-a.rank || (b.finish-b.start)-(a.finish-a.start));
-      for(const item of rankedPatterns){
-        const duplicate=uniquePatternItems.some(other=>{
-          
-          const overlap=Math.max(0,Math.min(item.finish,other.finish)-Math.max(item.start,other.start)+1);
-          const span=Math.max(item.finish-item.start+1,other.finish-other.start+1);
-          const priceTolerance=Math.max(item.tolerance,other.tolerance,Math.abs(item.level)*.003,1e-9);
-          if(item.family===other.family && overlap/span>=.8 && Math.abs(item.level-other.level)<=priceTolerance)return true; const priceOverlap=Math.max(0,Math.min(item.high,other.high)-Math.max(item.low,other.low)); const priceSpan=Math.max(1e-9,item.high-item.low,other.high-other.low); return overlap/span>=.75 && priceOverlap/priceSpan>=.65;
-        });
-        if(!duplicate) uniquePatternItems.push(item);
-      }
-      for(const item of uniquePatternItems.sort((a,b)=>a.left-b.left || b.right-a.right)){
+      const uniquePatternItems=[...patternItems]; for(const item of uniquePatternItems.sort((a,b)=>a.left-b.left || b.right-a.right)){
         if(item.right<item.left) continue;
         const cluster=clusters[clusters.length-1];
         if(cluster && item.left<cluster.right){cluster.items.push(item);cluster.right=Math.max(cluster.right,item.right);}
