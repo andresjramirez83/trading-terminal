@@ -976,7 +976,7 @@ export function buildDynamicLiquidityTargets(bars:readonly CleanBar[],snapshot:C
   const asOf=Number(last.time);
   const atr=averageTrueRange(completed,completed.length-1,14);
   const proximity=Math.max(current*.02,Math.min(current*.08,atr*2));
-  const known=snapshot.externalLevels.filter(r=>r.level.availableAt<=asOf).map((r):ExternalLiquidityRecord=>{if(r.breachIndex===undefined||r.breachIndex>index)return {...r,status:"untouched",side:r.level.side}; if(r.confirmationIndex===undefined||r.confirmationIndex>index)return {...r,status:"taken"}; return r;});
+  const known=snapshot.externalLevels.filter(r=>r.level.availableAt<=asOf&&(r.level.expiresAt===undefined||asOf<r.level.expiresAt)&&!r.level.id.startsWith("developing-")).map((r):ExternalLiquidityRecord=>{if(r.breachIndex===undefined||r.breachIndex>index)return {...r,status:"untouched",side:r.level.side}; if(r.confirmationIndex===undefined||r.confirmationIndex>index)return {...r,status:"taken"}; return r;});
   const latest=new Map<string,ExternalLiquidityRecord>();
   for(const r of known){
     if(r.level.source!=="previous-day"&&r.level.source!=="previous-week"&&r.level.source!=="session-high-low"&&r.level.source!=="session-open")continue;

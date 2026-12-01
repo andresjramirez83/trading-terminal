@@ -1039,13 +1039,13 @@ export class StudyRenderer {
         overflow: "hidden"
       });
 
-      type PatternItem={key:string;title:string;left:number;right:number;y:number;geometry:SVGGElement;detail:string;family:string;start:number;finish:number;level:number;tolerance:number;rank:number};
+      const directionalColor=(direction?:string)=>direction==="up"?"#22c55e":direction==="down"?"#ef4444":"#eab308"; const structuralPatternColor=(kind:string,breakout?:string)=>{const name=kind.toUpperCase().replace(/[-_]/g," "); if(/ASCENDING TRIANGLE|FALLING WEDGE|BULL(ISH)? (FLAG|PENNANT)/.test(name))return directionalColor("up"); if(/DESCENDING TRIANGLE|RISING WEDGE|BEAR(ISH)? (FLAG|PENNANT)/.test(name))return directionalColor("down"); return directionalColor(breakout);}; type PatternItem={key:string;title:string;left:number;right:number;y:number;geometry:SVGGElement;detail:string;family:string;start:number;finish:number;level:number;tolerance:number;rank:number;color:string};
       const patternItems:PatternItem[]=[];
       const patternKey=(family:string,start:number,confirmation:number,kind:string)=>[family,bars[start]?.time,bars[start]?.open,bars[confirmation]?.time,kind].join(":");
-      const registerPattern=(key:string,title:string,left:number,right:number,y:number,geometry:SVGGElement,start:number,historical=false,family="",finish=start,level=0,tolerance=0,rank=0)=>{
+      const registerPattern=(key:string,title:string,left:number,right:number,y:number,geometry:SVGGElement,start:number,historical=false,family="",finish=start,level=0,tolerance=0,rank=0,color="#eab308")=>{
         geometry.style.display="none";
         if(historical && !this.showHistoricalPatterns) return;
-        patternItems.push({key,title,left:Math.max(0,Math.min(left,right)),right:Math.min(viewportWidth,Math.max(left,right)),y,geometry,family,start,finish,level,tolerance,rank,detail:new Date(Number(bars[start].time)*1000).toLocaleString()});
+        patternItems.push({key,title,left:Math.max(0,Math.min(left,right)),right:Math.min(viewportWidth,Math.max(left,right)),y,geometry,family,start,finish,level,tolerance,rank,color,detail:new Date(Number(bars[start].time)*1000).toLocaleString()});
       };
       for (const pattern of consolidationRanges) {
         const first = bars[pattern.startIndex];
@@ -1071,14 +1071,14 @@ export class StudyRenderer {
         if (u1 == null || u2 == null || l1 == null || l2 == null) continue;
         if (![u1,u2,l1,l2].every(Number.isFinite)) continue;
 
-        const geometry=document.createElementNS(ns,"g");
+        const patternColor=structuralPatternColor(pattern.kind,pattern.breakout); const geometry=document.createElementNS(ns,"g");
         const area = document.createElementNS(ns,"polygon");
 
         area.setAttribute("points",
           x1+","+u1+" "+x2+","+u2+" "+x2+","+l2+" "+x1+","+l1
         );
 
-        area.setAttribute("fill","#eab308");
+        area.setAttribute("fill",patternColor);
         area.setAttribute("fill-opacity","0.065");
         area.setAttribute("stroke","none");
 
@@ -1090,7 +1090,7 @@ export class StudyRenderer {
           line.setAttribute("y1",String(y1));
           line.setAttribute("x2",String(x2));
           line.setAttribute("y2",String(y2));
-          line.setAttribute("stroke","#facc15");
+          line.setAttribute("stroke",patternColor);
           line.setAttribute("stroke-width","1.5");
           line.setAttribute("stroke-opacity","0.9");
           geometry.appendChild(line);
@@ -1100,7 +1100,7 @@ export class StudyRenderer {
         drawBoundary(l1,l2);
 
         svg.appendChild(geometry);
-        registerPattern(patternKey("geometry",pattern.startIndex,pattern.confirmationIndex,pattern.kind),pattern.kind,x1,x2,Math.min(u1,u2)-15,geometry,pattern.startIndex,false,"geometry:"+pattern.kind,pattern.confirmationIndex,(start.high+start.low)/2,pattern.tolerance,pattern.breakout?4:2);
+        registerPattern(patternKey("geometry",pattern.startIndex,pattern.confirmationIndex,pattern.kind),pattern.kind,x1,x2,Math.min(u1,u2)-15,geometry,pattern.startIndex,false,"geometry:"+pattern.kind,pattern.confirmationIndex,(start.high+start.low)/2,pattern.tolerance,pattern.breakout?4:2,patternColor);
       }
 
       fragment.insertBefore(svg,fragment.firstChild);
@@ -1111,7 +1111,7 @@ export class StudyRenderer {
         const x=timeScale.timeToCoordinate(bar.time as Time), y=this.series.priceToCoordinate(price);
         return x==null || y==null || !Number.isFinite(x) || !Number.isFinite(y) ? null : {x,y};
       };
-      for(const pattern of this.roundedPatterns){
+      for(const pattern of this.roundedPatterns){const patternColor=directionalColor(pattern.direction);
         const raw=pattern.curve.map(p=>reversalPoint(p.index,p.price));
         if(raw.some(p=>p===null)) continue;
         const xy=raw.filter((p):p is NonNullable<typeof p>=>p!==null);
@@ -1136,13 +1136,13 @@ export class StudyRenderer {
         d+=" Q "+last.x+" "+last.y+" "+roundedCupEnd.x+" "+roundedCupEnd.y;
         const area=document.createElementNS(ns,"path");
         area.setAttribute("d",d+" L "+rim.x+" "+rim.y+" Z");
-        area.setAttribute("fill","#eab308");
+        area.setAttribute("fill",patternColor);
         area.setAttribute("fill-opacity",".055");
         group.appendChild(area);
         const curve=document.createElementNS(ns,"path");
         curve.setAttribute("d",d);
         curve.setAttribute("fill","none");
-        curve.setAttribute("stroke","#facc15");
+        curve.setAttribute("stroke",patternColor);
         curve.setAttribute("stroke-width","2");
         curve.setAttribute("stroke-linecap","round");
         group.appendChild(curve);
@@ -1151,7 +1151,7 @@ export class StudyRenderer {
         level.setAttribute("x2",String(end.x));
         level.setAttribute("y1",String(start.y));
         level.setAttribute("y2",String(end.y));
-        level.setAttribute("stroke","#facc15");
+        level.setAttribute("stroke",patternColor);
         level.setAttribute("stroke-width","1.5");
         level.setAttribute("stroke-dasharray","6 4");
         group.appendChild(level);
@@ -1165,7 +1165,7 @@ export class StudyRenderer {
             const handle=document.createElementNS(ns,"path");
             handle.setAttribute("d","M "+handleStart.x+" "+handleStart.y+" Q "+h.x+" "+(2*h.y-(handleStart.y+hc.y)/2)+" "+hc.x+" "+hc.y);
             handle.setAttribute("fill","none");
-            handle.setAttribute("stroke","#facc15");
+            handle.setAttribute("stroke",patternColor);
             handle.setAttribute("stroke-width","2");
             group.appendChild(handle);
           }
@@ -1182,10 +1182,10 @@ export class StudyRenderer {
           }
         }
         const title=pattern.kind+(pattern.status==="breakout"?" BREAKOUT":pattern.status==="invalidated"?" FAILED":pattern.status==="expired"?" EXPIRED":"");
-        registerPattern(patternKey("rounded",pattern.startIndex,pattern.confirmationIndex,pattern.direction),title,start.x,end.x,pattern.direction==="up"?Math.max(...xy.map(p=>p.y))+15:Math.min(...xy.map(p=>p.y))-15,group,pattern.startIndex,faded,"rounded:"+pattern.direction,pattern.confirmationIndex,pattern.rimPrice,pattern.tolerance,(pattern.status==="breakout"?6:faded?0:2)+(pattern.handle?2:0));
+        registerPattern(patternKey("rounded",pattern.startIndex,pattern.confirmationIndex,pattern.direction),title,start.x,end.x,pattern.direction==="up"?Math.max(...xy.map(p=>p.y))+15:Math.min(...xy.map(p=>p.y))-15,group,pattern.startIndex,faded,"rounded:"+pattern.direction,pattern.confirmationIndex,pattern.rimPrice,pattern.tolerance,(pattern.status==="breakout"?6:faded?0:2)+(pattern.handle?2:0),patternColor);
         reversalSvg.appendChild(group);
       }
-      for(const pattern of this.reversalPatterns){
+      for(const pattern of this.reversalPatterns){const patternColor=directionalColor(pattern.expectedBreakout);
         const points=pattern.points.map(p=>reversalPoint(p.index,p.price));
         if(points.some(p=>p===null)) continue;
         const xy=points.filter((p):p is NonNullable<typeof p>=>p!==null);
@@ -1199,18 +1199,18 @@ export class StudyRenderer {
         const group=document.createElementNS(ns,"g"); group.setAttribute("opacity",faded?".65":".95");
         const area=document.createElementNS(ns,"polygon");
         area.setAttribute("points",[...xy,neckLast,neckStart].map(p=>p.x+","+p.y).join(" "));
-        area.setAttribute("fill","#eab308"); area.setAttribute("fill-opacity",".065"); group.appendChild(area);
+        area.setAttribute("fill",patternColor); area.setAttribute("fill-opacity",".065"); group.appendChild(area);
         const outline=document.createElementNS(ns,"polyline");
         outline.setAttribute("points",xy.map(p=>p.x+","+p.y).join(" "));
-        outline.setAttribute("fill","none"); outline.setAttribute("stroke","#facc15"); outline.setAttribute("stroke-width","1.5"); outline.setAttribute("stroke-linejoin","round"); group.appendChild(outline);
+        outline.setAttribute("fill","none"); outline.setAttribute("stroke",patternColor); outline.setAttribute("stroke-width","1.5"); outline.setAttribute("stroke-linejoin","round"); group.appendChild(outline);
         const neck=document.createElementNS(ns,"line");
-        neck.setAttribute("x1",String(neckStart.x)); neck.setAttribute("y1",String(neckStart.y)); neck.setAttribute("x2",String(neckEnd.x)); neck.setAttribute("y2",String(neckEnd.y)); neck.setAttribute("stroke","#facc15"); neck.setAttribute("stroke-width","1.5"); neck.setAttribute("stroke-dasharray",pattern.status==="breakout"?"none":"5 3"); group.appendChild(neck);
+        neck.setAttribute("x1",String(neckStart.x)); neck.setAttribute("y1",String(neckStart.y)); neck.setAttribute("x2",String(neckEnd.x)); neck.setAttribute("y2",String(neckEnd.y)); neck.setAttribute("stroke",patternColor); neck.setAttribute("stroke-width","1.5"); neck.setAttribute("stroke-dasharray",pattern.status==="breakout"?"none":"5 3"); group.appendChild(neck);
         if(pattern.breakoutIndex!==undefined){
           const hit=reversalPoint(pattern.breakoutIndex,reversalNecklineAt(pattern,pattern.breakoutIndex));
           if(hit){const marker=document.createElementNS(ns,"circle"); marker.setAttribute("cx",String(hit.x)); marker.setAttribute("cy",String(hit.y)); marker.setAttribute("r","3.5"); marker.setAttribute("fill",pattern.expectedBreakout==="up"?"#22c55e":"#ef4444"); group.appendChild(marker);}
         }
         const title=pattern.kind+(pattern.status==="breakout"?" BREAKOUT":pattern.status==="invalidated"?" FAILED":pattern.status==="expired"?" EXPIRED":"");
-        registerPattern(patternKey("reversal",pattern.startIndex,pattern.confirmationIndex,pattern.kind),title,first.x,neckEnd.x,pattern.expectedBreakout==="down"?Math.min(...xy.map(p=>p.y))-15:Math.max(...xy.map(p=>p.y))+15,group,pattern.startIndex,faded,"reversal:"+pattern.kind,pattern.confirmationIndex,pattern.necklinePrice,pattern.tolerance,pattern.status==="breakout"?6:faded?0:2);
+        registerPattern(patternKey("reversal",pattern.startIndex,pattern.confirmationIndex,pattern.kind),title,first.x,neckEnd.x,pattern.expectedBreakout==="down"?Math.min(...xy.map(p=>p.y))-15:Math.max(...xy.map(p=>p.y))+15,group,pattern.startIndex,faded,"reversal:"+pattern.kind,pattern.confirmationIndex,pattern.necklinePrice,pattern.tolerance,pattern.status==="breakout"?6:faded?0:2,patternColor);
         reversalSvg.appendChild(group);
       }
       type PatternCluster={left:number;right:number;items:PatternItem[]};
@@ -1237,10 +1237,10 @@ export class StudyRenderer {
         element.style.pointerEvents="auto";
         for(const type of ["pointerdown","pointerup","mousedown","mouseup","dblclick","touchstart","touchend","wheel","click"]) element.addEventListener(type,event=>event.stopPropagation());
       };
-      const button=(name:string,action:()=>void)=>{
+      const button=(name:string,action:()=>void,color?:string)=>{
         const el=document.createElement("button");el.type="button";el.textContent=name;
         Object.assign(el.style,{background:"#242217",border:"1px solid #a16207",color:"#facc15",borderRadius:"4px",fontSize:"10px",fontWeight:"700",padding:"4px 7px",cursor:"pointer",whiteSpace:"nowrap"});
-        interactive(el);el.addEventListener("click",action);return el;
+        if(color)Object.assign(el.style,{color,border:"1px solid "+color,background:color+"18"}); interactive(el);el.addEventListener("click",action);return el;
       };
       const controls=document.createElement("div");
       Object.assign(controls.style,{position:"absolute",top:"8px",left:"8px",zIndex:"20",display:"flex",gap:"5px",alignItems:"center",background:"rgba(15,19,24,.95)",padding:"4px",borderRadius:"5px",fontSize:"10px",color:"#facc15"});
@@ -1260,7 +1260,7 @@ export class StudyRenderer {
         const open=items.some(item=>item.key===this.patternMenuKey);
         const name=items.length===1?(expanded(items[0])?"- ":"+ ")+items[0].title:"Patterns ("+items.length+") "+(open?"-":"+");
         const badge=button(name,()=>{if(items.length===1) toggle(items[0]);else{this.patternMenuKey=open?null:items[0].key;this.scheduleOverlayRender();}});
-        badge.title=items.map(item=>item.title+" | "+item.detail).join(String.fromCharCode(10));
+        const clusterColor=items.every(item=>item.color===items[0].color)?items[0].color:directionalColor(); Object.assign(badge.style,{color:clusterColor,border:"1px solid "+clusterColor,background:clusterColor+"18"}); badge.title=items.map(item=>item.title+" | "+item.detail).join(String.fromCharCode(10));
         const width=Math.min(viewportWidth-8,Math.max(65,name.length*6.5+18));if(width<20) continue;
         const center=(cluster.left+cluster.right)/2;const preferredY=items[0].y;
         const x=Math.max(4,Math.min(viewportWidth-width-4,center-width/2));
@@ -1272,7 +1272,7 @@ export class StudyRenderer {
           const menu=document.createElement("div");
           Object.assign(menu.style,{position:"absolute",left:"8px",top:"42px",width:Math.min(310,viewportWidth-16)+"px",maxHeight:Math.max(80,Math.min(320,height-55))+"px",overflowY:"auto",background:"#111827",border:"1px solid #a16207",borderRadius:"5px",padding:"6px",display:"flex",flexDirection:"column",gap:"4px",zIndex:"25"});interactive(menu);
           menu.appendChild(button("Close pattern list",()=>{this.patternMenuKey=null;this.scheduleOverlayRender();}));
-          for(const item of items){const row=button((expanded(item)?"Hide: ":"Show: ")+item.title,()=>toggle(item));row.title=item.detail;Object.assign(row.style,{textAlign:"left",whiteSpace:"normal",background:expanded(item)?"#423719":"#1b2028"});menu.appendChild(row);}
+          for(const item of items){const row=button((expanded(item)?"Hide: ":"Show: ")+item.title,()=>toggle(item),item.color);row.title=item.detail;Object.assign(row.style,{textAlign:"left",whiteSpace:"normal",background:expanded(item)?item.color+"26":"#1b2028"});menu.appendChild(row);}
           fragment.appendChild(menu);
         }
       }
@@ -1311,7 +1311,7 @@ export class StudyRenderer {
       const last=bars.at(-1);
       const right=last?timeScale.timeToCoordinate(last.time as Time):null;
       const liquiditySourceColor=(level:{source:string;label:string}):string=>{const label=level.label.toUpperCase(); if(label.startsWith("PM"))return "#ffffff"; if(label.startsWith("AH"))return "#fb923c"; if(label.startsWith("RTH"))return "#cbd5e1"; if(level.source==="previous-week"||label.startsWith("1W"))return "#c084fc"; if(level.source==="previous-day")return "#7dd3fc"; if(label.startsWith("1D"))return "#2563eb"; if(label.startsWith("4H"))return "#22d3ee"; if(label.startsWith("1H"))return "#60a5fa"; if(label.startsWith("15M"))return "#eab308"; return "#94a3b8";};
-      const displayedPremarketIds=new Set<string>(); const liquidityRows:{left:number;end:number;y:number;price:number}[]=[]; if(last&&right!==null&&this.latestContext){
+      const liquidityPriceText=(price:number)=>price.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:4,useGrouping:false}); const drawLiquidityLevelLabel=(end:number,y:number,label:string,color:string)=>{const half=Math.min(viewportWidth/2,Math.max(30,label.length*3.5+8)); drawLabel(Math.max(half,Math.min(viewportWidth-half,end-half)),y-10,label,color);}; const displayedPremarketIds=new Set<string>(); const liquidityRows:{left:number;end:number;y:number;price:number}[]=[]; if(last&&right!==null&&this.latestContext){
         const tf=this.latestContext.premarketTimeframe?.toLowerCase()??"";
         const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600};
         const duration=seconds[tf];
@@ -1336,12 +1336,12 @@ export class StudyRenderer {
             const endX=timeScale.timeToCoordinate(final.time as Time);
             const y=this.series.priceToCoordinate(level.price);
             if(x===null||endX===null||y===null) continue;
-            const left=Math.max(0,x),end=Math.min(viewportWidth,endX);
+            const left=Math.max(0,x),end=Math.min(viewportWidth,asOf>=start&&asOf<sessionEnd?viewportWidth:endX);
             if(end<=left) continue;
             const line=document.createElement("div");
             Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none",opacity:"0.9"});
             fragment.appendChild(line);
-            displayedPremarketIds.add(level.id); liquidityRows.push({left,end,y,price:level.price}); drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":"")+(level.premarketPartial?"?":""),color);
+            displayedPremarketIds.add(level.id); liquidityRows.push({left,end,y,price:level.price}); drawLiquidityLevelLabel(end,y,level.label+(developing?"*":"")+(level.premarketPartial?"?":"")+" "+liquidityPriceText(level.price),color);
           }
         }
       }
@@ -1371,7 +1371,7 @@ export class StudyRenderer {
         const segments:Segment[]=[]; const persistent=new Map<string,Target>(); const records=new Map(snapshot.externalLevels.map(r=>[r.level.id,r]));
         const lastClosed=bars.length-2;
         for(let i=Math.max(0,lastClosed-239);i<=lastClosed;i++){
-          const targets=buildDynamicLiquidityTargets(bars,snapshot,i); const asOf=Number(bars[i].time); for(const target of targets){const r=target.record; if((r.level.source==="previous-day"||r.level.source==="previous-week")&&r.status==="untouched")persistent.set(r.level.id,target);} for(const [id,target] of persistent){const r=records.get(id); if(!r||(r.breachIndex!==undefined&&r.breachIndex<=i)||snapshot.externalLevels.some(v=>v.level.label===r.level.label&&v.level.availableAt>r.level.availableAt&&v.level.availableAt<=asOf)){persistent.delete(id);continue;} if(!targets.some(v=>v.record.level.id===id))targets.push(target);}
+          const targets=buildDynamicLiquidityTargets(bars,snapshot,i); const asOf=Number(bars[i].time); for(const target of targets){const r=target.record; if((r.level.source==="previous-day"||r.level.source==="previous-week")&&r.status==="untouched")persistent.set(r.level.id,{...target,reason:"LQ"});} for(const [id,target] of persistent){const r=records.get(id); if(!r||(r.level.expiresAt!==undefined&&asOf>=r.level.expiresAt)||(r.breachIndex!==undefined&&r.breachIndex<=i)||snapshot.externalLevels.some(v=>v.level.label===r.level.label&&v.level.availableAt>r.level.availableAt&&v.level.availableAt<=asOf)){persistent.delete(id);continue;} if(!targets.some(v=>v.record.level.id===id))targets.push(target);}
           const keys=new Set<string>();
           for(const target of targets){
             const key=target.record.level.id+":"+target.reason;
@@ -1401,13 +1401,13 @@ export class StudyRenderer {
           const y=this.series.priceToCoordinate(target.level.price);
           if(x===null||endX===null||y===null||!Number.isFinite(y))continue;
           const left=Math.max(0,x),end=Math.min(viewportWidth,ongoing?viewportWidth:endX);
-          if(end<=left||(!ongoing&&end-left<90))continue;
-          if(liquidityRows.some(v=>v.left<end&&v.end>left&&(Math.abs(v.y-y)<20||Math.abs(v.price-target.level.price)<target.level.price*.005)))continue;
+          if(end<=left)continue;
+          if(reason!=="NEXT"&&liquidityRows.some(v=>v.left<end&&v.end>left&&(Math.abs(v.y-y)<20||Math.abs(v.price-target.level.price)<target.level.price*.005)))continue;
           const color=liquiditySourceColor(target.level);
           const line=document.createElement("div");
           Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:(ongoing?"2px":"1px")+" dotted "+color,pointerEvents:"none",opacity:ongoing?"0.95":"0.65"});
           fragment.appendChild(line);
-          drawLabel(Math.max(45,Math.min(viewportWidth-55,end-40)),y-10,(reason==="NEXT"?"NEXT ":"")+target.level.label,color);
+          drawLiquidityLevelLabel(end,y,(reason==="NEXT"?"NEXT ":reason==="RETEST"?"RETEST ":"")+target.level.label+" "+liquidityPriceText(target.level.price),color);
           renderedIds.add(id);liquidityRows.push({left,end,y,price:target.level.price});
           if(ongoing){if(above)aboveCount++;else belowCount++;}else historyCount++;
         }
