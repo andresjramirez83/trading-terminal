@@ -43,6 +43,293 @@ def atr_at(bars: List[Dict[str, float]], end: int, length: int = 14) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def normalize_completed_sweep_bars(raw, as_of, bar_seconds=60):
+    from math import isfinite
+    unique = {}
+    for item in raw or []:
+        bar = normalize_bar(item)
+        if not all(isfinite(value) for value in bar.values()):
+            continue
+        stamp = int(bar["time"] / 1000 if bar["time"] >= 100000000000 else bar["time"])
+        if stamp <= 0 or stamp % bar_seconds or stamp + bar_seconds > as_of or bar["volume"] <= 0:
+            continue
+        if min(bar["open"], bar["high"], bar["low"], bar["close"]) <= 0 or bar["high"] < max(bar["open"], bar["close"], bar["low"]) or bar["low"] > min(bar["open"], bar["close"]):
+            continue
+        bar["time"] = stamp
+        unique[stamp] = bar
+    return [unique[t] for t in sorted(unique)]
+
+
+def aggregate_sweep_bars(bars, bar_seconds, as_of):
+    if bar_seconds not in (60, 300, 900):
+        raise ValueError("Unsupported sweep timeframe")
+    groups = {}
+    for bar in sorted(bars, key=lambda b: b["time"]):
+        stamp = int(bar["time"]) // bar_seconds * bar_seconds
+        if stamp + bar_seconds > as_of:
+            continue
+        if stamp not in groups:
+            groups[stamp] = dict(bar, time=stamp)
+        else:
+            g = groups[stamp]
+            g["high"] = max(g["high"], bar["high"])
+            g["low"] = min(g["low"], bar["low"])
+            g["close"] = bar["close"]
+            g["volume"] += bar["volume"]
+    return [groups[t] for t in sorted(groups)]
+
+
+def build_session_sweep_levels(bars, bar_seconds, as_of):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    configs = [("PM", 240, 570, "PMH", "PML", "PMO"), ("RTH", 570, 960, "RTH H", "RTH L", "RTH O"), ("AH", 960, 1200, "AH H", "AH L", "AHO"), ("6/7", 360, 480, "6/7 H", "6/7 L", None)]
+    groups, levels = {}, []
+    def make(key, label, price, available, side=None, expires=None):
+        level = dict(id=key, label=label, price=price, availableAt=available, side=side, source="session-high-low" if side else "session-open")
+        if expires is not None:
+            level["expiresAt"] = expires
+        return level
+    for bar in sorted(bars, key=lambda b: b["time"]):
+        stamp = int(bar["time"])
+        if stamp + bar_seconds > as_of or bar["volume"] <= 0:
+            continue
+        dt = datetime.fromtimestamp(stamp, et)
+        minute = dt.hour * 60 + dt.minute
+        for key, start, end, high_label, low_label, open_label in configs:
+            if minute < start or minute + bar_seconds / 60 > end or (minute - start) * 60 % bar_seconds:
+                continue
+            group_id = f"{dt.date()}:{key}"
+            if group_id not in groups:
+                groups[group_id] = dict(first=minute, last=minute, start=start, end=end, end_time=stamp+(end-minute)*60, high=bar["high"], low=bar["low"], high_label=high_label, low_label=low_label, developing_high=None, developing_low=None)
+                if open_label and minute == start:
+                    levels.append(make(group_id+":open", open_label, bar["open"], stamp+bar_seconds))
+            g = groups[group_id]
+            g["last"] = minute
+            g["high"] = max(g["high"], bar["high"])
+            g["low"] = min(g["low"], bar["low"])
+            if key == "PM":
+                for field, label, price, side in [("developing_high", high_label, bar["high"], "buy-side"), ("developing_low", low_label, bar["low"], "sell-side")]:
+                    previous = g[field]
+                    changed = previous is None or (price > previous["price"] if side == "buy-side" else price < previous["price"])
+                    if changed:
+                        if previous is not None:
+                            previous["expiresAt"] = stamp+bar_seconds
+                        level = make(f"developing-{group_id}:{field}:{stamp}", label, price, stamp+bar_seconds, side, g["end_time"])
+                        g[field] = level
+                        levels.append(level)
+    for group_id, g in groups.items():
+        if g["first"] != g["start"] or g["last"]+bar_seconds/60 != g["end"] or g["end_time"] > as_of:
+            continue
+        levels.append(make(group_id+":high", g["high_label"], g["high"], g["end_time"], "buy-side"))
+        levels.append(make(group_id+":low", g["low_label"], g["low"], g["end_time"], "sell-side"))
+    return sorted((v for v in levels if v.get("expiresAt", float("inf")) > v["availableAt"]), key=lambda v: v["availableAt"])
+
+
+def external_sweep_atr(bars, end, length=14):
+    if not bars or end < 0:
+        return 0.0
+    end = min(end, len(bars)-1)
+    values = []
+    for i in range(max(0, end-length+1), end+1):
+        b = bars[i]
+        prev = bars[i-1]["close"] if i else b["close"]
+        values.append(max(b["high"]-b["low"], abs(b["high"]-prev), abs(b["low"]-prev)))
+    return sum(values)/len(values) if values else 0.0
+
+
+def aggregate_higher_sweep_history(hourly, timeframe, as_of):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    durations = {"4h":14400, "1d":57600, "1w":403200}
+    if timeframe not in durations:
+        raise ValueError("Unsupported higher timeframe")
+    bars = sorted((b for b in hourly if b["volume"] > 0 and b["time"]+3600 <= as_of), key=lambda b:b["time"])
+    if not bars:
+        return []
+    covered_through = bars[-1]["time"]+3600
+    groups = {}
+    for b in bars:
+        stamp = int(b["time"])
+        dt = datetime.fromtimestamp(stamp, et)
+        if dt.weekday() >= 5 or not 4 <= dt.hour < 20 or dt.minute or dt.second:
+            continue
+        day_start = stamp-(dt.hour-4)*3600
+        start = stamp-(dt.hour%4)*3600 if timeframe == "4h" else day_start if timeframe == "1d" else day_start-dt.weekday()*86400
+        end = start+durations[timeframe]
+        if end > as_of or end > covered_through or stamp+3600 > end:
+            continue
+        if start not in groups:
+            groups[start] = dict(bar=dict(b,time=start), closedAt=end)
+        else:
+            g = groups[start]["bar"]
+            g["high"] = max(g["high"],b["high"])
+            g["low"] = min(g["low"],b["low"])
+            g["close"] = b["close"]
+            g["volume"] += b["volume"]
+    return [groups[t] for t in sorted(groups)][1:]
+
+
+def build_period_sweep_levels(hourly, as_of):
+    levels = []
+    for timeframe, high_label, low_label, source in [("1d","PDH","PDL","previous-day"),("1w","PWH","PWL","previous-week")]:
+        for item in aggregate_higher_sweep_history(hourly,timeframe,as_of):
+            b = item["bar"]
+            key = timeframe+":"+str(b["time"])
+            levels.append(dict(id=key+":period-high",label=high_label,price=b["high"],availableAt=item["closedAt"],side="buy-side",source=source))
+            levels.append(dict(id=key+":period-low",label=low_label,price=b["low"],availableAt=item["closedAt"],side="sell-side",source=source))
+    return sorted(levels,key=lambda v:v["availableAt"])
+
+
+async def build_canonical_sweep_levels_batch(histories, as_of):
+    import asyncio
+    import json
+    from pathlib import Path
+    if not histories:
+        return {}
+    root = Path(__file__).resolve().parents[3]
+    javascript = """
+const fs=require("fs");
+const path=require("path");
+const Module=require("module");
+const root=process.argv[1];
+const esbuild=require(path.join(root,"frontend","node_modules","esbuild"));
+const entry=path.join(root,"frontend","src","components","chart","analysis","LiquiditySweepEngine.ts");
+const built=esbuild.buildSync({entryPoints:[entry],bundle:true,platform:"node",format:"cjs",target:"node18",write:false,logLevel:"silent"});
+const mod=new Module(entry,module);
+mod.filename=entry;
+mod._compile(built.outputFiles[0].text,entry);
+const engine=mod.exports;
+const input=JSON.parse(fs.readFileSync(0,"utf8"));
+const output=Object.fromEntries(Object.entries(input.histories).map(([symbol,frames])=>[symbol,Object.entries(frames).flatMap(([tf,bars])=>engine.buildHigherTimeframeLiquidityLevels(bars,tf,input.asOf).filter(level=>level.source==="htf-swing"))]));
+process.stdout.write(JSON.stringify(output));
+"""
+    payload = json.dumps(dict(histories=histories,asOf=as_of),allow_nan=False).encode("utf-8")
+    process = await asyncio.create_subprocess_exec("node","-e",javascript,str(root),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,cwd=str(root))
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(payload),timeout=45)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        raise
+    if process.returncode != 0:
+        raise RuntimeError("Canonical liquidity engine failed: "+stderr.decode("utf-8",errors="replace")[-2000:])
+    return json.loads(stdout)
+
+
+def prepare_unified_sweep_context(raw_minutes, raw_fifteen, raw_hourly, as_of):
+    minutes = normalize_completed_sweep_bars(raw_minutes,as_of,60)
+    fifteen = normalize_completed_sweep_bars(raw_fifteen,as_of,900)
+    def closed_history(raw,seconds):
+        rows = normalize_completed_sweep_bars(raw,float("inf"),seconds)[:-1]
+        return [b for b in rows if b["time"]+seconds<=as_of]
+    context_fifteen = closed_history(raw_fifteen,900)
+    hourly = closed_history(raw_hourly,3600)
+    histories = {"15m":[dict(bar=b,closedAt=b["time"]+900) for b in context_fifteen],"1h":[dict(bar=b,closedAt=b["time"]+3600) for b in hourly]}
+    for tf in ("4h","1d","1w"):
+        histories[tf] = aggregate_higher_sweep_history(hourly,tf,as_of)
+    five = aggregate_sweep_bars(minutes,300,as_of)
+    recent_fifteen = aggregate_sweep_bars(minutes,900,as_of)
+    if minutes:
+        five = [b for b in five if b["time"]>=minutes[0]["time"]]
+        recent_fifteen = [b for b in recent_fifteen if b["time"]>=minutes[0]["time"]]
+    merged = {b["time"]:b for b in fifteen}
+    merged.update({b["time"]:b for b in recent_fifteen})
+    frames = {"1m":minutes,"5m":five,"15m":[merged[t] for t in sorted(merged)]}
+    historical_sessions = [v for v in build_session_sweep_levels(context_fifteen,900,as_of) if not v["id"].startswith("developing-")]
+    period_levels = build_period_sweep_levels(hourly,as_of)
+    levels = {}
+    for tf,seconds in (("1m",60),("5m",300),("15m",900)):
+        combined = {v["id"]:v for v in historical_sessions+period_levels}
+        combined.update({v["id"]:v for v in build_session_sweep_levels(frames[tf],seconds,as_of)})
+        levels[tf] = sorted(combined.values(),key=lambda v:v["availableAt"])
+    return dict(frames=frames,histories=histories,levels=levels)
+
+
+async def load_unified_sweep_context(market,symbol,as_of,hours_back=96):
+    raw_minutes = await get_scanner_recent_1m_bars(market,symbol,hours_back=max(96,min(168,int(hours_back))))
+    raw_fifteen = await market.get_bars(symbol,"15m",session="extended",lookback="10d",limit=1200)
+    raw_hourly = await market.get_bars(symbol,"1h",session="extended",lookback="60d",limit=1200)
+    return prepare_unified_sweep_context(raw_minutes,raw_fifteen,raw_hourly,as_of)
+
+
+def analyze_external_sweep_events(bars, levels):
+    """Analyze completed positive-volume bars and qualified levels using epoch seconds."""
+    from math import isfinite
+    if not bars:
+        return []
+    levels = sorted((level for level in levels if isfinite(level["price"]) and level["price"] > 0 and bars[0]["time"] <= level["availableAt"]), key=lambda level: (level["availableAt"], level["id"]))
+    active, records, seen = [], [], set()
+    cursor = 0
+    for t, bar in enumerate(bars):
+        atr = external_sweep_atr(bars, t - 1) if t else 0.0
+        while cursor < len(levels) and levels[cursor]["availableAt"] <= bar["time"]:
+            level = levels[cursor]
+            cursor += 1
+            if level["id"] in seen:
+                continue
+            seen.add(level["id"])
+            r = dict(level=level, side=level.get("side"), status="untouched", tolerance=max(.0001, level["price"] * .00035, atr * .07), breach=None, reclaim=None, confirmation=None, acceptance=0)
+            records.append(r)
+            active.append(r)
+        for r in active[:]:
+            level, tol = r["level"], r["tolerance"]
+            price = level["price"]
+            if r["status"] == "untouched" and level.get("expiresAt") is not None and bar["time"] >= level["expiresAt"]:
+                active.remove(r)
+                continue
+            side = r["side"]
+            if not side:
+                if not t or bars[t-1]["time"] < level["availableAt"]:
+                    continue
+                previous = bars[t-1]["close"]
+                side = "sell-side" if previous > price + tol else "buy-side" if previous < price - tol else None
+                if not side:
+                    continue
+            sign = 1 if side == "buy-side" else -1
+            penetration = bar["high"] - price if sign == 1 else price - bar["low"]
+            distance = sign * (bar["close"] - price)
+            if r["status"] == "untouched":
+                if penetration <= tol:
+                    continue
+                r.update(status="taken", side=side, breach=t)
+            r["acceptance"] = r["acceptance"] + 1 if distance > tol else 0
+            if r["acceptance"] >= 2:
+                r.update(status="broken", confirmation=t)
+                active.remove(r)
+                continue
+            if r["reclaim"] is not None and t == r["reclaim"] + 1:
+                if distance <= 0:
+                    r.update(status="swept", confirmation=t)
+                    active.remove(r)
+                    continue
+                r["reclaim"] = None
+            if distance < -tol * .25 and r["reclaim"] is None and t - r["breach"] <= 2:
+                r["reclaim"] = t
+            if t - r["breach"] >= 3:
+                active.remove(r)
+    groups = {}
+    for r in records:
+        confirmed = r["status"] == "swept"
+        pending = r["status"] == "taken" and r["reclaim"] == len(bars) - 1
+        if not confirmed and not pending:
+            continue
+        timestamp = int(bars[r["breach"]]["time"])
+        key = (r["side"], timestamp)
+        event = groups.setdefault(key, dict(event_id=f"{key[0]}:{timestamp}", sweep_time=timestamp, direction="bullish" if key[0] == "sell-side" else "bearish", signal="pLS", swept_levels=[], potential_levels=[], level_details=[], confirmation_time=None))
+        label = r["level"]["label"]
+        labels = event["swept_levels"] if confirmed else event["potential_levels"]
+        if label not in labels:
+            labels.append(label)
+        event["level_details"].append(dict(id=r["level"]["id"], label=label, price=r["level"]["price"], source=r["level"].get("source"), status="LS" if confirmed else "pLS"))
+        if confirmed:
+            event["signal"] = "LS"
+            event["confirmation_time"] = max(event["confirmation_time"] or 0, int(bars[r["confirmation"]]["time"]))
+    return sorted(groups.values(), key=lambda event: event["sweep_time"], reverse=True)
+
+
 def pivot_lows(bars: List[Dict[str, float]], start: int, end: int) -> List[Tuple[int, float]]:
     pivots: List[Tuple[int, float]] = []
     for index in range(max(2, start), min(end, len(bars) - 2)):
