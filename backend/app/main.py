@@ -5508,6 +5508,10 @@ async def scanner_cache_refresh(
     min_short_interest_pct: float = Query(0.0),
     min_turnover_pct: float = Query(0.0),
     hours_back: int = Query(SCANNER_HOURS_BACK, ge=24),
+    unified_preview: bool = Query(False),
+    recent_minutes: int = Query(30, ge=1, le=1440),
+    include_potential: bool = Query(True),
+    preview_max_candidates: Optional[int] = Query(None, ge=1, le=100),
 ):
     global scanner_cache, scanner_last_run, scanner_last_error, scanner_last_status, scanner_run_count
 
@@ -5537,6 +5541,12 @@ async def scanner_cache_refresh(
             min_short_interest_pct=min_short_interest_pct,
             min_turnover_pct=min_turnover_pct,
             hours_back=hours_back,
+            **({
+                "unified_preview": unified_preview,
+                "recent_minutes": recent_minutes,
+                "include_potential": include_potential,
+                "preview_max_candidates": preview_max_candidates or max_symbols,
+            } if scanner_id == "liquidity_reclaim" else {}),
         )
         scanner_cache = result
         scanner_caches[scanner_id] = result
@@ -5796,6 +5806,10 @@ async def scanner_v2_run(
     min_short_interest_pct: float = Query(0.0),
     min_turnover_pct: float = Query(0.0),
     hours_back: int = Query(96, ge=24),
+    unified_preview: bool = Query(False),
+    recent_minutes: int = Query(30, ge=1, le=1440),
+    include_potential: bool = Query(True),
+    preview_max_candidates: Optional[int] = Query(None, ge=1, le=100),
 ):
     scanner = registry.get(scanner_id)
     if scanner is None:
@@ -5824,6 +5838,12 @@ async def scanner_v2_run(
             min_short_interest_pct=min_short_interest_pct,
             min_turnover_pct=min_turnover_pct,
             hours_back=hours_back,
+            **({
+                "unified_preview": unified_preview,
+                "recent_minutes": recent_minutes,
+                "include_potential": include_potential,
+                "preview_max_candidates": preview_max_candidates or max_symbols,
+            } if scanner_id == "liquidity_reclaim" else {}),
         )
     except Exception as exc:
         print("[scanner-v2/run] error:", exc, flush=True)

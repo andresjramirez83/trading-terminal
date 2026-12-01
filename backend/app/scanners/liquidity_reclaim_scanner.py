@@ -462,6 +462,73 @@ def bearish_setup(
     }
 
 
+
+def unified_sweep_rows(symbol, snapshot, context, canonical_levels, as_of,
+                       recent_minutes=30, include_potential=True):
+    rows = []
+    seconds_by_frame = {"1m": 60, "5m": 300, "15m": 900}
+    cutoff = as_of - recent_minutes * 60
+
+    for tf, seconds in seconds_by_frame.items():
+        bars = context["frames"].get(tf, [])
+        if not bars:
+            continue
+
+        levels = {v["id"]: v for v in canonical_levels}
+        levels.update({v["id"]: v for v in context["levels"].get(tf, [])})
+
+        for event in analyze_external_sweep_events(bars, list(levels.values())):
+            confirmed = event["signal"] == "LS"
+            if not confirmed and not include_potential:
+                continue
+
+            signal_time = (
+                event["confirmation_time"] if confirmed
+                else bars[-1]["time"]
+            ) + seconds
+
+            if not cutoff <= signal_time <= as_of:
+                continue
+
+            labels = event["swept_levels"]
+            potential = event["potential_levels"]
+            direction = event["direction"]
+            score = min(100, (80 if confirmed else 50)
+                        + min(15, len(labels if confirmed else potential) * 5)
+                        + {"1m": 0, "5m": 3, "15m": 5}[tf])
+
+            price = round(context["frames"]["1m"][-1]["close"], 4)
+            volume = int(number(snapshot.get("volume", snapshot.get("v"))))
+
+            rows.append({
+                **event,
+                "symbol": symbol,
+                "event_id": f"{symbol}:{tf}:{event['event_id']}",
+                "scanner_id": "liquidity_reclaim",
+                "scanner_name": "Liquidity Sweep Scanner",
+                "source": "liquidity_reclaim",
+                "runner_type": f"{direction}_liquidity_sweep",
+                "timeframe": tf,
+                "setup_stage": event["signal"],
+                "signal_time": signal_time,
+                "trigger_time": event["sweep_time"],
+                "swept_levels_text": ", ".join(
+                    labels + [f"{v} (pLS)" for v in potential]
+                ),
+                "last_price": price,
+                "price": price,
+                "volume": volume,
+                "pm_volume": volume,
+                "runner_score": score,
+                "score": score,
+                "notes": labels + [f"{v} (pLS)" for v in potential],
+            })
+
+    return sorted(rows, key=lambda r: (
+        r["score"], r["signal_time"]
+    ), reverse=True)
+
+
 class LiquidityReclaimScanner(ScannerBase):
     id = "liquidity_reclaim"
     name = "Liquidity Sweep Reclaim"
@@ -483,6 +550,79 @@ class LiquidityReclaimScanner(ScannerBase):
         engine = ScannerEngine(concurrency=concurrency)
         universe = await engine.get_universe(market=market, limit=max(1000, max_symbols * 10), min_limit=1000)
         items = list(universe.items())[: max_symbols * 10]
+
+        if str(kwargs.get("unified_preview", False)).lower() in ("true", "1", "yes"):
+            from time import time
+            as_of = time()
+            recent_minutes = max(1, int(kwargs.get("recent_minutes", 30)))
+            include_potential = str(kwargs.get("include_potential", True)).lower() not in ("false", "0", "no")
+            candidate_limit = max(1, min(100, int(kwargs.get("preview_max_candidates", max_symbols))))
+            min_volume = max(0, int(kwargs.get("min_volume", 0)))
+            eligible = [
+                (symbol, snapshot)
+                for symbol, snapshot in universe.items()
+                if number(snapshot.get("volume", snapshot.get("v"))) >= min_volume
+            ]
+            candidates = eligible[:candidate_limit]
+
+            async def preview_worker(item):
+                symbol, snapshot = item
+                context = await load_unified_sweep_context(
+                    market, symbol, as_of, hours_back=hours_back
+                )
+                bars = context["frames"]["1m"]
+                if not bars:
+                    return None
+                price = bars[-1]["close"]
+                if price < min_price or (max_price > 0 and price > max_price):
+                    return None
+                return dict(symbol=symbol, snapshot=snapshot, context=context)
+
+            contexts, elapsed_ms = await engine.scan(
+                items=candidates, worker=preview_worker
+            )
+
+            canonical = await build_canonical_sweep_levels_batch(
+                {r["symbol"]: r["context"]["histories"] for r in contexts},
+                as_of
+            )
+
+            rows = []
+            for r in contexts:
+                events = unified_sweep_rows(
+                    r["symbol"], r["snapshot"], r["context"],
+                    canonical.get(r["symbol"], []), as_of,
+                    recent_minutes, include_potential
+                )
+                if events:
+                    rows.append({**events[0], "sweep_events": events})
+
+            rows.sort(key=lambda r: (r["score"], r["signal_time"]), reverse=True)
+            rows = rows[:max_symbols]
+
+            return {
+                "scanner_id": self.id,
+                "scanner_name": "Liquidity Sweep Scanner",
+                "workflow": "unified_liquidity_preview",
+                "timeframe": "multi",
+                "count": len(rows),
+                "rows": rows,
+                "meta": {
+                    "preview": True,
+                    "checked": len(candidates),
+                    "universe_size": len(universe),
+                    "volume_eligible": len(eligible),
+                    "min_volume": min_volume,
+                    "candidate_limit": candidate_limit,
+                    "contexts_loaded": len(contexts),
+                    "passed": len(rows),
+                    "elapsed_ms": round(elapsed_ms, 1),
+                    "recent_minutes": recent_minutes,
+                    "include_potential": include_potential,
+                    "timeframes": ["1m", "5m", "15m"],
+                },
+            }
+
 
         async def worker(item: Tuple[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             symbol, snapshot = item

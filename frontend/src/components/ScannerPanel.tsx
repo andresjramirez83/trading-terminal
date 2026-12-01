@@ -100,6 +100,11 @@ type ScannerRow = {
   created_at?: string;
   setup_key?: string;
   setup_stage?: string;
+  signal?: "LS" | "pLS";
+  timeframe?: string;
+  signal_time?: number;
+  swept_levels_text?: string;
+  sweep_events?: ScannerRow[];
   direction?: "bullish" | "bearish";
   liquidity_level?: number;
   touch_count?: number;
@@ -494,6 +499,9 @@ export default function ScannerPanel({
   );
 
   const isVwap3TargetScanner = selectedScannerId === "vwap3_target";
+  const isUnifiedLiquidityPreview =
+    selectedScannerId === "liquidity_reclaim" &&
+    data?.workflow === "unified_liquidity_preview";
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -755,6 +763,14 @@ export default function ScannerPanel({
         : undefined,
       low_float_only: lowFloatOnly,
       hours_back: hoursBack,
+      ...(selectedScannerId === "liquidity_reclaim"
+        ? {
+            unified_preview: true,
+            recent_minutes: 30,
+            include_potential: true,
+            preview_max_candidates: Math.min(100, maxSymbols),
+          }
+        : {}),
     };
   }
 
@@ -935,7 +951,7 @@ export default function ScannerPanel({
 
   const filteredRows = useMemo(() => {
     const byRunner = rows.filter((row) => {
-      if (isVwap3TargetScanner || runnerTypeFilter === "all") return true;
+      if (isUnifiedLiquidityPreview || isVwap3TargetScanner || runnerTypeFilter === "all") return true;
       return String(row.runner_type ?? "").toLowerCase() === runnerTypeFilter;
     });
 
@@ -957,7 +973,7 @@ export default function ScannerPanel({
     });
 
     return sorted;
-  }, [rows, runnerTypeFilter, sortKey, sortDir, isVwap3TargetScanner]);
+  }, [rows, runnerTypeFilter, sortKey, sortDir, isVwap3TargetScanner, isUnifiedLiquidityPreview]);
 
   const sortVwap3Rows = (items: ScannerRow[]) => {
     return [...items].sort((a, b) => {
@@ -2192,7 +2208,18 @@ export default function ScannerPanel({
               }}
             >
               <tr>
-                {[
+                {(isUnifiedLiquidityPreview ? [
+                  ["alert", "Alert"],
+                  ["symbol", "Symbol"],
+                  ["setup_stage", "Signal"],
+                  ["direction", "Direction"],
+                  ["timeframe", "TF"],
+                  ["swept_levels_text", "Swept Levels"],
+                  ["signal_time", "Time (PT)"],
+                  ["last_price", "Last"],
+                  ["volume", "Volume"],
+                  ["runner_score", "Score"],
+                ] : [
                   ["alert", "Alert"],
                   ["symbol", "Symbol"],
                   ["runner_type", "Type"],
@@ -2215,7 +2242,7 @@ export default function ScannerPanel({
                   ["squeeze_rank", "Squeeze"],
                   ["runner_score", "Runner"],
                   ["notes", "Notes"],
-                ].map(([key, header], index) => (
+                ]).map(([key, header], index) => (
                   <th
                     key={`scanner-header-${String(key)}-${index}`}
                     onClick={() =>
@@ -2279,6 +2306,43 @@ export default function ScannerPanel({
                     >
                       <strong>{symbol}</strong>
                     </td>
+                    {isUnifiedLiquidityPreview ? (
+                      <>
+                        <td style={{ ...cellLeft, fontWeight: 800,
+                          color: row.signal === "LS" ? "#66d17a" : "#fbbf24" }}>
+                          {row.signal ?? row.setup_stage ?? "-"}
+                        </td>
+                        <td style={{ ...cellLeft,
+                          color: row.direction === "bullish" ? "#66d17a" : "#ff7b7b" }}>
+                          {row.direction ?? "-"}
+                        </td>
+                        <td style={cellLeft}>{row.timeframe ?? "-"}</td>
+                        <td style={cellLeft}
+                          title={row.sweep_events?.map(e =>
+                            `${e.timeframe}: ${e.signal} - ${e.swept_levels_text}`
+                          ).join("\n")}>
+                          {row.swept_levels_text ?? "-"}
+                          {(row.sweep_events?.length ?? 0) > 1
+                            ? ` (+${(row.sweep_events?.length ?? 1) - 1} more)`
+                            : ""}
+                        </td>
+                        <td style={cellRight}>
+                          {row.signal_time
+                            ? new Date(row.signal_time * 1000).toLocaleTimeString("en-US", {
+                                timeZone: "America/Los_Angeles",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "-"}
+                        </td>
+                        <td style={cellRight}>{formatPrice(row.last_price ?? row.price)}</td>
+                        <td style={cellRight}>{formatVolume(row.volume)}</td>
+                        <td style={{ ...cellRight, color: "#9dd8ff", fontWeight: 800 }}>
+                          {formatMaybe(row.runner_score ?? row.score)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
                     <td style={cellLeft}>
                       {String(row.runner_type ?? row.source ?? "scanner")}
                     </td>
@@ -2359,12 +2423,14 @@ export default function ScannerPanel({
                     <td style={cellLeft}>
                       {(row.notes ?? []).join(", ") || "-"}
                     </td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
               {!loading && filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={18} style={{ padding: 16, opacity: 0.7 }}>
+                  <td colSpan={isUnifiedLiquidityPreview ? 10 : 22} style={{ padding: 16, opacity: 0.7 }}>
                     No results for the current filter set.
                   </td>
                 </tr>
