@@ -633,6 +633,8 @@ export interface ExternalLiquidityLevel {
   source:ExternalLiquiditySource;
   price:number;
   availableAt:number;
+  expiresAt?:number;
+  premarketPartial?:boolean;
   side?:LiquiditySide;
 }
 export interface ExternalLiquidityRecord {
@@ -666,6 +668,10 @@ export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonl
     }
     for(let k=active.length-1;k>=0;k--){
       const r=active[k],price=r.level.price,tol=r.tolerance;
+      if(r.status==="untouched" && r.level.expiresAt!==undefined && time>=r.level.expiresAt){
+        active.splice(k,1);
+        continue;
+      }
       let side=r.side;
       if(!side){
         if(t===0 || Number(bars[t-1].time)<r.level.availableAt) continue;
@@ -698,6 +704,93 @@ export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonl
     }
   }
   return result;
+}
+
+
+export function buildDevelopingPremarketLiquidityLevels(
+  bars:readonly CleanBar[],
+  barSeconds:number,
+  asOf:number
+):ExternalLiquidityLevel[]{
+  if(![60,300,900,1800].includes(barSeconds) || !Number.isFinite(asOf)) return [];
+
+  const formatter=new Intl.DateTimeFormat("en-US",{
+    timeZone:"America/New_York",
+    hour:"2-digit",
+    minute:"2-digit",
+    second:"2-digit",
+    hourCycle:"h23"
+  });
+
+  const levels:ExternalLiquidityLevel[]=[];
+  let sessionStart=-1;
+  let high:ExternalLiquidityLevel|undefined;
+  let low:ExternalLiquidityLevel|undefined;
+
+  const sorted=bars.slice().sort((a,b)=>Number(a.time)-Number(b.time));
+
+  for(const bar of sorted){
+    const time=Number(bar.time);
+    const closedAt=time+barSeconds;
+
+    if(!Number.isFinite(time) || closedAt>asOf ||
+       !(bar.volume>0) || !Number.isFinite(bar.high) ||
+       !Number.isFinite(bar.low) || bar.low<=0 ||
+       bar.high<bar.low) continue;
+
+    const parts=formatter.formatToParts(new Date(time*1000));
+    const get=(name:string)=>Number(parts.find(p=>p.type===name)?.value);
+    const minute=get("hour")*60+get("minute");
+
+    if(get("second")!==0 || minute<240 ||
+       minute+barSeconds/60>570) continue;
+
+    const start=time-(minute-240)*60;
+    const end=start+330*60;
+
+    if(start!==sessionStart){
+      sessionStart=start;
+      high=undefined;
+      low=undefined;
+    }
+
+    if(!high || bar.high>high.price){
+      if(high) high.expiresAt=closedAt;
+
+      high={
+        id:"developing-pmh:"+String(time),
+        label:"PMH",
+        source:"session-high-low",
+        price:bar.high,
+        availableAt:closedAt,
+        expiresAt:end,
+        side:"buy-side"
+      };
+
+      levels.push(high);
+    }
+
+    if(!low || bar.low<low.price){
+      if(low) low.expiresAt=closedAt;
+
+      low={
+        id:"developing-pml:"+String(time),
+        label:"PML",
+        source:"session-high-low",
+        price:bar.low,
+        availableAt:closedAt,
+        expiresAt:end,
+        side:"sell-side"
+      };
+
+      levels.push(low);
+    }
+  }
+
+  return levels.filter(level=>
+    level.expiresAt===undefined ||
+    level.availableAt<level.expiresAt
+  );
 }
 
 export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:number,asOf:number,displayPremarket=false):ExternalLiquidityLevel[]{
@@ -733,10 +826,35 @@ export function buildSessionLiquidityLevels(bars:readonly CleanBar[],barSeconds:
     if(g.firstMinute===g.config.start){
       levels.push({id:g.key+":open",label:g.config.open,source:"session-open",price:g.open,availableAt:g.firstTime+barSeconds});
     }
-    if(displayPremarket&&g.config.key==="PM"&&g.firstMinute===g.config.start&&asOf<g.firstTime+(g.config.end-g.firstMinute)*60){
-      const availableAt=g.lastTime+barSeconds;
-      levels.push({id:g.key+":high",label:"PMH",source:"session-high-low",price:g.high,availableAt,side:"buy-side"});
-      levels.push({id:g.key+":low",label:"PML",source:"session-high-low",price:g.low,availableAt,side:"sell-side"});
+    if(displayPremarket&&g.config.key==="PM"){
+      const sessionStart=g.firstTime-(g.firstMinute-g.config.start)*60;
+      const sessionEnd=sessionStart+(g.config.end-g.config.start)*60;
+      const developing=asOf<sessionEnd;
+      const availableAt=developing?g.lastTime+barSeconds:sessionEnd;
+      const premarketPartial=
+        g.firstMinute!==g.config.start ||
+        (!developing&&g.lastMinute+barSeconds/60!==g.config.end);
+
+      levels.push({
+        id:g.key+":high",
+        label:"PMH",
+        source:"session-high-low",
+        price:g.high,
+        availableAt,
+        premarketPartial,
+        side:"buy-side"
+      });
+
+      levels.push({
+        id:g.key+":low",
+        label:"PML",
+        source:"session-high-low",
+        price:g.low,
+        availableAt,
+        premarketPartial,
+        side:"sell-side"
+      });
+
       continue;
     }
     if(g.firstMinute!==g.config.start || g.lastMinute+barSeconds/60!==g.config.end) continue;
@@ -800,7 +918,7 @@ function externalLiquidityPriority(level:ExternalLiquidityLevel):number {
   if(level.label.startsWith("15M")) return 50;
   return 40;
 }
-export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[]):ClassifiedLiquidityAnalysis {
+export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[],barSeconds=0):ClassifiedLiquidityAnalysis {
   const clean:CleanBar[]=[];
   const indices:number[]=[];
   for(let i=0;i<bars.length;i++){
@@ -808,7 +926,14 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     clean.push(bars[i]);indices.push(i);
   }
   const internal=analyzeStopHunts(clean);
-  const external=analyzeExternalLiquidity(clean,levels);
+  const asOf=Number(clean.at(-1)?.time);
+  const developing=buildDevelopingPremarketLiquidityLevels(clean,barSeconds,asOf);
+  const developingSweeps=analyzeExternalLiquidity(clean,developing)
+    .filter(record=>record.status==="swept");
+  const external=[
+    ...analyzeExternalLiquidity(clean,levels),
+    ...developingSweeps
+  ];
   const remap=(i:number|undefined)=>i===undefined?undefined:indices[i];
   const mapPool=(p:StopHuntPool):StopHuntPool=>({...p,firstTouchIndex:indices[p.firstTouchIndex],lastTouchIndex:indices[p.lastTouchIndex],establishedIndex:indices[p.establishedIndex]});
   const externalRaids=new Set(external.filter(r=>r.breachIndex!==undefined).map(r=>r.side+":"+r.breachIndex));

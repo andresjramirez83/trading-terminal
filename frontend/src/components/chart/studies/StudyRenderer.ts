@@ -1341,7 +1341,7 @@ export class StudyRenderer {
             const line=document.createElement("div");
             Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none",opacity:"0.9"});
             fragment.appendChild(line);
-            displayedPremarketIds.add(level.id); liquidityRows.push({left,end,y,price:level.price}); drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":""),color);
+            displayedPremarketIds.add(level.id); liquidityRows.push({left,end,y,price:level.price}); drawLabel(Math.max(25,Math.min(viewportWidth-30,end-20)),y-10,level.label+(developing?"*":"")+(level.premarketPartial?"?":""),color);
           }
         }
       }
@@ -1412,7 +1412,20 @@ export class StudyRenderer {
           if(ongoing){if(above)aboveCount++;else belowCount++;}else historyCount++;
         }
       }
-      const meaningfulSweeps=liquidityView.meaningfulSweeps; for(const event of meaningfulSweeps.slice(-80)){
+      const sweepMap=new Map(
+        liquidityView.meaningfulSweeps.map(event=>[event.level.id,event])
+      );
+
+      for(const event of this.classifiedLiquidity.liquiditySweeps){
+        if(event.level.label==="PMH"||event.level.label==="PML"){
+          sweepMap.set(event.level.id,event);
+        }
+      }
+
+      const meaningfulSweeps=[...sweepMap.values()]
+        .sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
+
+      for(const event of meaningfulSweeps.slice(-80)){
         if(event.breachIndex===undefined) continue;
         const bar=bars[event.breachIndex];
         if(!bar) continue;

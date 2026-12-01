@@ -1524,7 +1524,7 @@ export class ChartEngine {
       const sourceMinutes=minutes[level.label.split(" ")[0].toLowerCase()];
       return !chartMinutes||!sourceMinutes||sourceMinutes>chartMinutes;
     });
-    const result=analyzeClassifiedLiquidity(this.bars,levels);
+    const result=analyzeClassifiedLiquidity(this.bars,levels,(chartMinutes||0)*60);
     this.liquiditySnapshotCache={structure,levels:this.externalLiquidityLevels,result};
     return result;
   }
