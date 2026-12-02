@@ -570,7 +570,7 @@ class LiquidityReclaimScanner(ScannerBase):
                         return price >= min_price and (max_price <= 0 or price <= max_price)
                 return True
             price_eligible = [item for item in eligible if snapshot_price_eligible(item)]
-            candidates = price_eligible[:candidate_limit]
+            candidates = price_eligible + [item for item in eligible if not snapshot_price_eligible(item)]
 
             async def preview_worker(item):
                 symbol, snapshot = item
@@ -585,9 +585,18 @@ class LiquidityReclaimScanner(ScannerBase):
                     return None
                 return dict(symbol=symbol, snapshot=snapshot, context=context)
 
-            contexts, elapsed_ms = await engine.scan(
-                items=candidates, worker=preview_worker
-            )
+            contexts = []
+            elapsed_ms = 0.0
+            checked = 0
+            for offset in range(0, len(candidates), candidate_limit):
+                batch = candidates[offset:offset + candidate_limit]
+                loaded, duration = await engine.scan(items=batch, worker=preview_worker)
+                checked += len(batch)
+                elapsed_ms += duration
+                contexts.extend(loaded)
+                if len(contexts) >= candidate_limit:
+                    break
+            contexts = contexts[:candidate_limit]
 
             canonical = await build_canonical_sweep_levels_batch(
                 {r["symbol"]: r["context"]["histories"] for r in contexts},
@@ -616,7 +625,7 @@ class LiquidityReclaimScanner(ScannerBase):
                 "rows": rows,
                 "meta": {
                     "preview": True,
-                    "checked": len(candidates),
+                    "checked": checked,
                     "universe_size": len(universe),
                     "volume_eligible": len(eligible),
                     "min_volume": min_volume,
