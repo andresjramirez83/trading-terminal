@@ -71,7 +71,7 @@ export const DEFAULT_STRUCTURE_STUDY_SETTINGS: StructureStudySettings = {
   maxInternalLevels: 600,
   showBOS: true,
   showCHoCH: true,
-  priceSource: "body",
+  priceSource: "wick",
   bullishHighColor: "#22c55e",
   bullishLowColor: "#38bdf8",
   bearishHighColor: "#f97316",
@@ -117,6 +117,7 @@ export function normalizeStructureStudySettings(
         ),
       ),
     ),
+    priceSource: "wick",
   };
 }
 
