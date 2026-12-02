@@ -468,6 +468,23 @@ class AutoTradeEngine:
                     reason = "stop_loss"
                 elif trigger_price >= target:
                     reason = "target_hit"
+            if strategy_id in {"overnight_protected_order", "overnite_hail_mary"}:
+                pending = state.get("protected_stop_pending")
+                if reason == "stop_loss" and forced_reason not in valid_forced_reasons:
+                    allow_stop, next_pending = self._protected_stop_confirmation(market_snapshot, stop, pending, time.time())
+                else:
+                    allow_stop, next_pending = True, None
+                if next_pending != pending:
+                    state = dict(state)
+                    if next_pending is None:
+                        state.pop("protected_stop_pending", None)
+                    else:
+                        state["protected_stop_pending"] = next_pending
+                    self.store.upsert_runner_state(symbol, state)
+                    self.store.log_event("protected_stop_confirmation", {"decision": "deferred" if not allow_stop else ("confirmed" if reason == "stop_loss" else "cleared"), "stop_price": stop, "market": market_snapshot}, symbol, strategy_id)
+                if not allow_stop:
+                    continue
+
             if reason is None:
                 continue
 
@@ -615,6 +632,21 @@ class AutoTradeEngine:
                     symbol,
                     strategy_id,
                 )
+
+    @staticmethod
+    def _protected_stop_confirmation(snapshot, stop, pending, now):
+        bid = float(snapshot.get("bid_price") or 0)
+        ask = float(snapshot.get("ask_price") or 0)
+        suspicious = bool(snapshot.get("quote_is_fresh")) and 0 < bid <= stop < ask and (ask-bid)/((ask+bid)/2) >= 0.10
+        if not suspicious:
+            return True, None
+        quote_ms = int(snapshot.get("quote_time_ms") or 0)
+        feed = snapshot.get("feed")
+        if not isinstance(pending, dict) or pending.get("stop") != stop or pending.get("feed") != feed or not pending.get("quote_ms"):
+            return False, {"since": now, "stop": stop, "quote_ms": quote_ms, "feed": feed}
+        if now - pending["since"] >= 15.0 and quote_ms - pending["quote_ms"] >= 15000:
+            return True, None
+        return False, pending
 
     async def _synthetic_market_snapshot(
         self,
