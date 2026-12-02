@@ -626,13 +626,15 @@ export function analyzeStopHunts(bars:readonly CleanBar[]):StopHuntAnalysis {
   return {activePools:pools.filter(p=>p.touches>=2),stopHunts:stopHunts.sort((a,b)=>a.barIndex-b.barIndex)};
 }
 
-export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal";
+export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal"|"protected-origin";
 export interface ExternalLiquidityLevel {
   id:string;
   label:string;
   source:ExternalLiquiditySource;
   price:number;
   availableAt:number;
+  originTime?:number;
+  respectedLowsHighs?:number;
   expiresAt?:number;
   premarketPartial?:boolean;
   side?:LiquiditySide;
@@ -899,6 +901,50 @@ export function buildHigherTimeframeLiquidityLevels(input:readonly CompletedLiqu
   return levels.sort((a,b)=>a.availableAt-b.availableAt);
 }
 
+export function buildProtectedOriginLiquidityLevels(bars:readonly CleanBar[]):ExternalLiquidityLevel[]{
+  const levels:ExternalLiquidityLevel[]=[];
+  for(const side of ["sell-side","buy-side"] as const){
+    const sign=side==="sell-side"?1:-1;
+    const edge=(i:number)=>sign===1?bars[i].low:bars[i].high;
+    let reference:number|undefined;
+    let candidate:{start:number;swept:number;extreme:number;origin?:number;last?:number;count:number}|undefined;
+    for(let t=0;t<bars.length-1;t++){
+      const bar=bars[t];
+      const tol=Math.max(.0001,Math.abs(bar.close)*.00035,averageTrueRange(bars,Math.max(0,t-1))*.07);
+      if(candidate){
+        const protectedPrice=candidate.last??candidate.extreme;
+        if(sign*(bar.close-protectedPrice)<0 || (t===candidate.start+1 && sign*(bar.close-candidate.swept)<0)) candidate=undefined;
+      }
+      if(reference!==undefined && sign*(edge(t)-reference)<-tol){
+        if(!candidate && sign*(bar.close-reference)>tol*.25){
+          candidate={start:t,swept:reference,extreme:edge(t),count:0};
+        }
+        reference=undefined;
+      }
+      if(candidate && t>=2){
+        const j=t-1;
+        const price=edge(j);
+        const pivot=sign*(price-edge(j-1))<0 && sign*(price-edge(t))<=0;
+        if(j>candidate.start && pivot && sign*(price-(candidate.last??candidate.extreme))>1e-9){
+          if(candidate.origin===undefined) candidate.origin=j;
+          candidate.last=price;
+          candidate.count++;
+          if(candidate.count>=3){
+            const origin=candidate.origin;
+            levels.push({id:"protected-origin:"+side+":"+String(bars[origin].time),label:sign===1?"SSL":"BSL",source:"protected-origin",price:edge(origin),originTime:Number(bars[origin].time),availableAt:Number(bars[t+1].time),side,respectedLowsHighs:candidate.count});
+            candidate=undefined;
+          }
+        }
+      }
+      if(t>=PIVOT_STRENGTH*2){
+        const j=t-PIVOT_STRENGTH;
+        if(sign===1?isPivotLow(bars,j):isPivotHigh(bars,j)) reference=edge(j);
+      }
+    }
+  }
+  return levels.sort((a,b)=>a.availableAt-b.availableAt);
+}
+
 export interface ClassifiedLiquidityAnalysis {
   potentialStopHunts:StopHuntPool[];
   stopHunts:StopHuntEvent[];
@@ -931,7 +977,7 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
   const developingSweeps=analyzeExternalLiquidity(clean,developing)
     .filter(record=>record.status==="swept");
   const external=[
-    ...analyzeExternalLiquidity(clean,levels),
+    ...analyzeExternalLiquidity(clean,[...levels,...buildProtectedOriginLiquidityLevels(clean)]),
     ...developingSweeps
   ];
   const remap=(i:number|undefined)=>i===undefined?undefined:indices[i];
@@ -976,7 +1022,7 @@ export function buildDynamicLiquidityTargets(bars:readonly CleanBar[],snapshot:C
   const asOf=Number(last.time);
   const atr=averageTrueRange(completed,completed.length-1,14);
   const proximity=Math.max(current*.02,Math.min(current*.08,atr*2));
-  const known=snapshot.externalLevels.filter(r=>r.level.availableAt<=asOf&&(r.level.expiresAt===undefined||asOf<r.level.expiresAt)&&!r.level.id.startsWith("developing-")).map((r):ExternalLiquidityRecord=>{if(r.breachIndex===undefined||r.breachIndex>index)return {...r,status:"untouched",side:r.level.side}; if(r.confirmationIndex===undefined||r.confirmationIndex>index)return {...r,status:"taken"}; return r;});
+  const known=snapshot.externalLevels.filter(r=>r.level.source!=="protected-origin"&&r.level.availableAt<=asOf&&(r.level.expiresAt===undefined||asOf<r.level.expiresAt)&&!r.level.id.startsWith("developing-")).map((r):ExternalLiquidityRecord=>{if(r.breachIndex===undefined||r.breachIndex>index)return {...r,status:"untouched",side:r.level.side}; if(r.confirmationIndex===undefined||r.confirmationIndex>index)return {...r,status:"taken"}; return r;});
   const latest=new Map<string,ExternalLiquidityRecord>();
   for(const r of known){
     if(r.level.source!=="previous-day"&&r.level.source!=="previous-week"&&r.level.source!=="session-high-low"&&r.level.source!=="session-open")continue;

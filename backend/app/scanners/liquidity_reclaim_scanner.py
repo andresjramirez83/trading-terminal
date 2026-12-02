@@ -182,7 +182,7 @@ def build_period_sweep_levels(hourly, as_of):
     return sorted(levels,key=lambda v:v["availableAt"])
 
 
-async def build_canonical_sweep_levels_batch(histories, as_of):
+async def build_canonical_sweep_levels_batch(histories, as_of, scan_frames=None):
     import asyncio
     import json
     from pathlib import Path
@@ -203,9 +203,18 @@ mod._compile(built.outputFiles[0].text,entry);
 const engine=mod.exports;
 const input=JSON.parse(fs.readFileSync(0,"utf8"));
 const output=Object.fromEntries(Object.entries(input.histories).map(([symbol,frames])=>[symbol,Object.entries(frames).flatMap(([tf,bars])=>engine.buildHigherTimeframeLiquidityLevels(bars,tf,input.asOf).filter(level=>level.source==="htf-swing"))]));
+for(const [symbol,frames] of Object.entries(input.scanFrames||{})){
+  const target=output[symbol]||(output[symbol]=[]);
+  for(const [tf,bars] of Object.entries(frames)){
+    const clean=bars.filter((b,i)=>i===bars.length-1||b.volume>0);
+    for(const level of engine.buildProtectedOriginLiquidityLevels(clean)){
+      if(level.availableAt<=input.asOf) target.push({...level,id:tf+":"+level.id,timeframe:tf});
+    }
+  }
+}
 process.stdout.write(JSON.stringify(output));
 """
-    payload = json.dumps(dict(histories=histories,asOf=as_of),allow_nan=False).encode("utf-8")
+    payload = json.dumps(dict(histories=histories,asOf=as_of,scanFrames=scan_frames or {}),allow_nan=False).encode("utf-8")
     process = await asyncio.create_subprocess_exec("node","-e",javascript,str(root),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,cwd=str(root))
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(payload),timeout=45)
@@ -474,7 +483,7 @@ def unified_sweep_rows(symbol, snapshot, context, canonical_levels, as_of,
         if not bars:
             continue
 
-        levels = {v["id"]: v for v in canonical_levels}
+        levels = {v["id"]: v for v in canonical_levels if v.get("source")!="protected-origin" or v.get("timeframe")==tf}
         levels.update({v["id"]: v for v in context["levels"].get(tf, [])})
 
         for event in analyze_external_sweep_events(bars, list(levels.values())):
@@ -600,7 +609,8 @@ class LiquidityReclaimScanner(ScannerBase):
 
             canonical = await build_canonical_sweep_levels_batch(
                 {r["symbol"]: r["context"]["histories"] for r in contexts},
-                as_of
+                as_of,
+                {r["symbol"]: r["context"]["frames"] for r in contexts}
             )
 
             rows = []

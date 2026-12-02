@@ -1400,6 +1400,25 @@ export class StudyRenderer {
           if(ongoing){if(above)aboveCount++;else belowCount++;}else historyCount++;
         }
       }
+      if(completed&&right!==null){
+        const resting=this.classifiedLiquidity.externalLevels.filter(r=>r.level.source==="protected-origin"&&r.status==="untouched"&&r.level.originTime!==undefined);
+        for(const side of ["sell-side","buy-side"] as const){
+          const levels=resting.filter(r=>r.side===side).sort((a,b)=>Math.abs(a.level.price-completed.close)-Math.abs(b.level.price-completed.close)).slice(0,2);
+          for(const record of levels){
+            const level=record.level;
+            const x=timeScale.timeToCoordinate(level.originTime as Time);
+            const y=this.series.priceToCoordinate(level.price);
+            if(x===null||y===null||!Number.isFinite(y))continue;
+            const left=Math.max(0,x),end=viewportWidth;
+            if(end<=left)continue;
+            const color="#eab308";
+            const line=document.createElement("div");
+            Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dashed "+color,pointerEvents:"none"});
+            fragment.appendChild(line);
+            drawLiquidityLevelLabel(end,y,level.label+" "+liquidityPriceText(level.price),color);
+          }
+        }
+      }
       const sweepMap=new Map(
         liquidityView.meaningfulSweeps.map(event=>[event.level.id,event])
       );
