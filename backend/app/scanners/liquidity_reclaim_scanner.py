@@ -563,7 +563,14 @@ class LiquidityReclaimScanner(ScannerBase):
                 for symbol, snapshot in universe.items()
                 if number(snapshot.get("volume", snapshot.get("v"))) >= min_volume
             ]
-            candidates = eligible[:candidate_limit]
+            def snapshot_price_eligible(item):
+                for key in ('price','last_price','lastPrice','close','c'):
+                    price = number(item[1].get(key), 0.0)
+                    if price > 0:
+                        return price >= min_price and (max_price <= 0 or price <= max_price)
+                return True
+            price_eligible = [item for item in eligible if snapshot_price_eligible(item)]
+            candidates = price_eligible[:candidate_limit]
 
             async def preview_worker(item):
                 symbol, snapshot = item
