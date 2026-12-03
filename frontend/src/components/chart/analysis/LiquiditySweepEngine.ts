@@ -626,7 +626,7 @@ export function analyzeStopHunts(bars:readonly CleanBar[]):StopHuntAnalysis {
   return {activePools:pools.filter(p=>p.touches>=2),stopHunts:stopHunts.sort((a,b)=>a.barIndex-b.barIndex)};
 }
 
-export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal"|"protected-origin";
+export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal"|"protected-origin"|"chart-pivot";
 export interface ExternalLiquidityLevel {
   id:string;
   label:string;
@@ -665,7 +665,7 @@ export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonl
       const level=sorted[cursor++];
       if(seen.has(level.id)) continue;
       seen.add(level.id);
-      const record:ExternalLiquidityRecord={level,side:level.side,status:"untouched",tolerance:Math.max(.0001,level.price*.00035,atr*.07),penetration:0,acceptanceCount:0};
+      const record:ExternalLiquidityRecord={level,side:level.side,status:"untouched",tolerance:level.source==="chart-pivot"?Math.max(1e-9,level.price*1e-9):Math.max(.0001,level.price*.00035,atr*.07),penetration:0,acceptanceCount:0};
       result.push(record);active.push(record);
     }
     for(let k=active.length-1;k>=0;k--){
@@ -945,7 +945,34 @@ export function buildProtectedOriginLiquidityLevels(bars:readonly CleanBar[]):Ex
   return levels.sort((a,b)=>a.availableAt-b.availableAt);
 }
 
+export function buildChartLiquidityStudyLevels(bars:readonly CleanBar[]):ExternalLiquidityLevel[]{
+  const levels:ExternalLiquidityLevel[]=[];
+  const last=bars.length-2;
+  for(let j=2;j+2<=last;j++){
+    for(const side of ["sell-side","buy-side"] as const){
+      const sign=side==="sell-side"?1:-1;
+      const edge=(i:number)=>sign===1?bars[i].low:bars[i].high;
+      const price=edge(j);
+      const eps=Math.max(1e-9,Math.abs(price)*1e-9);
+      if(!(price>0)||bars[j].volume<=0)continue;
+      if(![1,2].every(k=>sign*(edge(j-k)-price)>eps&&sign*(edge(j+k)-price)>=-eps))continue;
+      const distance=Math.max(price*.001,averageTrueRange(bars,j)*.75);
+      for(let t=j+1;t<=Math.min(last,j+8);t++){
+        if(sign*(edge(t)-price)<-eps)break;
+        if(t<j+2)continue;
+        const departed=sign*(bars[t].close-price)>=distance;
+        const cleared=sign===1?bars[t].close>bars[j].high:bars[t].close<bars[j].low;
+        if(!departed||!cleared)continue;
+        levels.push({id:"chart-pivot:"+side+":"+String(bars[j].time),label:sign===1?"SSL":"BSL",source:"chart-pivot",price,side,originTime:Number(bars[j].time),availableAt:Number(bars[t+1].time)});
+        break;
+      }
+    }
+  }
+  return levels.sort((a,b)=>a.availableAt-b.availableAt);
+}
+
 export interface ClassifiedLiquidityAnalysis {
+  chartStudyLevels?:ExternalLiquidityRecord[];
   potentialStopHunts:StopHuntPool[];
   stopHunts:StopHuntEvent[];
   externalLevels:ExternalLiquidityRecord[];
@@ -1001,7 +1028,8 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     }
     return [...selected.values()].sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
   };
-  return {potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
+  const chartStudyLevels=analyzeExternalLiquidity(clean,buildChartLiquidityStudyLevels(clean)).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  return {chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
 export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):LiquidityStructureLevels {

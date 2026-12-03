@@ -173,6 +173,8 @@ const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
   bearishFvg: false,
   marketStructure: true,
   swingFailurePatterns: true,
+  liquiditySweeps: true,
+  liquidityTargets: true,
   demandZones: true,
 };
 

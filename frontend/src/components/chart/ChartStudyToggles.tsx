@@ -18,6 +18,8 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "bearishFvg", label: "Bearish Fair Value Gaps" },
   { key: "marketStructure", label: "Auto Market Structure" },
   { key: "swingFailurePatterns", label: "Smart Swing Failure Patterns" },
+  { key: "liquiditySweeps", label: "Liquidity Sweeps" },
+  { key: "liquidityTargets", label: "Untouched Liquidity Targets" },
   { key: "demandZones", label: "Auto Demand Zones" },
 ];
 

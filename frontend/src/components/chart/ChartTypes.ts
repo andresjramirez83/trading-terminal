@@ -52,6 +52,8 @@ export interface StudyVisibility {
 
   /** High-confidence confirmed HH/LL swing failure patterns. */
   swingFailurePatterns: boolean;
+  liquiditySweeps: boolean;
+  liquidityTargets: boolean;
 }
 
 export type ChartSeriesBundle = {

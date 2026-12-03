@@ -522,6 +522,14 @@ export class StudyRenderer {
   private bearishFvgs: FairValueGap[] = [];
   private structureVisible = true;
   private swingFailureVisible = true;
+  private liquiditySweepsVisible = true;
+  private liquidityTargetsVisible = true;
+
+  setLiquidityVisibility(sweeps:boolean,targets:boolean):void {
+    this.liquiditySweepsVisible=sweeps;
+    this.liquidityTargetsVisible=targets;
+    this.scheduleOverlayRender();
+  }
   private demandZonesVisible = true;
   private bullishFvgVisible = false;
   private bearishFvgVisible = false;
@@ -1333,7 +1341,7 @@ export class StudyRenderer {
           }
         }
       }
-      for(const pool of this.classifiedLiquidity.potentialStopHunts.slice(-20)){
+      for(const pool of (this.liquidityTargetsVisible?this.classifiedLiquidity.potentialStopHunts.slice(-20):[])){
         const first=bars[pool.firstTouchIndex];
         if(!first||right===null) continue;
         const x=timeScale.timeToCoordinate(first.time as Time);
@@ -1348,9 +1356,34 @@ export class StudyRenderer {
         drawLabel(Math.max(35,Math.min(viewportWidth-35,(left+end)/2)),y+(pool.side==="buy-side"?-10:10),"pSH x"+pool.touches,color);
       }
 
+      const dollarMarks=new Map<number,{bar:CleanBar;target:boolean;bull:boolean;bear:boolean}>();
+      const markDollar=(bar:CleanBar,kind:"target"|"bull"|"bear")=>{
+        const key=Number(bar.time);
+        const mark=dollarMarks.get(key)??{bar,target:false,bull:false,bear:false};
+        mark[kind]=true;
+        dollarMarks.set(key,mark);
+      };
+      const studyRecords=this.classifiedLiquidity.chartStudyLevels??[];
+      const originBars=new Map(bars.map(bar=>[Number(bar.time),bar] as const));
+      const live=bars[bars.length-1];
+      if(this.liquidityTargetsVisible){
+        for(const record of [...studyRecords,...this.classifiedLiquidity.externalLevels.filter(r=>r.level.source==="protected-origin")]){
+          if(record.status!=="untouched"||record.level.originTime===undefined)continue;
+          if(live&&(record.side==="sell-side"?live.low<record.level.price:live.high>record.level.price))continue;
+          const bar=originBars.get(record.level.originTime);
+          if(bar)markDollar(bar,"target");
+        }
+      }
+      if(this.liquiditySweepsVisible){
+        for(const record of studyRecords){
+          if(record.status!=="swept"||record.breachIndex===undefined)continue;
+          const bar=bars[record.breachIndex];
+          if(bar)markDollar(bar,record.side==="sell-side"?"bull":"bear");
+        }
+      }
       const liquidityView=summarizeClassifiedLiquidity(bars,this.classifiedLiquidity);
       const completed=bars[bars.length-2];
-      if(completed&&right!==null){
+      if(this.liquidityTargetsVisible&&completed&&right!==null){
         const current=completed.close;
         const snapshot=this.classifiedLiquidity;
         type Target=ReturnType<typeof buildDynamicLiquidityTargets>[number];
@@ -1400,7 +1433,7 @@ export class StudyRenderer {
           if(ongoing){if(above)aboveCount++;else belowCount++;}else historyCount++;
         }
       }
-      if(completed&&right!==null){
+      if(this.liquidityTargetsVisible&&completed&&right!==null){
         const resting=this.classifiedLiquidity.externalLevels.filter(r=>r.level.source==="protected-origin"&&r.status==="untouched"&&r.level.originTime!==undefined);
         for(const side of ["sell-side","buy-side"] as const){
           const levels=resting.filter(r=>r.side===side).sort((a,b)=>Math.abs(a.level.price-completed.close)-Math.abs(b.level.price-completed.close)).slice(0,2);
@@ -1432,7 +1465,7 @@ export class StudyRenderer {
       const meaningfulSweeps=[...sweepMap.values()]
         .sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
 
-      for(const event of meaningfulSweeps.slice(-80)){
+      for(const event of (this.liquiditySweepsVisible?meaningfulSweeps.slice(-80):[])){
         if(event.breachIndex===undefined) continue;
         const bar=bars[event.breachIndex];
         if(!bar) continue;
@@ -1440,9 +1473,9 @@ export class StudyRenderer {
         const x=timeScale.timeToCoordinate(bar.time as Time);
         const y=this.series.priceToCoordinate(high?bar.high:bar.low);
         if(x===null||y===null||!isVisibleX(x)) continue;
-        drawLabel(x,y+(high?-28:28),"LS "+event.level.label,liquiditySourceColor(event.level));
+        markDollar(bar,high?"bear":"bull");
       }
-      for(const event of this.classifiedLiquidity.stopHunts.slice(-80)){
+      for(const event of (this.liquiditySweepsVisible?this.classifiedLiquidity.stopHunts.slice(-80):[])){
         if(event.pool.touches<3&&isMinorConsolidationEvent(event.barIndex,event.pool.firstTouchIndex,event.pool.price)) continue;
         const bar=bars[event.barIndex];
         if(!bar) continue;
@@ -1450,10 +1483,20 @@ export class StudyRenderer {
         const x=timeScale.timeToCoordinate(bar.time as Time);
         const y=this.series.priceToCoordinate(high?bar.high:bar.low);
         if(x===null||y===null||!isVisibleX(x)) continue;
-        drawLabel(x,y+(high?-18:18),"SH","#f97316");
+        markDollar(bar,high?"bear":"bull");
+      }
+      for(const mark of dollarMarks.values()){
+        const x=timeScale.timeToCoordinate(mark.bar.time as Time);
+        const y=this.series.priceToCoordinate((mark.bar.open+mark.bar.close)/2);
+        if(x===null||y===null||!isVisibleX(x)||!Number.isFinite(y))continue;
+        const element=document.createElement("div");
+        Object.assign(element.style,{position:"absolute",left:x+"px",top:y+"px",transform:"translate(-50%,-50%)",display:"flex",fontSize:Math.max(7,Math.min(11,Math.floor(timeScale.options().barSpacing-1)))+"px",fontWeight:"900",lineHeight:"1",textShadow:"0 0 2px #000,0 0 2px #000",pointerEvents:"none"});
+        const colors=mark.bull||mark.bear?[...(mark.bull?["#22c55e"]:[]),...(mark.bear?["#ef4444"]:[])]:["#fde047"];
+        for(const color of colors){const span=document.createElement("span");span.textContent=String.fromCharCode(36);span.style.color=color;element.appendChild(span);}
+        fragment.appendChild(element);
       }
     }
-    for (const event of (this.classifiedLiquidity ? [] : this.liquiditySweepEvents)) {
+    for (const event of (!this.liquiditySweepsVisible || this.classifiedLiquidity ? [] : this.liquiditySweepEvents)) {
       const bar = this.latestContext.bars[event.barIndex];
       if (!bar) continue;
 
