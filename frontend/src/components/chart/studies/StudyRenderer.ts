@@ -1543,21 +1543,23 @@ export class StudyRenderer {
         stage(t.sellerTrapIndex,bars[t.sellerTrapIndex].low,"ST","#22c55e",true);
         if(t.entryIndex!==undefined)stage(t.entryIndex,bars[t.entryIndex].high,"LONG","#60a5fa");
       }
-      const swingSweepTimes=new Map<number,boolean>();
-      for(const record of studyRecords){
-        if(record.status!=="swept"||record.breachIndex===undefined)continue;
-        const bar=bars[record.breachIndex];
-        if(bar)swingSweepTimes.set(Number(bar.time),record.side==="sell-side");
+      const confirmedSweepMarks=new Map<string,{index:number;below:boolean;labels:Set<string>}>();
+      for(const record of [...studyRecords,...this.classifiedLiquidity.externalLevels.filter(r=>r.level.source!=="protected-origin")]){
+        if(record.status!=="swept"||record.breachIndex===undefined||record.confirmationIndex===undefined||record.confirmationIndex>=bars.length-1)continue;
+        if(record.side!=="sell-side"&&record.side!=="buy-side")continue;
+        const index=record.breachIndex,bar=bars[index];if(!bar)continue;
+        const below=record.side==="sell-side",key=String(bar.time)+":"+String(below);
+        const mark=confirmedSweepMarks.get(key)??{index,below,labels:new Set<string>()};
+        mark.labels.add(record.level.label);confirmedSweepMarks.set(key,mark);
       }
-      if(this.liquiditySweepsVisible)for(const mark of dollarMarks.values()){
-        const below=swingSweepTimes.get(Number(mark.bar.time));
-        if(below===undefined||(trapSetup&&Number(mark.bar.time)===Number(bars[trapSetup.sellerTrapIndex].time)))continue;
-        const x=timeScale.timeToCoordinate(mark.bar.time as Time);
-        const y=this.series.priceToCoordinate(below?mark.bar.low:mark.bar.high);
+      if(this.liquiditySweepsVisible)for(const mark of confirmedSweepMarks.values()){
+        const bar=bars[mark.index],below=mark.below;
+        const x=timeScale.timeToCoordinate(bar.time as Time),y=this.series.priceToCoordinate(below?bar.low:bar.high);
         if(x===null||y===null||!isVisibleX(x)||!Number.isFinite(y))continue;
+        const offset=trapSetup&&below&&(mark.index===trapSetup.sellerTrapIndex||mark.index===trapSetup.secondaryIndex)?18:4;
         const label=document.createElement("span");
-        label.textContent="LB";
-        Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(below?4:-4))+"px",transform:below?"translate(-50%,0)":"translate(-50%,-100%)",color:"#9ca3af",fontSize:"10px",fontWeight:"600",pointerEvents:"none"});
+        label.textContent="LB · "+[...mark.labels].join("/");
+        Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(below?offset:-offset))+"px",transform:below?"translate(-50%,0)":"translate(-50%,-100%)",color:"#9ca3af",fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none"});
         fragment.appendChild(label);
       }
     }

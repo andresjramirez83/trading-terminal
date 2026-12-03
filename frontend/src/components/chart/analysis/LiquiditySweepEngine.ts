@@ -709,6 +709,50 @@ export function analyzeExternalLiquidity(bars:readonly CleanBar[],levels:readonl
 }
 
 
+export function buildChartLiquidityFlipRecords(bars:readonly CleanBar[],records:readonly ExternalLiquidityRecord[],historicalLevels:readonly ExternalLiquidityLevel[]=[]):ExternalLiquidityRecord[]{
+  const result:ExternalLiquidityRecord[]=[];
+  const last=bars.length-2;
+  if(last<1)return result;
+  const firstTime=Number(bars[0].time);
+  const older=new Map<string,ExternalLiquidityLevel>();
+  for(const level of historicalLevels){
+    if(!["previous-day","previous-week"].includes(level.source)||!level.side||!Number.isFinite(level.price)||level.price<=0||level.availableAt>=firstTime||(level.expiresAt!==undefined&&level.expiresAt<=firstTime))continue;
+    const previous=older.get(level.label);
+    if(!previous||previous.availableAt<level.availableAt)older.set(level.label,level);
+  }
+  const candidates=[...records.filter(r=>r.breachIndex!==undefined).map(r=>({level:r.level,side:r.side,startIndex:r.breachIndex!,tolerance:r.tolerance})),...[...older.values()].map(level=>({level,side:level.side,startIndex:0,tolerance:Math.max(.0001,level.price*.00035)}))];
+  for(const original of candidates){
+    const level=original.level;
+    if(!["previous-day","previous-week","session-high-low","htf-swing"].includes(level.source))continue;
+    if(!original.side)continue;
+    const bullish=original.side==="buy-side";
+    const sign=bullish?1:-1,price=level.price;
+    const eps=Math.max(1e-9,price*1e-9);
+    let accepted=0,armed=-1;
+    for(let i=original.startIndex;i<=last;i++){
+      const bar=bars[i];if(!bar||bar.volume<=0)continue;
+      if(level.expiresAt!==undefined&&Number(bar.time)>=level.expiresAt)break;
+      if(armed<0){
+        accepted=sign*(bar.close-price)>original.tolerance?accepted+1:0;
+        if(accepted>=2)armed=i;
+        continue;
+      }
+      const penetration=bullish?price-bar.low:bar.high-price;
+      if(penetration<=eps)continue;
+      if(i+1>last)break;
+      const next=bars[i+1];
+      const reclaimed=sign*(bar.close-price)>eps;
+      const defended=bullish?next.low>=bar.low-eps:next.high<=bar.high+eps;
+      if(reclaimed&&defended&&sign*(next.close-price)>eps&&next.volume>0&&(level.expiresAt===undefined||Number(next.time)<level.expiresAt)){
+        const side:LiquiditySide=bullish?"sell-side":"buy-side";
+        result.push({level:{...level,id:"chart-flip:"+level.id,label:level.label+(bullish?" R/S":" S/R"),side,availableAt:Number(bars[armed+1].time)},side,status:"swept",tolerance:eps,penetration,acceptanceCount:0,breachIndex:i,reclaimIndex:i,confirmationIndex:i+1});
+      }
+      break;
+    }
+  }
+  return result;
+}
+
 export function buildDevelopingPremarketLiquidityLevels(
   bars:readonly CleanBar[],
   barSeconds:number,
@@ -1121,7 +1165,8 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     if(r.status==="broken")return r;
     return {...r,status:"taken" as const,reclaimIndex:reclaimed?i:undefined,confirmationIndex:undefined};
   }).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
-  return {chartTrapSetups:structure?buildChartLiquidityTrapSetups(bars,structure,chartStudyLevels):undefined,chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
+  const flipSweeps=buildChartLiquidityFlipRecords(clean,external,levels).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  return {chartTrapSetups:structure?buildChartLiquidityTrapSetups(bars,structure,chartStudyLevels):undefined,chartStudyLevels:[...chartStudyLevels,...flipSweeps],potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
 export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):LiquidityStructureLevels {
