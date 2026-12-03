@@ -949,9 +949,12 @@ export class StudyRenderer {
         continue;
       }
 
-      if (!hiddenByPattern) fragment.appendChild(
-        createStructureLineElement(line.label.endsWith("CHoCH") ? {...line,lineWidth:line.layer === "internal" ? 2 : 3,lineStyle:"solid",color:line.side === "high" ? "#22c55e" : "#ef4444"} : line, left, right, y),
-      );
+      if (!hiddenByPattern) {
+        const element=createStructureLineElement(line,left,right,y);
+        Object.assign(element.style,{borderTop:"1px "+(isStructuralBreak?"dashed":line.lineStyle)+" "+line.color,filter:"none",boxShadow:"none",opacity:isStructuralBreak?"0.45":"0.65",height:"0px",left:left+"px",width:Math.max(1,right-left)+"px"});
+        if(isStructuralBreak)element.replaceChildren();
+        fragment.appendChild(element);
+      }
 
       let labelY = y;
 
@@ -985,6 +988,25 @@ export class StudyRenderer {
         if ((line.layer !== "internal" || structureBarSpacing >= (line.label.endsWith("CHoCH") ? 5 : 8))) if (line.layer !== "internal" || /(?:CHoCH|BOS|EQH|EQL| Break)$/.test(line.label)) { const breakLabel=line.label.endsWith("CHoCH") || line.label.endsWith("BOS") || line.label.endsWith(" Break"); const middle=(left+right)/2; visibleStructureLabels.push({line,x:breakLabel && isVisibleX(middle) ? middle : pointX,y:breakLabel || ["HH","HL","LH","LL"].includes(line.label) ? y : labelY}); }
       }
     }
+    if(this.structureVisible&&this.canonicalStructure){
+      const snapshot=this.canonicalStructure;
+      const confirmed=snapshot.confirmedPoints.filter(point=>point.layer==="major"&&point.confirmationIndex<=snapshot.asOfIndex&&["mH","mL","mHH","mHL","mLH","mLL"].includes(point.label));
+      for(const side of ["high","low"] as const){
+        const point=confirmed.filter(p=>p.side===side).sort((a,b)=>b.index-a.index)[0];
+        if(!point)continue;
+        const x=timeScale.timeToCoordinate(point.pointTime as Time);
+        const y=this.series.priceToCoordinate(point.wickPrice);
+        if(x===null||y===null||!Number.isFinite(y)||x>=viewportWidth)continue;
+        const left=Math.max(0,x);
+        const level=document.createElement("div");
+        Object.assign(level.style,{position:"absolute",left:left+"px",top:y+"px",width:(viewportWidth-left)+"px",borderTop:"1px dashed #94a3b8",opacity:"0.85",pointerEvents:"none"});
+        fragment.appendChild(level);
+        const label=document.createElement("span");
+        label.textContent=(side==="high"?"Current TH ":"Current TL ")+Number(point.wickPrice.toFixed(4));
+        Object.assign(label.style,{position:"absolute",right:"8px",top:(y+(side==="high"?-3:3))+"px",transform:side==="high"?"translateY(-100%)":"none",color:"#94a3b8",fontSize:"11px",fontWeight:"600",pointerEvents:"none",zIndex:"3"});
+        fragment.appendChild(label);
+      }
+    }
     visibleStructureLabels.sort((a,b) => structurePriority(b.line)-structurePriority(a.line) || a.x-b.x);
     const compactLabels=structureBarSpacing<6; for (const {line,x,y} of visibleStructureLabels) { if(compactLabels && line.layer!=="major" && !(line.layer==="external" && line.label.endsWith("CHoCH"))) continue;
       const choch = line.label.endsWith("CHoCH");
@@ -1008,6 +1030,7 @@ export class StudyRenderer {
       };
       element.textContent = displayStructureLabel(line);
       Object.assign(element.style,{fontSize:choch || line.layer !== "internal" ? "11px" : "10px",fontWeight:choch ? "700" : "600",opacity:"1",textShadow:"0 1px 2px #000000",color:line.color,background:"transparent",border:"none",padding:"0px 2px",lineHeight:"14px",zIndex:"1"});
+      if(line.label.endsWith("BOS")||line.label.endsWith("CHoCH")||line.label.endsWith(" Break"))Object.assign(element.style,{fontSize:"9px",fontWeight:"500",opacity:"0.65",textShadow:"none"});
       const width = (element.textContent?.length ?? 0)*7+10;
       const height = 16;
       const above = line.side === "high";
@@ -1486,6 +1509,23 @@ export class StudyRenderer {
         const y=this.series.priceToCoordinate(high?bar.high:bar.low);
         if(x===null||y===null||!isVisibleX(x)) continue;
         markDollar(bar,high?"bear":"bull");
+      }
+      if(this.liquiditySweepsVisible){
+        const outlined=new Set<number>();
+        for(const record of studyRecords){
+          if(record.status!=="swept"||record.breachIndex===undefined||outlined.has(record.breachIndex))continue;
+          const bar=bars[record.breachIndex];
+          if(!bar)continue;
+          const x=timeScale.timeToCoordinate(bar.time as Time);
+          const high=this.series.priceToCoordinate(bar.high);
+          const low=this.series.priceToCoordinate(bar.low);
+          if(x===null||high===null||low===null||!isVisibleX(x)||![x,high,low].every(Number.isFinite))continue;
+          const width=Math.max(3,timeScale.options().barSpacing*.85);
+          const outline=document.createElement("div");
+          Object.assign(outline.style,{position:"absolute",left:(x-width/2)+"px",top:(Math.min(high,low)-2)+"px",width:width+"px",height:(Math.abs(low-high)+4)+"px",border:"1px solid #9ca3af",boxSizing:"border-box",background:"transparent",pointerEvents:"none"});
+          fragment.appendChild(outline);
+          outlined.add(record.breachIndex);
+        }
       }
       for(const mark of dollarMarks.values()){
         const x=timeScale.timeToCoordinate(mark.bar.time as Time);
