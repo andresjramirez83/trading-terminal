@@ -1510,32 +1510,22 @@ export class StudyRenderer {
         if(x===null||y===null||!isVisibleX(x)) continue;
         markDollar(bar,high?"bear":"bull");
       }
-      if(this.liquiditySweepsVisible){
-        const outlined=new Set<number>();
-        for(const record of studyRecords){
-          if(record.status!=="swept"||record.breachIndex===undefined||outlined.has(record.breachIndex))continue;
-          const bar=bars[record.breachIndex];
-          if(!bar)continue;
-          const x=timeScale.timeToCoordinate(bar.time as Time);
-          const high=this.series.priceToCoordinate(bar.high);
-          const low=this.series.priceToCoordinate(bar.low);
-          if(x===null||high===null||low===null||!isVisibleX(x)||![x,high,low].every(Number.isFinite))continue;
-          const width=Math.max(3,timeScale.options().barSpacing*.85);
-          const outline=document.createElement("div");
-          Object.assign(outline.style,{position:"absolute",left:(x-width/2)+"px",top:(Math.min(high,low)-2)+"px",width:width+"px",height:(Math.abs(low-high)+4)+"px",border:"1px solid #9ca3af",boxSizing:"border-box",background:"transparent",pointerEvents:"none"});
-          fragment.appendChild(outline);
-          outlined.add(record.breachIndex);
-        }
+      const swingSweepTimes=new Map<number,boolean>();
+      for(const record of studyRecords){
+        if(record.status!=="swept"||record.breachIndex===undefined)continue;
+        const bar=bars[record.breachIndex];
+        if(bar)swingSweepTimes.set(Number(bar.time),record.side==="sell-side");
       }
-      for(const mark of dollarMarks.values()){
+      if(this.liquiditySweepsVisible)for(const mark of dollarMarks.values()){
+        const below=swingSweepTimes.get(Number(mark.bar.time));
+        if(below===undefined)continue;
         const x=timeScale.timeToCoordinate(mark.bar.time as Time);
-        const y=this.series.priceToCoordinate((mark.bar.open+mark.bar.close)/2);
+        const y=this.series.priceToCoordinate(below?mark.bar.low:mark.bar.high);
         if(x===null||y===null||!isVisibleX(x)||!Number.isFinite(y))continue;
-        const element=document.createElement("div");
-        Object.assign(element.style,{position:"absolute",left:x+"px",top:y+"px",transform:"translate(-50%,-50%)",display:"flex",fontSize:Math.max(7,Math.min(11,Math.floor(timeScale.options().barSpacing-1)))+"px",fontWeight:"900",lineHeight:"1",textShadow:"0 0 2px #000,0 0 2px #000",pointerEvents:"none"});
-        const colors=mark.bull||mark.bear?[...(mark.bull?["#22c55e"]:[]),...(mark.bear?["#ef4444"]:[])]:["#fde047"];
-        for(const color of colors){const span=document.createElement("span");span.textContent=String.fromCharCode(36);span.style.color=color;element.appendChild(span);}
-        fragment.appendChild(element);
+        const label=document.createElement("span");
+        label.textContent="LB";
+        Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(below?4:-4))+"px",transform:below?"translate(-50%,0)":"translate(-50%,-100%)",color:"#9ca3af",fontSize:"10px",fontWeight:"600",pointerEvents:"none"});
+        fragment.appendChild(label);
       }
     }
     for (const event of (!this.liquiditySweepsVisible || this.classifiedLiquidity ? [] : this.liquiditySweepEvents)) {

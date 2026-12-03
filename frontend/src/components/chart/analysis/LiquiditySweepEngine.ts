@@ -991,7 +991,25 @@ function externalLiquidityPriority(level:ExternalLiquidityLevel):number {
   if(level.label.startsWith("15M")) return 50;
   return 40;
 }
-export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[],barSeconds=0):ClassifiedLiquidityAnalysis {
+export function buildChartStructureLiquidityLevels(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ExternalLiquidityLevel[]{
+  const levels:ExternalLiquidityLevel[]=[];
+  for(const point of snapshot.confirmedPoints){
+    if(point.layer!=="external"&&point.layer!=="major")continue;
+    if(point.confirmationIndex>snapshot.asOfIndex||point.confirmationIndex<point.index)continue;
+    if(!["H","L","HH","HL","LH","LL","mH","mL","mHH","mHL","mLH","mLL"].includes(point.label))continue;
+    const origin=bars[point.index],next=bars[point.confirmationIndex+1];
+    if(!origin||!next||origin.volume<=0)continue;
+    const high=point.side==="high";
+    const price=high?origin.high:origin.low;
+    if(!Number.isFinite(price)||price<=0)continue;
+    const eps=Math.max(1e-9,price*1e-9);
+    if(bars.slice(point.index+1,point.confirmationIndex+1).some(bar=>bar.volume>0&&(high?bar.high>price+eps:bar.low<price-eps)))continue;
+    levels.push({id:"chart-structure:"+point.id,label:point.label,source:"chart-pivot",price,side:high?"buy-side":"sell-side",originTime:Number(origin.time),availableAt:Number(next.time)});
+  }
+  return levels;
+}
+
+export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:readonly ExternalLiquidityLevel[],barSeconds=0,structure?:ReturnType<typeof buildCanonicalStructureSnapshot>):ClassifiedLiquidityAnalysis {
   const clean:CleanBar[]=[];
   const indices:number[]=[];
   for(let i=0;i<bars.length;i++){
@@ -1029,7 +1047,7 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     return [...selected.values()].sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
   };
   const strictProtected=buildProtectedOriginLiquidityLevels(clean).filter(level=>{const origin=level.originTime;return origin!==undefined&&!clean.some(bar=>Number(bar.time)>origin&&Number(bar.time)<level.availableAt&&(level.side==="sell-side"?bar.low<level.price:bar.high>level.price));}).map(level=>({...level,source:"chart-pivot" as const}));
-  const chartStudyLevels=analyzeExternalLiquidity(clean,[...buildChartLiquidityStudyLevels(clean),...strictProtected]).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  const chartStudyLevels=analyzeExternalLiquidity(clean,[...buildChartLiquidityStudyLevels(clean),...strictProtected,...(structure?buildChartStructureLiquidityLevels(bars,structure):[])]).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
   return {chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
