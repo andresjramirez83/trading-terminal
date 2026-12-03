@@ -175,6 +175,7 @@ const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
   swingFailurePatterns: true,
   liquiditySweeps: true,
   liquidityTargets: true,
+  liquidityTrapSetup: true,
   demandZones: true,
 };
 

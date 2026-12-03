@@ -1836,7 +1836,7 @@ export class ChartEngine {
   setStudyVisibility(visibility: StudyVisibility): void {
     this.studyRenderer.setStructureVisible(visibility.marketStructure);
     this.studyRenderer.setSwingFailureVisible(visibility.swingFailurePatterns);
-    this.studyRenderer.setLiquidityVisibility(visibility.liquiditySweeps !== false, visibility.liquidityTargets !== false);
+    this.studyRenderer.setLiquidityVisibility(visibility.liquiditySweeps !== false, visibility.liquidityTargets !== false, visibility.liquidityTrapSetup !== false);
     this.studyRenderer.setDemandZonesVisible(visibility.demandZones);
     this.studyRenderer.setFvgVisibility(visibility.bullishFvg, visibility.bearishFvg);
     this.series.vwap.applyOptions({ visible: visibility.vwap });

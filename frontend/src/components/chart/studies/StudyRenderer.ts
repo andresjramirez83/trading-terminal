@@ -524,10 +524,12 @@ export class StudyRenderer {
   private swingFailureVisible = true;
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
+  private liquidityTrapSetupVisible = true;
 
-  setLiquidityVisibility(sweeps:boolean,targets:boolean):void {
+  setLiquidityVisibility(sweeps:boolean,targets:boolean,trapSetup=true):void {
     this.liquiditySweepsVisible=sweeps;
     this.liquidityTargetsVisible=targets;
+    this.liquidityTrapSetupVisible=trapSetup;
     this.scheduleOverlayRender();
   }
   private demandZonesVisible = true;
@@ -1510,6 +1512,37 @@ export class StudyRenderer {
         if(x===null||y===null||!isVisibleX(x)) continue;
         markDollar(bar,high?"bear":"bull");
       }
+      const trapX=(i:number)=>bars[i]?timeScale.timeToCoordinate(bars[i].time as Time):null;
+      const trapSetup=this.liquidityTrapSetupVisible?[...(this.classifiedLiquidity.chartTrapSetups??[])].reverse().find(t=>{const x=trapX(t.highIndex),end=t.endIndex===undefined?viewportWidth:trapX(t.endIndex);return x!==null&&end!==null&&x<viewportWidth&&end>=0;}):undefined;
+      if(trapSetup){
+        const t=trapSetup;
+        const height=this.overlay.clientHeight;
+        const stage=(i:number,price:number,caption:string,color:string,below=false)=>{
+          const x=trapX(i),y=this.series.priceToCoordinate(price);
+          if(x===null||y===null||!isVisibleX(x)||y<0||y>height)return;
+          const e=document.createElement("span");e.textContent=caption;
+          Object.assign(e.style,{position:"absolute",left:x+"px",top:(y+(below?6:-6))+"px",transform:below?"translate(-50%,0)":"translate(-50%,-100%)",color,fontSize:"10px",fontWeight:"700",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none",zIndex:"5"});fragment.appendChild(e);
+        };
+        const x=trapX(t.entryIndex??t.sellerTrapIndex),end=t.endIndex===undefined?viewportWidth-6:trapX(t.endIndex);
+        if(x!==null&&end!==null){
+          const left=Math.max(0,x),right=Math.min(viewportWidth-6,end),width=right-left;
+          const ey=this.series.priceToCoordinate(t.entryPrice??t.triggerPrice),sy=this.series.priceToCoordinate(t.stopPrice),ty=this.series.priceToCoordinate(t.targetPrice);
+          if(width>0&&ey!==null&&sy!==null&&ty!==null){
+            const zone=(a:number,b:number,color:string)=>{const top=Math.max(0,Math.min(a,b)),bottom=Math.min(height,Math.max(a,b));if(bottom<=top)return;const e=document.createElement("div");Object.assign(e.style,{position:"absolute",left:left+"px",top:top+"px",width:width+"px",height:(bottom-top)+"px",background:color,pointerEvents:"none"});fragment.appendChild(e);};
+            if(t.entryPrice!==undefined){zone(ey,ty,"rgba(34,197,94,0.09)");zone(ey,sy,"rgba(239,68,68,0.09)");}
+            const line=(y:number,color:string,caption:string,below=false)=>{if(y<0||y>height)return;const e=document.createElement("div");Object.assign(e.style,{position:"absolute",left:left+"px",top:y+"px",width:width+"px",borderTop:"1px dashed "+color,pointerEvents:"none",opacity:"0.9"});fragment.appendChild(e);const label=document.createElement("span");label.textContent=caption;Object.assign(label.style,{position:"absolute",left:right+"px",top:(y+(below?4:-4))+"px",transform:below?"translate(-100%,0)":"translate(-100%,-100%)",color,fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none",zIndex:"4"});fragment.appendChild(label);};
+            line(ty,"#22c55e","TARGET "+t.targetPrice.toFixed(2));
+            line(sy,"#ef4444","STOP "+t.stopPrice.toFixed(2),true);
+            line(ey,"#60a5fa",(t.entryPrice===undefined?"TRIGGER ":"LONG ")+(t.entryPrice??t.triggerPrice).toFixed(2)+(t.rewardRisk===undefined?"":" | "+t.rewardRisk.toFixed(2)+"R")+" | "+t.status.toUpperCase());
+          }
+        }
+        if(!this.liquiditySweepsVisible)stage(t.internalIndex,bars[t.internalIndex].low,"LB1","#9ca3af",true);
+        if(t.secondaryIndex!==undefined)stage(t.secondaryIndex,bars[t.secondaryIndex].low,"LB2","#9ca3af",true);
+        stage(t.inducementIndex,bars[t.inducementIndex].high,"IND","#f59e0b");
+        stage(t.buyerTrapIndex,bars[t.buyerTrapIndex].low,"BT","#ef4444",true);
+        stage(t.sellerTrapIndex,bars[t.sellerTrapIndex].low,"ST","#22c55e",true);
+        if(t.entryIndex!==undefined)stage(t.entryIndex,bars[t.entryIndex].high,"LONG","#60a5fa");
+      }
       const swingSweepTimes=new Map<number,boolean>();
       for(const record of studyRecords){
         if(record.status!=="swept"||record.breachIndex===undefined)continue;
@@ -1518,7 +1551,7 @@ export class StudyRenderer {
       }
       if(this.liquiditySweepsVisible)for(const mark of dollarMarks.values()){
         const below=swingSweepTimes.get(Number(mark.bar.time));
-        if(below===undefined)continue;
+        if(below===undefined||(trapSetup&&Number(mark.bar.time)===Number(bars[trapSetup.sellerTrapIndex].time)))continue;
         const x=timeScale.timeToCoordinate(mark.bar.time as Time);
         const y=this.series.priceToCoordinate(below?mark.bar.low:mark.bar.high);
         if(x===null||y===null||!isVisibleX(x)||!Number.isFinite(y))continue;

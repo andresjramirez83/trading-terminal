@@ -971,7 +971,69 @@ export function buildChartLiquidityStudyLevels(bars:readonly CleanBar[]):Externa
   return levels.sort((a,b)=>a.availableAt-b.availableAt);
 }
 
+export interface ChartLiquidityTrapSetup {
+  highIndex:number; lowIndex:number; internalIndex:number; secondaryIndex?:number; inducementIndex:number; buyerTrapIndex:number; sellerTrapIndex:number; confirmationIndex:number; entryIndex?:number; entryPrice?:number; triggerPrice:number; stopPrice:number; targetPrice:number; rewardRisk?:number; endIndex?:number; status:"waiting"|"active"|"target"|"stopped"|"invalidated"|"ambiguous";
+}
+
+export function buildChartLiquidityTrapSetups(bars:readonly CleanBar[],structure:ReturnType<typeof buildCanonicalStructureSnapshot>,records:readonly ExternalLiquidityRecord[]):ChartLiquidityTrapSetup[]{
+  const result:ChartLiquidityTrapSetup[]=[];
+  const last=Math.min(bars.length-2,structure.asOfIndex);
+  const indices=new Map(bars.map((bar,i)=>[Number(bar.time),i]));
+  const sweeps=records.filter(r=>r.side==="sell-side"&&r.status==="swept"&&r.breachIndex!==undefined&&r.confirmationIndex!==undefined&&r.confirmationIndex<=last).sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0)||a.level.price-b.level.price);
+  const used=new Set<number>();
+  for(const final of sweeps){
+    if(!final.level.id.startsWith("chart-structure:")||!["HL","mHL"].includes(final.level.label))continue;
+    const f=final.breachIndex!,c=final.confirmationIndex!,l=indices.get(Number(final.level.originTime));
+    if(l===undefined||used.has(f)||!bars[f]||!bars[c])continue;
+    const floor=final.level.price;
+    const highs=structure.confirmedPoints.filter(p=>p.layer==="major"&&p.side==="high"&&["mHH","mH"].includes(p.label)&&p.index>l&&p.index<f&&p.confirmationIndex<=c).sort((a,b)=>b.index-a.index);
+    search:for(const h of highs){
+      const target=h.wickPrice;
+      if(target<=floor||bars.slice(h.index+1,c+1).some(b=>b.volume>0&&b.high>=target))continue;
+      if(bars.slice(l+1,f).some(b=>b.volume>0&&b.low<floor))continue;
+      const external=structure.confirmedPoints.find(p=>p.layer==="external"&&p.side==="high"&&p.index===h.index);
+      if(!external)continue;
+      for(const inner of sweeps){
+        const i=inner.breachIndex!,ic=inner.confirmationIndex!,o=indices.get(Number(inner.level.originTime));
+        if(o===undefined||o<=h.index||i<=external.confirmationIndex||ic>=f||inner.level.price<=floor||inner.level.price>=target||bars[i].low<=floor)continue;
+        let ind=-1,bt=-1,prev=ic;
+        for(let j=ic+1;j<f;j++){
+          const b=bars[j];if(b.volume<=0)continue;
+          if(ind>=0&&b.close<inner.level.price){bt=j;break;}
+          if(ind<0&&b.high>bars[i].high&&b.close>bars[prev].high&&b.close>b.open)ind=j;
+          else if(ind>=0&&b.high>bars[ind].high)ind=j;
+          prev=j;
+        }
+        if(ind<0||bt<0)continue;
+        let secondaryIndex:number|undefined;
+        for(let j=ic+1;j<ind;j++){
+          if(bars[j].volume<=0||bars[j].low>=bars[i].low||bars[j].low<=floor||bars[j].close<=bars[i].low)continue;
+          let n=j+1;while(n<ind&&bars[n].volume<=0)n++;
+          if(n<ind&&bars[n].low>=bars[j].low){secondaryIndex=j;break;}
+        }
+        const stop=bars[f].low;
+        const previous=bars.slice(0,f).filter(b=>b.volume>0).slice(-2);
+        const trigger=Math.max(bars[f].high,...previous.map(b=>b.high));
+        const setup:ChartLiquidityTrapSetup={highIndex:h.index,lowIndex:l,internalIndex:i,secondaryIndex,inducementIndex:ind,buyerTrapIndex:bt,sellerTrapIndex:f,confirmationIndex:c,triggerPrice:trigger,stopPrice:stop,targetPrice:target,status:"waiting"};
+        for(let j=c;j<=last;j++){
+          const b=bars[j];if(b.volume<=0)continue;
+          if(setup.entryIndex===undefined){
+            if(b.low<stop||b.high>=target){setup.status="invalidated";setup.endIndex=j;break;}
+            if(b.close>trigger&&b.close>floor&&b.close<target){setup.entryIndex=j;setup.entryPrice=b.close;setup.rewardRisk=(target-b.close)/(b.close-stop);setup.status="active";}
+          }else{
+            const hitStop=b.low<=stop,hitTarget=b.high>=target;
+            if(hitStop||hitTarget){setup.status=hitStop&&hitTarget?"ambiguous":hitStop?"stopped":"target";setup.endIndex=j;break;}
+          }
+        }
+        result.push(setup);used.add(f);break search;
+      }
+    }
+  }
+  return result;
+}
+
 export interface ClassifiedLiquidityAnalysis {
+  chartTrapSetups?:ChartLiquidityTrapSetup[];
   chartStudyLevels?:ExternalLiquidityRecord[];
   potentialStopHunts:StopHuntPool[];
   stopHunts:StopHuntEvent[];
@@ -1059,7 +1121,7 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     if(r.status==="broken")return r;
     return {...r,status:"taken" as const,reclaimIndex:reclaimed?i:undefined,confirmationIndex:undefined};
   }).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
-  return {chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
+  return {chartTrapSetups:structure?buildChartLiquidityTrapSetups(bars,structure,chartStudyLevels):undefined,chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
 export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):LiquidityStructureLevels {

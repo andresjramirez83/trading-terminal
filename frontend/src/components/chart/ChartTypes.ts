@@ -54,6 +54,7 @@ export interface StudyVisibility {
   swingFailurePatterns: boolean;
   liquiditySweeps: boolean;
   liquidityTargets: boolean;
+  liquidityTrapSetup: boolean;
 }
 
 export type ChartSeriesBundle = {
