@@ -207,8 +207,8 @@ for(const [symbol,frames] of Object.entries(input.scanFrames||{})){
   const target=output[symbol]||(output[symbol]=[]);
   for(const [tf,bars] of Object.entries(frames)){
     const clean=bars.filter((b,i)=>i===bars.length-1||b.volume>0);
-    for(const level of engine.buildProtectedOriginLiquidityLevels(clean)){
-      if(level.availableAt<=input.asOf) target.push({...level,id:tf+":"+level.id,timeframe:tf});
+    for(const level of engine.buildScannerMajorStructureLiquidityLevels(clean)){
+      if(level.availableAt<=input.asOf) target.push({...level,id:tf+":"+level.id,timeframe:tf,structureLayer:"major"});
     }
   }
 }
@@ -472,6 +472,106 @@ def bearish_setup(
 
 
 
+def is_major_scanner_liquidity(level):
+    label = str(level.get("label", "")).strip().upper()
+    if label in {"PDH", "PDL", "PMH", "PML", "TH", "TL"}:
+        return True
+    return (
+        level.get("source") == "chart-pivot"
+        and level.get("structureLayer") == "major"
+        and label in {"MH","ML","MHH","MHL","MLH","MLL","H","L","HH","HL","LH","LL"}
+    )
+
+
+def major_scanner_sweep_events(bars, levels):
+    if not bars:
+        return []
+
+    levels = [
+        level for level in levels
+        if is_major_scanner_liquidity(level)
+        and level["price"] > 0
+        and bars[0]["time"] <= level["availableAt"]
+    ]
+
+    groups = {
+        (event["direction"], event["sweep_time"]): event
+        for event in analyze_external_sweep_events(bars, levels)
+    }
+
+    reported_ids = {
+        detail["id"]
+        for event in groups.values()
+        for detail in event["level_details"]
+    }
+
+    for level in levels:
+        if level["id"] in reported_ids:
+            continue
+        price = level["price"]
+        side = level.get("side")
+
+        if side not in {"buy-side", "sell-side"}:
+            continue
+
+        tolerance = max(1e-9, price * 1e-9)
+
+        for bar in bars:
+            timestamp = int(bar["time"])
+
+            if timestamp < level["availableAt"]:
+                continue
+            if level.get("expiresAt") is not None and timestamp >= level["expiresAt"]:
+                break
+            if bar.get("volume", 1) <= 0:
+                continue
+
+            penetration = (
+                bar["high"] - price if side == "buy-side"
+                else price - bar["low"]
+            )
+
+            if penetration <= tolerance:
+                continue
+
+            direction = "bearish" if side == "buy-side" else "bullish"
+            key = (direction, timestamp)
+
+            event = groups.setdefault(key, dict(
+                event_id=f"{side}:{timestamp}",
+                sweep_time=timestamp,
+                direction=direction,
+                signal="pLS",
+                swept_levels=[],
+                potential_levels=[],
+                level_details=[],
+                confirmation_time=None
+            ))
+
+            label = level["label"]
+
+            if label not in event["swept_levels"] and label not in event["potential_levels"]:
+                event["potential_levels"].append(label)
+
+            if not any(d["id"] == level["id"] for d in event["level_details"]):
+                event["level_details"].append(dict(
+                    id=level["id"],
+                    label=label,
+                    price=price,
+                    source=level.get("source"),
+                    status="pLS"
+                ))
+
+            reported_ids.add(level["id"])
+            break
+
+    for event in groups.values():
+        event["liquidity_taken"] = True
+        event["reversal_confirmed"] = event["signal"] == "LS"
+
+    return sorted(groups.values(), key=lambda e:e["sweep_time"], reverse=True)
+
+
 def unified_sweep_rows(symbol, snapshot, context, canonical_levels, as_of,
                        recent_minutes=30, include_potential=True):
     rows = []
@@ -483,17 +583,22 @@ def unified_sweep_rows(symbol, snapshot, context, canonical_levels, as_of,
         if not bars:
             continue
 
-        levels = {v["id"]: v for v in canonical_levels if v.get("source")!="protected-origin" or v.get("timeframe")==tf}
+        levels = {v["id"]: v for v in canonical_levels if v.get("source") not in {"protected-origin","chart-pivot"} or v.get("timeframe")==tf}
         levels.update({v["id"]: v for v in context["levels"].get(tf, [])})
 
-        for event in analyze_external_sweep_events(bars, list(levels.values())):
+        levels = {
+            key: value for key, value in levels.items()
+            if is_major_scanner_liquidity(value)
+        }
+
+        for event in major_scanner_sweep_events(bars, list(levels.values())):
             confirmed = event["signal"] == "LS"
             if not confirmed and not include_potential:
                 continue
 
             signal_time = (
                 event["confirmation_time"] if confirmed
-                else bars[-1]["time"]
+                else event["sweep_time"]
             ) + seconds
 
             if not cutoff <= signal_time <= as_of:
