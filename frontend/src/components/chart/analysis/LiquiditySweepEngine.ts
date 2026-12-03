@@ -1028,7 +1028,8 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     }
     return [...selected.values()].sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
   };
-  const chartStudyLevels=analyzeExternalLiquidity(clean,buildChartLiquidityStudyLevels(clean)).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  const strictProtected=buildProtectedOriginLiquidityLevels(clean).filter(level=>{const origin=level.originTime;return origin!==undefined&&!clean.some(bar=>Number(bar.time)>origin&&Number(bar.time)<level.availableAt&&(level.side==="sell-side"?bar.low<level.price:bar.high>level.price));}).map(level=>({...level,source:"chart-pivot" as const}));
+  const chartStudyLevels=analyzeExternalLiquidity(clean,[...buildChartLiquidityStudyLevels(clean),...strictProtected]).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
   return {chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 

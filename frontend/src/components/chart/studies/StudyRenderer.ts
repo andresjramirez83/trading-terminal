@@ -1367,7 +1367,7 @@ export class StudyRenderer {
       const originBars=new Map(bars.map(bar=>[Number(bar.time),bar] as const));
       const live=bars[bars.length-1];
       if(this.liquidityTargetsVisible){
-        for(const record of [...studyRecords,...this.classifiedLiquidity.externalLevels.filter(r=>r.level.source==="protected-origin")]){
+        for(const record of studyRecords){
           if(record.status!=="untouched"||record.level.originTime===undefined)continue;
           if(live&&(record.side==="sell-side"?live.low<record.level.price:live.high>record.level.price))continue;
           const bar=originBars.get(record.level.originTime);
@@ -1434,7 +1434,7 @@ export class StudyRenderer {
         }
       }
       if(this.liquidityTargetsVisible&&completed&&right!==null){
-        const resting=this.classifiedLiquidity.externalLevels.filter(r=>r.level.source==="protected-origin"&&r.status==="untouched"&&r.level.originTime!==undefined);
+        const resting=studyRecords.filter(r=>r.level.id.startsWith("protected-origin:")&&r.status==="untouched"&&r.level.originTime!==undefined&&(!live||(r.side==="sell-side"?live.low>=r.level.price:live.high<=r.level.price)));
         for(const side of ["sell-side","buy-side"] as const){
           const levels=resting.filter(r=>r.side===side).sort((a,b)=>Math.abs(a.level.price-completed.close)-Math.abs(b.level.price-completed.close)).slice(0,2);
           for(const record of levels){
@@ -1466,6 +1466,7 @@ export class StudyRenderer {
         .sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
 
       for(const event of (this.liquiditySweepsVisible?meaningfulSweeps.slice(-80):[])){
+        if(event.level.source==="protected-origin")continue;
         if(event.breachIndex===undefined) continue;
         const bar=bars[event.breachIndex];
         if(!bar) continue;
@@ -1476,6 +1477,7 @@ export class StudyRenderer {
         markDollar(bar,high?"bear":"bull");
       }
       for(const event of (this.liquiditySweepsVisible?this.classifiedLiquidity.stopHunts.slice(-80):[])){
+        if(!event.reclaimed)continue;
         if(event.pool.touches<3&&isMinorConsolidationEvent(event.barIndex,event.pool.firstTouchIndex,event.pool.price)) continue;
         const bar=bars[event.barIndex];
         if(!bar) continue;
