@@ -1047,7 +1047,18 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     return [...selected.values()].sort((a,b)=>(a.breachIndex??0)-(b.breachIndex??0));
   };
   const strictProtected=buildProtectedOriginLiquidityLevels(clean).filter(level=>{const origin=level.originTime;return origin!==undefined&&!clean.some(bar=>Number(bar.time)>origin&&Number(bar.time)<level.availableAt&&(level.side==="sell-side"?bar.low<level.price:bar.high>level.price));}).map(level=>({...level,source:"chart-pivot" as const}));
-  const chartStudyLevels=analyzeExternalLiquidity(clean,[...buildChartLiquidityStudyLevels(clean),...strictProtected,...(structure?buildChartStructureLiquidityLevels(bars,structure):[])]).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
+  const chartStudyLevels=analyzeExternalLiquidity(clean,[...buildChartLiquidityStudyLevels(clean),...strictProtected,...(structure?buildChartStructureLiquidityLevels(bars,structure):[])]).map(r=>{
+    const i=r.breachIndex;
+    if(i===undefined||!r.side)return r;
+    const first=clean[i],next=clean[i+1];
+    const bullish=r.side==="sell-side";
+    const reclaimed=bullish?first.close>r.level.price:first.close<r.level.price;
+    const confirmed=!!next&&i+1<clean.length-1;
+    const defended=confirmed&&(bullish?next.low>=first.low-r.tolerance:next.high<=first.high+r.tolerance);
+    if(reclaimed&&defended)return {...r,status:"swept" as const,reclaimIndex:i,confirmationIndex:i+1};
+    if(r.status==="broken")return r;
+    return {...r,status:"taken" as const,reclaimIndex:reclaimed?i:undefined,confirmationIndex:undefined};
+  }).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
   return {chartStudyLevels,potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
