@@ -628,6 +628,7 @@ export function analyzeStopHunts(bars:readonly CleanBar[]):StopHuntAnalysis {
 
 export type ExternalLiquiditySource="previous-day"|"previous-week"|"session-high-low"|"session-open"|"htf-swing"|"external-equal"|"protected-origin"|"chart-pivot";
 export interface ExternalLiquidityLevel {
+  structureLayer?:"major"|"external";
   id:string;
   label:string;
   source:ExternalLiquiditySource;
@@ -1169,7 +1170,7 @@ export function buildChartStructureLiquidityLevels(bars:readonly CleanBar[],snap
     if(!Number.isFinite(price)||price<=0)continue;
     const eps=Math.max(1e-9,price*1e-9);
     if(bars.slice(point.index+1,point.confirmationIndex+1).some(bar=>bar.volume>0&&(high?bar.high>price+eps:bar.low<price-eps)))continue;
-    levels.push({id:"chart-structure:"+point.id,label:point.label,source:"chart-pivot",price,side:high?"buy-side":"sell-side",originTime:Number(origin.time),availableAt:Number(next.time)});
+    levels.push({id:"chart-structure:"+point.id,label:point.label,source:"chart-pivot",structureLayer:point.layer,price,side:high?"buy-side":"sell-side",originTime:Number(origin.time),availableAt:Number(next.time)});
   }
   return levels;
 }

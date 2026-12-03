@@ -1550,7 +1550,10 @@ export class StudyRenderer {
         const index=record.breachIndex,bar=bars[index];if(!bar)continue;
         const below=record.side==="sell-side",key=String(bar.time)+":"+String(below);
         const mark=sweepMarks.get(key)??{index,below,labels:new Set<string>()};
-        const sweepLabel=record.level.label;
+        const majorStructure=record.level.structureLayer==="major";
+      const majorReference=["PDH","PDL","PMH","PML","PWH","PWL","TH","TL"].includes(record.level.label);
+      if(!majorStructure&&!majorReference)continue;
+      const sweepLabel=majorStructure?(record.side==="buy-side"?"TH":"TL"):record.level.label;
       mark.labels.add(["H","L","HH","HL","LH","LL","TH","TL","IH","IL","mH","mL","mHH","mHL","mLH","mLL"].includes(sweepLabel)?sweepLabel+"S":sweepLabel);sweepMarks.set(key,mark);
       }
       if(this.liquiditySweepsVisible)for(const mark of sweepMarks.values()){
