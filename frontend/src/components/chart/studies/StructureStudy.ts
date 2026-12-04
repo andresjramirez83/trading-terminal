@@ -736,6 +736,9 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
       if (p.side === "high") {
         const label: StructureLabel = !high ? "H" : Math.abs(p.price-high.price)<=eps ? "EQH" : p.price>high.price ? "HH" : "LH";
 
+        if (bias === -1 && label === "HH") continue;
+        if (bias === 1 && label === "LH") continue;
+
         if (label === "HH" && high) {
           if (p.index >= bars.length - 1) continue;
 
@@ -769,6 +772,9 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
         if (label === "H" || label === "HH") lastQualifiedHigh=p;
       } else {
         const label: StructureLabel = !low ? "L" : Math.abs(p.price-low.price)<=eps ? "EQL" : p.price>low.price ? "HL" : "LL";
+
+        if (bias === 1 && label === "LL") continue;
+        if (bias === -1 && label === "HL") continue;
 
         if (label === "LL" && low) {
           if (p.index >= bars.length - 1) continue;
@@ -829,10 +835,8 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
       continue;
     }
     const directional=bias===1 ? high : low;
-    const oppositeSwing=bias===1 ? low : high;
     const newerExtreme=continuation && (bias===1 ? directional.price>continuation.price+eps : directional.price<continuation.price-eps);
-    const completedLocalSwing=continuation && oppositeSwing.index>continuation.index && oppositeSwing.index<directional.index;
-    if (!continuation || (directional.index>continuation.index && (newerExtreme || completedLocalSwing))) {
+    if (!continuation || (directional.index>continuation.index && newerExtreme)) {
       continuation=directional;
       continuationBroken=false;
     }
