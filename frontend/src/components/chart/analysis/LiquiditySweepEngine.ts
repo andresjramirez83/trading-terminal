@@ -1188,7 +1188,7 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
     }
     return null;
   };
-  const zone=(bull:boolean,layer:ChartLiquidityBlock["layer"],price:number,origin:number,trigger:number,breach:number,breakSide:"high"|"low"=bull?"high":"low")=>{
+  const zone=(bull:boolean,layer:ChartLiquidityBlock["layer"],price:number,origin:number,trigger:number,breach:number,breakSide:"high"|"low"=bull?"high":"low",emit:(block:ChartLiquidityBlock)=>void=add)=>{
     const postReversal=breakSide===(bull?"low":"high");
     const tolerance=Math.max(1e-9,price*1e-9);
     if(bull?bars[breach].close<=price+tolerance:bars[breach].close>=price-tolerance)return;
@@ -1203,7 +1203,7 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
         if(bull?b.low>bars[sweep].low:b.high<bars[sweep].high){
           const structural=postReversal?confirmReversal(bull,sweep,j):j;
           if(structural===null)return;
-          add({side:bull?"sell-side":"buy-side",layer,price,originIndex:origin,breakIndex:trigger,sweepIndex:sweep,confirmationIndex:j,...(postReversal?{structureConfirmationIndex:structural}:{})});
+          emit({side:bull?"sell-side":"buy-side",layer,price,originIndex:origin,breakIndex:trigger,sweepIndex:sweep,confirmationIndex:j,...(postReversal?{structureConfirmationIndex:structural}:{})});
         }
         return;
       }
@@ -1358,6 +1358,74 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
   for(const block of trendCandidates){
     if([...selected.values()].some(x=>x.side!==block.side&&x.confirmationIndex>block.breakIndex&&x.confirmationIndex<=block.sweepIndex))continue;
     add(block);
+  }
+  // Trend continuation using fresh directional expansion.
+  const trendBreaks=snapshot.breaks.filter(x=>x.layer!=="internal"&&/BOS$|CHoCH$/.test(x.label)&&x.index<=last).sort((a,b)=>a.index-b.index);
+  const usedExtreme=new Map<number,number>();
+  for(let i=2;i<last;i++){
+    const br=trendBreaks.filter(x=>x.index<i).at(-1);
+    if(!br||!br.label.endsWith("BOS")||i-1<br.index)continue;
+    const bull=br.side==="high",sign=bull?1:-1;
+    if(sign*(bars[br.index].close-br.price)<=1e-9)continue;
+    const edge=(b:CleanBar)=>bull?b.low:b.high;
+    const progress=(b:CleanBar)=>sign*(bull?b.high:b.low);
+    if(bars[i].volume<=0)continue;
+    for(const origin of [...new Set([i-1,br.index])]){
+      if(bars[origin].volume<=0)continue;
+      const price=edge(bars[origin]);
+      if(sign*(edge(bars[i])-price)>=-0.000100001||sign*(bars[i].close-price)<=1e-9)continue;
+      if(bars.slice(origin+1,i).some(b=>b.volume>0&&sign*(edge(b)-price)<-1e-9))continue;
+      let accepted=false;
+      zone(bull,br.layer,price,origin,br.index,i,br.side,block=>{
+        if(block.sweepIndex!==i||selected.has(block.side+":"+block.sweepIndex))return;
+        let extreme=progress(bars[br.index]);
+        for(let j=br.index+1;j<=block.confirmationIndex;j++){if(bars[j].volume>0)extreme=Math.max(extreme,progress(bars[j]));}
+        if(extreme<=(usedExtreme.get(br.index)??progress(bars[br.index]))+1e-9)return;
+        add(block);usedExtreme.set(br.index,extreme);accepted=true;
+      });
+      if(accepted)break;
+    }
+    // Nested continuation inside an unbroken outer structural range.
+    const cbull=!bull,csign=cbull?1:-1;
+    const ce=(b:CleanBar)=>cbull?b.low:b.high;
+    const side=cbull?"sell-side":"buy-side";
+    const known=points.filter(p=>p.layer==="external"&&p.confirmationIndex<=br.index).sort((a,b)=>a.index-b.index);
+    const leg=known.filter(p=>p.label.endsWith(cbull?"HH":"LL")).at(-1);
+    const pull=known.filter(p=>p.label.endsWith(cbull?"HL":"LH")).at(-1);
+    const outer=known.filter(p=>p.label.endsWith(cbull?"LL":"HH")).at(-1);
+    if(!leg||!pull||!outer||outer.index>=leg.index||leg.index>=pull.index)continue;
+    if(csign*(ce(bars[br.index])-outer.wickPrice)<=1e-9)continue;
+    if(bars.slice(br.index+1,i+1).some(b=>b.volume>0&&csign*(ce(b)-outer.wickPrice)<=1e-9))continue;
+    const price=ce(bars[i-1]);
+    if(bars[i-1].volume<=0||csign*(ce(bars[i])-price)>=-0.000100001||csign*(bars[i].close-price)<=1e-9)continue;
+    zone(cbull,"external",price,i-1,br.index,i,cbull?"high":"low",block=>{
+      if(block.sweepIndex!==i||selected.has(side+":"+i))return;
+      for(let j=block.confirmationIndex;j<=last;j++){
+        const b=bars[j];if(b.volume<=0)continue;
+        if(csign*(ce(b)-ce(bars[i]))<-1e-9)break;
+        if(trendBreaks.some(x=>x.index===j&&x.side===br.side))break;
+        if(csign*(b.close-leg.wickPrice)<=1e-9)continue;
+        if(snapshot.breaks.some(x=>x.index===j&&x.side===(cbull?"high":"low")&&/BOS$|CHoCH$/.test(x.label)&&csign*(b.close-x.price)>1e-9)){add({...block,structureConfirmationIndex:j});break;}
+      }
+    });
+  }
+  // Immediate reclaim of structural liquidity followed by confirmed reversal.
+  for(const br of snapshot.breaks){
+    if(br.layer!=="internal"||!br.label.endsWith("CHoCH")||br.index+1>last)continue;
+    const bull=br.side==="low",sign=bull?1:-1,i=br.index,j=i+1;
+    const prior=trendBreaks.filter(x=>x.index<i).at(-1);
+    if(!prior||prior.side!==br.side||!prior.label.endsWith("BOS"))continue;
+    const b=bars[i],reaction=bars[j],price=br.price;
+    const edge=(x:CleanBar)=>bull?x.low:x.high;
+    if(b.volume<=0||reaction.volume<=0||sign*(edge(b)-price)>=-0.000100001||sign*(b.close-price)>=-1e-9)continue;
+    if(sign*(reaction.close-price)<=1e-9||sign*(reaction.close-reaction.open)<=0||sign*(edge(reaction)-edge(b))<=1e-9)continue;
+    const confirmed=confirmReversal(bull,i,j);
+    if(confirmed===null||!trendBreaks.some(x=>x.index===confirmed&&x.side!==br.side&&x.label.endsWith("CHoCH")))continue;
+    const side=bull?"sell-side":"buy-side";
+    add({side,layer:"external",price,originIndex:br.referenceIndex,breakIndex:i,sweepIndex:i,confirmationIndex:j,structureConfirmationIndex:confirmed});
+    for(const [key,old] of selected){
+      if(old.side===side&&old.layer!=="internal"&&old.sweepIndex<i&&old.breakIndex===prior.index&&old.structureConfirmationIndex===confirmed&&sign*(edge(b)-edge(bars[old.sweepIndex]))>1e-9)selected.delete(key);
+    }
   }
   // Candle-level internal liquidity inside the structural range.
   for(const bull of [true,false]){
