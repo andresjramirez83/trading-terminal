@@ -1233,6 +1233,7 @@ export function buildChartLiquidityBlocks(
   const blocks:ChartLiquidityBlock[]=[];
 
   let tracks:Track[]=[];
+  let previousChange=-1;
   let previous=-1;
   let lastLowerLow=-1;
   let lastHigherHigh=-1;
@@ -1268,6 +1269,60 @@ export function buildChartLiquidityBlocks(
     t.pending=null;
   };
 
+  // Identify the reversal sweep that preceded CHoCH.
+  const reversalSweep=(
+    direction:Direction,
+    i:number
+  ):ChartLiquidityBlock|null=>{
+    const bull=direction==="bullish";
+    const side=bull?"low":"high";
+
+    const unique=new Map(
+      snapshot.confirmedPoints.filter(p=>
+        p.layer==="internal" &&
+        p.side===side &&
+        p.index>previousChange &&
+        p.index<i &&
+        p.confirmationIndex<=i
+      ).map(p=>[p.index,p] as const)
+    );
+
+    const points=Array.from(unique.values())
+      .sort((a,b)=>a.index-b.index);
+
+    if(points.length<2)return null;
+
+    const prior=points[points.length-2];
+    const sweep=points[points.length-1];
+
+    if(prior.confirmationIndex>sweep.index)return null;
+
+    const originBar=bars[prior.index];
+    const sweepBar=bars[sweep.index];
+
+    if(!originBar||!sweepBar)return null;
+    if(originBar.volume<=0||sweepBar.volume<=0)return null;
+
+    const price=bull?originBar.low:originBar.high;
+    const extreme=bull?sweepBar.low:sweepBar.high;
+
+    const swept=bull?
+      extreme<price-eps:
+      extreme>price+eps;
+
+    if(!swept)return null;
+
+    return {
+      side:bull?"sell-side":"buy-side",
+      layer:"external",
+      price,
+      originIndex:prior.index,
+      sweepIndex:sweep.index,
+      confirmationIndex:i,
+      breakIndex:i
+    };
+  };
+
   for(let i=0;i<=last;i++){
     const bar=bars[i];
     if(bar.volume<=0)continue;
@@ -1286,8 +1341,20 @@ export function buildChartLiquidityBlocks(
       const direction:Direction=
         change.side==="high"?"bullish":"bearish";
 
-      const base=direction==="bullish"?
-        lastLowerLow:lastHigherHigh;
+      const seed=reversalSweep(direction,i);
+
+      previousChange=i;
+
+      if(seed&&!blocks.some(x=>
+        x.side===seed.side &&
+        x.sweepIndex===seed.sweepIndex
+      )){
+        blocks.push(seed);
+      }
+
+      const base=seed?seed.sweepIndex:
+        direction==="bullish"?
+          lastLowerLow:lastHigherHigh;
 
       const t=create(direction,i,base);
 
