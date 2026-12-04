@@ -729,7 +729,7 @@ export function buildChartLiquidityFlipRecords(bars:readonly CleanBar[],records:
     const bullish=original.side==="buy-side";
     const sign=bullish?1:-1,price=level.price;
     const eps=Math.max(1e-9,price*1e-9);
-    let accepted=0,armed=-1;
+    let accepted=0,armed=-1,emitted=0;
     for(let i=original.startIndex;i<=last;i++){
       const bar=bars[i];if(!bar||bar.volume<=0)continue;
       if(level.expiresAt!==undefined&&Number(bar.time)>=level.expiresAt)break;
@@ -746,9 +746,17 @@ export function buildChartLiquidityFlipRecords(bars:readonly CleanBar[],records:
       const defended=bullish?next.low>=bar.low-eps:next.high<=bar.high+eps;
       if(reclaimed&&defended&&sign*(next.close-price)>eps&&next.volume>0&&(level.expiresAt===undefined||Number(next.time)<level.expiresAt)){
         const side:LiquiditySide=bullish?"sell-side":"buy-side";
-        result.push({level:{...level,id:"chart-flip:"+level.id,label:level.label+(bullish?" R/S":" S/R"),side,availableAt:Number(bars[armed+1].time)},side,status:"swept",tolerance:eps,penetration,acceptanceCount:0,breachIndex:i,reclaimIndex:i,confirmationIndex:i+1});
+        result.push({level:{...level,id:"chart-flip:"+level.id+(emitted===0?"":":"+String(bar.time)),label:level.label+(bullish?" R/S":" S/R"),side,availableAt:Number(bars[armed+1].time)},side,status:"swept",tolerance:eps,penetration,acceptanceCount:0,breachIndex:i,reclaimIndex:i,confirmationIndex:i+1});
+        emitted++;
+        armed=-1;
+        accepted=sign*(next.close-price)>original.tolerance?1:0;
+        i++;
+        continue;
       }
-      break;
+      if(!reclaimed){
+        armed=-1;
+        accepted=0;
+      }
     }
   }
   return result;
@@ -1112,10 +1120,17 @@ export function buildChartSecondarySweepRecords(
       if(penetration<=eps)continue;
       active.delete(id);
 
+      const bullish=side==="sell-side";
+      const reclaimed=bullish?bar.close>price+eps:bar.close<price-eps;
+      let j=i+1;
+      while(j<=last&&bars[j].volume<=0)j++;
+      const next=bars[j];
+      const confirmed=reclaimed&&j<=last&&!!next&&next.volume>0&&(bullish?next.low>=bar.low-eps&&next.close>price+eps:next.high<=bar.high+eps&&next.close<price-eps);
       result.push({
-        level,side,status:"taken",
+        level,side,status:confirmed?"swept":"taken",
         tolerance:eps,penetration,acceptanceCount:0,
-        breachIndex:i
+        breachIndex:i,reclaimIndex:reclaimed?i:undefined,
+        confirmationIndex:confirmed?j:undefined
       });
 
       seed(i,side);
