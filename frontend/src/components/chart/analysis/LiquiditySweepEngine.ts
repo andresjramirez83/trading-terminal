@@ -1182,7 +1182,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     const prior=points.filter(p=>p.side===opposite&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
     if(!prior)continue;
     let origin=-1;
-    for(let i=br.referenceIndex+1;i<br.index;i++){
+    for(let i=br.referenceIndex+1;i<=br.index;i++){
       if(bars[i].volume>0&&(origin<0||sign*(edge(i)-edge(origin))<0))origin=i;
     }
     if(origin<0)continue;
