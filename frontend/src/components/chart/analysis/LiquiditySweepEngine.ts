@@ -1157,6 +1157,7 @@ export interface ChartLiquidityBlock {
   zoneEndIndex?:number|null;
   zoneInvalidationIndex?:number|null;
   zoneRetestIndex?:number|null;
+  structureConfirmationIndex?:number;
 
   side:LiquiditySide;
   layer:"major"|"external"|"internal";
@@ -1177,7 +1178,18 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
     if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
   };
   const points=snapshot.confirmedPoints.filter(p=>p.confirmationIndex<=last);
+  const confirmReversal=(bull:boolean,sweep:number,directional:number):number|null=>{
+    const edge=bull?bars[sweep].low:bars[sweep].high;
+    const breaks=snapshot.breaks.filter(x=>x.layer!=="internal"&&x.side===(bull?"high":"low")&&x.index>=directional&&x.index<=last&&/BOS$|CHoCH$/.test(x.label)).sort((a,b)=>a.index-b.index);
+    for(let i=sweep+1;i<=last;i++){
+      if(bars[i].volume<=0)continue;
+      if(bull?bars[i].close<edge-1e-9:bars[i].close>edge+1e-9)return null;
+      if(breaks.some(x=>x.index===i))return i;
+    }
+    return null;
+  };
   const zone=(bull:boolean,layer:ChartLiquidityBlock["layer"],price:number,origin:number,trigger:number,breach:number,breakSide:"high"|"low"=bull?"high":"low")=>{
+    const postReversal=breakSide===(bull?"low":"high");
     const tolerance=Math.max(1e-9,price*1e-9);
     if(bull?bars[breach].close<=price+tolerance:bars[breach].close>=price-tolerance)return;
     if((bull?price-bars[breach].low:bars[breach].high-price)<=0.000100001)return;
@@ -1187,9 +1199,11 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       const directional=bull?b.close>b.open:b.close<b.open;
       if(directional){
         if(bull?b.close<=price+tolerance:b.close>=price-tolerance)return;
-        if(snapshot.breaks.some(x=>x.layer!=="internal"&&x.side!==breakSide&&x.index>trigger&&x.index<=j&&/BOS$|CHoCH$/.test(x.label)))return;
+        if(!postReversal&&snapshot.breaks.some(x=>x.layer!=="internal"&&x.side!==breakSide&&x.index>trigger&&x.index<=j&&/BOS$|CHoCH$/.test(x.label)))return;
         if(bull?b.low>bars[sweep].low:b.high<bars[sweep].high){
-          add({side:bull?"sell-side":"buy-side",layer,price,originIndex:origin,breakIndex:trigger,sweepIndex:sweep,confirmationIndex:j});
+          const structural=postReversal?confirmReversal(bull,sweep,j):j;
+          if(structural===null)return;
+          add({side:bull?"sell-side":"buy-side",layer,price,originIndex:origin,breakIndex:trigger,sweepIndex:sweep,confirmationIndex:j,...(postReversal?{structureConfirmationIndex:structural}:{})});
         }
         return;
       }
@@ -1260,6 +1274,11 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
     // Developing post-BOS extreme: recognize a sweep before swing confirmation.
     if([...selected.values()].some(x=>x.breakIndex===br.index&&x.layer===br.layer&&x.side===(bull?"sell-side":"buy-side")))continue;
     const edge=(b:CleanBar)=>bull?b.low:b.high;
+    const immediate=br.index+1;
+    if(immediate<=end&&bars[immediate].volume>0&&sign*(edge(bars[immediate])-edge(bars[br.index]))<-1e-9&&sign*(bars[immediate].close-edge(bars[br.index]))>1e-9){
+      zone(bull,br.layer,edge(bars[br.index]),br.index,br.index,immediate,br.side);
+      if([...selected.values()].some(x=>x.breakIndex===br.index&&x.layer===br.layer&&x.side===(bull?"sell-side":"buy-side")))continue;
+    }
     let extreme=sign*edge(bars[br.index]);
     for(let i=br.index+2;i<=end;i++){
       const origin=i-1,p=bars[origin],b=bars[i],before=bars[origin-1];
@@ -1271,6 +1290,27 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       if(sign*(p.close-edge(before))>=-tol)continue;
       if(sign*(edge(b)-price)>=-tol||sign*(b.close-price)<=tol)continue;
       zone(bull,br.layer,price,origin,br.index,i,br.side);
+      break;
+    }
+  }
+  // Local structural break followed by an immediate reversal sweep.
+  for(const ref of points){
+    if(ref.layer!=="external")continue;
+    const bull=ref.side==="low",sign=bull?1:-1;
+    if(!ref.label.endsWith(bull?"HL":"LH"))continue;
+    const edge=(b:CleanBar)=>bull?b.low:b.high;
+    for(let i=Math.max(ref.index+1,ref.confirmationIndex);i+2<=last;i++){
+      const b=bars[i];if(b.volume<=0)continue;
+      if(sign*(b.close-ref.wickPrice)>=-1e-9)continue;
+      const prior=snapshot.breaks.filter(x=>x.layer===ref.layer&&x.index<=i&&/BOS$|CHoCH$/.test(x.label)).sort((a,b)=>b.index-a.index)[0];
+      if(!prior||prior.side===ref.side)break;
+      const sweep=bars[i+1],directional=bars[i+2],price=edge(b);
+      if(sweep.volume<=0||directional.volume<=0)break;
+      if(sign*(edge(sweep)-price)>=-0.000100001)break;
+      if(bull?directional.close<=directional.open:directional.close>=directional.open)break;
+      if(sign*(directional.close-price)<=1e-9||sign*(edge(directional)-edge(sweep))<=1e-9)break;
+      const confirmed=confirmReversal(bull,i+1,i+2);
+      if(confirmed!==null)add({side:bull?"sell-side":"buy-side",layer:ref.layer,price,originIndex:i,breakIndex:i,sweepIndex:i+1,confirmationIndex:i+2,structureConfirmationIndex:confirmed});
       break;
     }
   }
@@ -1361,7 +1401,6 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
     if(!Number.isFinite(lower)||!Number.isFinite(upper)||upper<=lower)return block;
     const eps=1e-9;
     let end:number|null=null,invalidated:number|null=null,retested:number|null=null;
-    let away=false;
     const beyond=(price:number)=>bull?price<lower-eps:price>upper+eps;
     const expire=(i:number)=>{if(i>block.confirmationIndex&&i<=last&&(end===null||i<end))end=i;};
     for(let i=block.confirmationIndex+1;i<=last;i++){
@@ -1371,8 +1410,7 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
       if(internal){
         const opposite=bull?b.close<b.open:b.close>b.open;
         const touches=b.low<=upper+eps&&b.high>=lower-eps;
-        if(away&&opposite&&touches&&retested===null){retested=i;expire(i);}
-        if(bull?b.low>upper+eps:b.high<lower-eps)away=true;
+        if(opposite&&touches&&retested===null){retested=i;expire(i);}
       }
     }
     if(!internal){
@@ -1409,7 +1447,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     const local=bars.slice(range.start,range.end+1);
     const localSnapshot=buildCanonicalStructureSnapshot(local);
     for(const b of buildChartLiquidityBlocksForSnapshot(local,localSnapshot)){
-      add({...b,originIndex:b.originIndex+range.start,breakIndex:b.breakIndex+range.start,sweepIndex:b.sweepIndex+range.start,confirmationIndex:b.confirmationIndex+range.start});
+      add({...b,originIndex:b.originIndex+range.start,breakIndex:b.breakIndex+range.start,sweepIndex:b.sweepIndex+range.start,confirmationIndex:b.confirmationIndex+range.start,...(b.structureConfirmationIndex===undefined?{}:{structureConfirmationIndex:b.structureConfirmationIndex+range.start})});
     }
   }
   return applyChartLiquidityZoneLifetimes(bars,snapshot,[...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex));
