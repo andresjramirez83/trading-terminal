@@ -1155,6 +1155,8 @@ export interface ChartLiquidityBlock {
   zoneLow?:number;
   zoneHigh?:number;
   zoneEndIndex?:number|null;
+  zoneInvalidationIndex?:number|null;
+  zoneRetestIndex?:number|null;
 
   side:LiquiditySide;
   layer:"major"|"external"|"internal";
@@ -1349,7 +1351,7 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
 
 export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,blocks:readonly ChartLiquidityBlock[]):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
-  const boundaries=snapshot.confirmedPoints.filter(p=>p.layer==="major"&&p.confirmationIndex<=last&&(p.label.endsWith("HH")||p.label.endsWith("LL"))).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
+  const boundaries=snapshot.confirmedPoints.filter(p=>p.layer==="major"&&p.confirmationIndex<=last&&(p.label.endsWith("HH")||p.label.endsWith("LL")));
   return blocks.map(block=>{
     const bull=block.side==="sell-side",internal=block.layer==="internal";
     const sweep=bars[block.sweepIndex],confirmation=bars[block.confirmationIndex];
@@ -1357,21 +1359,28 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
     const lower=bull?sweep.low:internal?block.price:confirmation.high;
     const upper=bull?internal?block.price:confirmation.low:sweep.high;
     if(!Number.isFinite(lower)||!Number.isFinite(upper)||upper<=lower)return block;
-    const nextRange=boundaries.find(p=>p.index>block.confirmationIndex&&p.confirmationIndex>block.confirmationIndex);
-    let end:number|null=nextRange?nextRange.confirmationIndex:null;
-    if(internal){
-      end=null;
-      let away=false;
-      const eps=1e-9;
-      for(let i=block.sweepIndex+1;i<=last;i++){
-        const b=bars[i];if(b.volume<=0)continue;
-        if(bull?b.low<lower-eps:b.high>upper+eps){end=i;break;}
-        if(away){
-          if(bull?b.low<=upper+eps:b.high>=lower-eps){end=i;break;}
-        }else if(bull?b.low>upper+eps:b.high<lower-eps)away=true;
+    const eps=1e-9;
+    let end:number|null=null,invalidated:number|null=null,retested:number|null=null;
+    let away=false;
+    const beyond=(price:number)=>bull?price<lower-eps:price>upper+eps;
+    const expire=(i:number)=>{if(i>block.confirmationIndex&&i<=last&&(end===null||i<end))end=i;};
+    for(let i=block.confirmationIndex+1;i<=last;i++){
+      const b=bars[i];if(b.volume<=0)continue;
+      const fullyThrough=bull?b.high<lower-eps:b.low>upper+eps;
+      if(fullyThrough){invalidated=i;if(internal)expire(i);break;}
+      if(internal){
+        const opposite=bull?b.close<b.open:b.close>b.open;
+        const touches=b.low<=upper+eps&&b.high>=lower-eps;
+        if(away&&opposite&&touches&&retested===null){retested=i;expire(i);}
+        if(bull?b.low>upper+eps:b.high<lower-eps)away=true;
       }
     }
-    return {...block,zoneLow:lower,zoneHigh:upper,zoneEndIndex:end};
+    if(!internal){
+      for(const p of boundaries){if(p.index>block.confirmationIndex&&p.side===(bull?"low":"high")&&beyond(p.wickPrice))expire(p.confirmationIndex);}
+      for(const br of snapshot.breaks??[]){if(br.layer!=="internal"&&br.side===(bull?"low":"high")&&/BOS$|CHoCH$/.test(br.label)&&bars[br.index]&&beyond(bars[br.index].close))expire(br.index);}
+      for(const other of blocks){if(other.layer!=="internal"&&other.side===block.side&&other.sweepIndex>block.sweepIndex){const b=bars[other.sweepIndex];if(b&&beyond(bull?b.low:b.high))expire(other.confirmationIndex);}}
+    }
+    return {...block,zoneLow:lower,zoneHigh:upper,zoneEndIndex:end,zoneInvalidationIndex:invalidated,zoneRetestIndex:retested};
   });
 }
 
