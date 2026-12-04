@@ -1545,7 +1545,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     if(x.layer==="internal"){
       const active=directionAt[x.sweepIndex];
       if(active&&active.side===side&&active===directionAt[x.originIndex])add(x);
-    }else if(x.structureConfirmationIndex!==undefined&&changes.some(c=>c.index===x.structureConfirmationIndex&&c.side===side))add(x);
+    }else if(x.structureConfirmationIndex!==undefined&&(changes.some(c=>c.index===x.structureConfirmationIndex&&c.side===side)||snapshot.breaks.some(c=>c.layer==="internal"&&c.label==="iCHoCH"&&c.index===x.structureConfirmationIndex&&c.side===side)))add(x);
   }
   for(const x of buildLastMoveContinuationBlocks(bars,snapshot,directionAt))add(x);
   return applyChartLiquidityZoneLifetimes(bars,snapshot,[...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex));
