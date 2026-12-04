@@ -1227,12 +1227,7 @@ export function buildChartLiquidityBlocks(
   let pending:Pending|null=null;
   let previous=-1;
 
-  const changes=new Map(
-    snapshot.breaks.filter(x=>
-      x.layer==="external" &&
-      x.label==="CHoCH"
-    ).map(x=>[x.index,x] as const)
-  );
+  const changes=buildLiquidityDirectionChanges(bars,snapshot);
 
   for(let i=0;i<=last;i++){
     const bar=bars[i];
@@ -1328,6 +1323,165 @@ export function buildChartLiquidityBlocks(
   return applyChartLiquidityZoneLifetimes(
     bars,snapshot,blocks
   );
+}
+
+
+function buildLiquidityDirectionChanges(
+  bars:readonly CleanBar[],
+  snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
+){
+  type Side="high"|"low";
+  type Reference={index:number;price:number};
+  type Event={
+    side:Side;
+    source:"external"|"local"|"external-resume";
+  };
+
+  const eps=1e-9;
+  const last=Math.min(bars.length-2,snapshot.asOfIndex);
+  const changes=new Map<number,Event>();
+
+  const breaksAt=new Map<
+    number,(typeof snapshot.breaks)[number][]
+  >();
+
+  const pointsAt=new Map<
+    number,(typeof snapshot.confirmedPoints)[number][]
+  >();
+
+  for(const br of snapshot.breaks){
+    if(br.layer!=="external")continue;
+
+    const rows=breaksAt.get(br.index)??[];
+    rows.push(br);
+    breaksAt.set(br.index,rows);
+  }
+
+  for(const p of snapshot.confirmedPoints){
+    if(p.layer!=="external")continue;
+    if(p.label!=="HL"&&p.label!=="LH")continue;
+
+    const rows=pointsAt.get(p.confirmationIndex)??[];
+    rows.push(p);
+    pointsAt.set(p.confirmationIndex,rows);
+  }
+
+  let external:Side|null=null;
+  let active:Side|null=null;
+  let externalSince=-1;
+  let reference:Reference|null=null;
+
+  let attempted=-1;
+  let previous=-1;
+
+  let trial:{
+    side:Side;
+    reference:Reference;
+  }|null=null;
+
+  for(let i=0;i<=last;i++){
+    const bar=bars[i];
+    if(bar.volume<=0)continue;
+
+    const events=breaksAt.get(i)??[];
+
+    const choch=events.find(x=>x.label==="CHoCH");
+
+    const bos=events.find(x=>
+      x.label==="BOS"&&x.side===external
+    );
+
+    const activate=(
+      side:Side,
+      source:Event["source"]
+    )=>{
+      if(active!==side){
+        active=side;
+        changes.set(i,{side,source});
+      }
+    };
+
+    if(choch){
+      external=choch.side;
+      externalSince=i;
+      reference=null;
+      attempted=-1;
+      trial=null;
+
+      activate(external,"external");
+
+    }else if(bos&&external){
+      trial=null;
+
+      if(active!==external){
+        activate(external,"external-resume");
+
+        externalSince=i;
+        reference=null;
+        attempted=-1;
+      }
+
+    }else if(external&&active===external){
+
+      // Confirm a developing reversal using
+      // the next completed candle.
+      if(trial){
+        const holds=trial.side==="high"?
+          bar.close>trial.reference.price+eps:
+          bar.close<trial.reference.price-eps;
+
+        if(holds){
+          activate(trial.side,"local");
+        }
+
+        trial=null;
+
+      }else if(reference&&
+               attempted!==reference.index&&
+               previous>=0){
+
+        const level=reference.price;
+        const prev=bars[previous];
+
+        const side:Side=
+          external==="low"?"high":"low";
+
+        const crossed=side==="high"?
+          prev.close<=level+eps&&
+          bar.close>level+eps:
+          prev.close>=level-eps&&
+          bar.close<level-eps;
+
+        if(crossed){
+          trial={side,reference};
+          attempted=reference.index;
+        }
+      }
+    }
+
+    // References become available only after
+    // their structural confirmation candle.
+    for(const p of pointsAt.get(i)??[]){
+      if(!external||p.index<externalSince)continue;
+
+      const expected=external==="low"?"LH":"HL";
+
+      if(p.label!==expected)continue;
+
+      if(!reference||p.index>reference.index){
+        reference={
+          index:p.index,
+          price:p.wickPrice
+        };
+
+        trial=null;
+      }
+    }
+
+    previous=i;
+  }
+
+  return changes;
 }
 
 export interface ClassifiedLiquidityAnalysis {
