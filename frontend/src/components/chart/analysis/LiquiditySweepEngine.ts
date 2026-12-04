@@ -1202,155 +1202,107 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 }
 
 
+
 export function buildChartLiquidityBlocks(
   bars:readonly CleanBar[],
   snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
 ):ChartLiquidityBlock[]{
   type Direction="bullish"|"bearish";
-  type Point={index:number;price:number};
-  type Pending=Point&{
-    direction:Direction;
-    sweep:number;
-    breakIndex:number;
-  };
+  type Reference={index:number;price:number};
+  type Pending=Reference&{sweep:number;breakIndex:number};
 
-  const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const eps=1e-9;
+  const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const blocks:ChartLiquidityBlock[]=[];
 
   let direction:Direction|null=null;
   let directionSince=-1;
-  let swingHigh:Point|null=null;
-  let swingLow:Point|null=null;
-  let run:Point|null=null;
-  let reference:Point|null=null;
+  let reference:Reference|null=null;
   let pending:Pending|null=null;
-
-  let previous=-1;
-  let beforePrevious=-1;
-
-  const edge=(i:number,dir:Direction)=>
-    dir==="bullish"?bars[i].low:bars[i].high;
-
-  const deeper=(value:number,level:number,dir:Direction)=>
-    dir==="bullish"?value<level-eps:value>level+eps;
+  let armed=false;
 
   for(let i=0;i<=last;i++){
-    const bar=bars[i];
-    if(bar.volume<=0)continue;
+    const b=bars[i];
 
-    // Confirm local swings using completed candles only.
-    if(beforePrevious>=0&&previous>=0){
-      const left=bars[beforePrevious];
-      const middle=bars[previous];
+    const change=snapshot.breaks.filter(x=>
+      x.layer==="external" &&
+      x.index===i &&
+      (x.label==="CHoCH" ||
+        (direction===null && x.label==="BOS"))
+    ).at(-1);
 
-      if(middle.high>=left.high-eps&&middle.high>bar.high+eps){
-        swingHigh={index:previous,price:middle.high};
-      }
+    if(change){
+      const next:Direction=change.side==="high"?
+        "bullish":"bearish";
 
-      if(middle.low<=left.low+eps&&middle.low<bar.low-eps){
-        swingLow={index:previous,price:middle.low};
-      }
-    }
-
-    // Only a local CHoCH changes direction.
-    const up=previous>=0&&swingHigh!==null&&
-      bars[previous].close<=swingHigh.price+eps&&
-      bar.close>swingHigh.price+eps;
-
-    const down=previous>=0&&swingLow!==null&&
-      bars[previous].close>=swingLow.price-eps&&
-      bar.close<swingLow.price-eps;
-
-    const next:Direction|null=
-      up&&!down?"bullish":
-      down&&!up?"bearish":direction;
-
-    if(next!==direction){
-      direction=next;
-      directionSince=i;
-      run=null;
-      reference=null;
-      pending=null;
-    }
-
-    if(direction!==null){
-      const dir:Direction=direction;
-      const directional=dir==="bullish"?
-        bar.close>bar.open+eps:
-        bar.close<bar.open-eps;
-
-      const opposite=dir==="bullish"?
-        bar.close<bar.open-eps:
-        bar.close>bar.open+eps;
-
-      // A completed directional move establishes one reference.
-      if(opposite&&run!==null){
-        reference=run;
-        run=null;
-      }
-
-      // Confirm an existing sweep using the first candle
-      // that moves away from its extreme.
-      if(pending!==null){
-        const current=edge(i,pending.direction);
-        const extreme=edge(pending.sweep,pending.direction);
-
-        if(deeper(current,extreme,pending.direction)){
-          pending.sweep=i;
-        }else if(deeper(extreme,current,pending.direction)){
-          blocks.push({
-            side:pending.direction==="bullish"?
-              "sell-side":"buy-side",
-            layer:"external",
-            price:pending.price,
-            originIndex:pending.index,
-            breakIndex:pending.breakIndex,
-            sweepIndex:pending.sweep,
-            confirmationIndex:i
-          });
-          pending=null;
-        }
-      }
-
-      // A strict wick breach creates a liquidity block candidate.
-      if(pending===null&&reference!==null&&
-         deeper(edge(i,dir),reference.price,dir)){
-        pending={
-          ...reference,
-          direction:dir,
-          sweep:i,
-          breakIndex:directionSince
-        };
+      if(next!==direction){
+        direction=next;
+        directionSince=i;
         reference=null;
-      }
-
-      // Track the current directional move.
-      if(directional){
-        if(run===null){
-          let origin=i;
-
-          if(previous>=0){
-            const p=bars[previous];
-            const priorOpposite=dir==="bullish"?
-              p.close<p.open-eps:
-              p.close>p.open+eps;
-
-            if(priorOpposite&&
-               deeper(edge(previous,dir),edge(i,dir),dir)){
-              origin=previous;
-            }
-          }
-
-          run={index:origin,price:edge(origin,dir)};
-        }else if(deeper(edge(i,dir),run.price,dir)){
-          run={index:i,price:edge(i,dir)};
-        }
+        pending=null;
+        armed=false;
       }
     }
 
-    beforePrevious=previous;
-    previous=i;
+    if(!direction||b.volume<=0)continue;
+
+    const bull=direction==="bullish";
+
+    const points=snapshot.confirmedPoints.filter(p=>
+      p.layer==="external" &&
+      p.confirmationIndex===i &&
+      p.label===(bull?"HL":"LH")
+    ).sort((a,b)=>a.index-b.index);
+
+    for(const p of points){
+      if(!reference||p.index>reference.index){
+        reference={index:p.index,price:p.wickPrice};
+        armed=true;
+      }
+    }
+
+    const edge=bull?b.low:b.high;
+
+    const breached=(value:number,level:number)=>
+      bull?value<level-eps:value>level+eps;
+
+    const safe=(level:number)=>
+      bull?b.close>level+eps:b.close<level-eps;
+
+    if(pending){
+      const extreme=bull?
+        bars[pending.sweep].low:
+        bars[pending.sweep].high;
+
+      if(breached(edge,extreme)){
+        pending.sweep=i;
+      }else if(breached(extreme,edge)){
+        blocks.push({
+          side:bull?"sell-side":"buy-side",
+          layer:"external",
+          price:pending.price,
+          originIndex:pending.index,
+          sweepIndex:pending.sweep,
+          confirmationIndex:i,
+          breakIndex:pending.breakIndex
+        });
+
+        pending=null;
+      }
+    }else if(reference&&armed&&
+             breached(edge,reference.price)){
+      pending={
+        ...reference,
+        sweep:i,
+        breakIndex:directionSince
+      };
+
+      armed=false;
+    }
+
+    if(!pending&&reference&&safe(reference.price)){
+      armed=true;
+    }
   }
 
   return applyChartLiquidityZoneLifetimes(
