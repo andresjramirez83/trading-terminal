@@ -1203,71 +1203,83 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 
 
 
+
+
 export function buildChartLiquidityBlocks(
   bars:readonly CleanBar[],
   snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
 ):ChartLiquidityBlock[]{
   type Direction="bullish"|"bearish";
   type Reference={index:number;price:number};
-  type Pending=Reference&{sweep:number;breakIndex:number};
+  type Pending=Reference&{
+    sweep:number;
+    breakIndex:number;
+  };
 
   const eps=1e-9;
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const blocks:ChartLiquidityBlock[]=[];
 
-  let direction:Direction|null=null;
+  let anticipated:Direction|null=null;
+  let confirmed:Direction|null=null;
   let directionSince=-1;
   let reference:Reference|null=null;
   let pending:Pending|null=null;
-  let armed=false;
+  let previous=-1;
+
+  const changes=new Map(
+    snapshot.breaks.filter(x=>
+      x.layer==="external" &&
+      x.label==="CHoCH"
+    ).map(x=>[x.index,x] as const)
+  );
 
   for(let i=0;i<=last;i++){
-    const b=bars[i];
+    const bar=bars[i];
 
-    const change=snapshot.breaks.filter(x=>
-      x.layer==="external" &&
-      x.index===i &&
-      (x.label==="CHoCH" ||
-        (direction===null && x.label==="BOS"))
-    ).at(-1);
+    if(bar.volume<=0)continue;
+
+    const change=changes.get(i);
 
     if(change){
-      const next:Direction=change.side==="high"?
+      anticipated=change.side==="high"?
         "bullish":"bearish";
 
-      if(next!==direction){
-        direction=next;
-        directionSince=i;
-        reference=null;
-        pending=null;
-        armed=false;
-      }
+      confirmed=null;
+      directionSince=i;
+      pending=null;
+
+      reference={
+        index:i,
+        price:anticipated==="bullish"?
+          bar.low:bar.high
+      };
+
+      previous=i;
+      continue;
     }
 
-    if(!direction||b.volume<=0)continue;
+    const direction:Direction|null=
+      confirmed??anticipated;
+
+    if(!direction||previous<0||
+       i<=directionSince){
+      previous=i;
+      continue;
+    }
 
     const bull=direction==="bullish";
-
-    const points=snapshot.confirmedPoints.filter(p=>
-      p.layer==="external" &&
-      p.confirmationIndex===i &&
-      p.label===(bull?"HL":"LH")
-    ).sort((a,b)=>a.index-b.index);
-
-    for(const p of points){
-      if(!reference||p.index>reference.index){
-        reference={index:p.index,price:p.wickPrice};
-        armed=true;
-      }
-    }
-
-    const edge=bull?b.low:b.high;
+    const prev=bars[previous];
+    const edge=bull?bar.low:bar.high;
 
     const breached=(value:number,level:number)=>
       bull?value<level-eps:value>level+eps;
 
-    const safe=(level:number)=>
-      bull?b.close>level+eps:b.close<level-eps;
+    const advancing=bull?
+      bar.high>prev.high+eps &&
+      bar.low>prev.low+eps:
+      bar.low<prev.low-eps &&
+      bar.high<prev.high-eps;
 
     if(pending){
       const extreme=bull?
@@ -1287,9 +1299,12 @@ export function buildChartLiquidityBlocks(
           breakIndex:pending.breakIndex
         });
 
+        confirmed=direction;
+        anticipated=null;
         pending=null;
+        reference=null;
       }
-    }else if(reference&&armed&&
+    }else if(reference&&
              breached(edge,reference.price)){
       pending={
         ...reference,
@@ -1297,12 +1312,17 @@ export function buildChartLiquidityBlocks(
         breakIndex:directionSince
       };
 
-      armed=false;
+      reference=null;
     }
 
-    if(!pending&&reference&&safe(reference.price)){
-      armed=true;
+    if(!pending&&advancing){
+      reference={
+        index:i,
+        price:edge
+      };
     }
+
+    previous=i;
   }
 
   return applyChartLiquidityZoneLifetimes(
