@@ -980,14 +980,14 @@ export class StudyRenderer {
         }
       }
 
-      const pointX = timeScale.timeToCoordinate(line.pointTime as Time);
+      const pointX = timeScale.timeToCoordinate((line.label.endsWith("CHoCH") ? line.confirmationTime : line.pointTime) as Time);
 
       if (
         pointX != null &&
         Number.isFinite(pointX) &&
         isVisibleX(pointX)
       ) {
-        if ((line.layer !== "internal" || structureBarSpacing >= (line.label.endsWith("CHoCH") ? 5 : 8))) if (line.layer !== "internal" || /(?:CHoCH|BOS|EQH|EQL| Break)$/.test(line.label)) { const breakLabel=line.label.endsWith("CHoCH") || line.label.endsWith("BOS") || line.label.endsWith(" Break"); const middle=(left+right)/2; visibleStructureLabels.push({line,x:breakLabel && isVisibleX(middle) ? middle : pointX,y:breakLabel || ["HH","HL","LH","LL"].includes(line.label) ? y : labelY}); }
+        if ((line.layer !== "internal" || structureBarSpacing >= (line.label.endsWith("CHoCH") ? 5 : 8))) if (line.layer !== "internal" || /(?:CHoCH|BOS|EQH|EQL| Break)$/.test(line.label)) { const breakLabel=line.label.endsWith("CHoCH") || line.label.endsWith("BOS") || line.label.endsWith(" Break"); const middle=(left+right)/2; visibleStructureLabels.push({line,x:breakLabel && !line.label.endsWith("CHoCH") && isVisibleX(middle) ? middle : pointX,y:breakLabel || ["HH","HL","LH","LL"].includes(line.label) ? y : labelY}); }
       }
     }
     if(this.structureVisible&&this.canonicalStructure){
@@ -1043,7 +1043,7 @@ export class StudyRenderer {
         fragment.appendChild(element);
       };
       let placed = false;
-      const swingLabel=["HH","HL","LH","LL"].includes(line.label); const preferredX=swingLabel ? x+width/2+4 : x; if(swingLabel){element.style.background="rgba(15,19,24,0.90)"; element.style.zIndex="3";} for(let lane=0;lane<(compactLabels ? 3 : 14);lane++){const row=Math.floor(lane/7); const offset=[0,1,-1,2,-2,3,-3][lane%7]; const labelX=preferredX+offset*Math.max(14,width/2+4); if(!isVisibleX(labelX)) continue;
+      const swingLabel=["HH","HL","LH","LL"].includes(line.label); const preferredX=swingLabel ? x+width/2+4 : x; if(swingLabel){element.style.background="rgba(15,19,24,0.90)"; element.style.zIndex="3";} for(let lane=0;lane<(choch ? 4 : compactLabels ? 3 : 14);lane++){const row=choch ? lane : Math.floor(lane/7); const offset=choch ? 0 : [0,1,-1,2,-2,3,-3][lane%7]; const labelX=preferredX+offset*Math.max(14,width/2+4); if(!isVisibleX(labelX)) continue;
         const top = above ? y-clearance-height-row*20 : y+clearance+row*20;
         if (top < 0) continue;
         const rect = {left:labelX-width/2,right:labelX+width/2,top,bottom:top+height,line,y};
@@ -1547,7 +1547,7 @@ export class StudyRenderer {
       const blockKeys=new Set<string>();
       if(this.liquiditySweepsVisible)for(const block of blocks){
         const bull=block.side==="sell-side",internal=block.layer==="internal",color=bull?"#22c55e":"#ef4444";
-        const sweep=bars[block.sweepIndex],origin=bars[internal?block.sweepIndex:block.confirmationIndex];
+        const sweep=bars[block.sweepIndex],origin=sweep;
         const lower=block.zoneLow,upper=block.zoneHigh;
         if(!sweep||!origin||typeof lower!=="number"||typeof upper!=="number"||upper<=lower)continue;
         blockKeys.add(String(sweep.time)+":"+String(bull));
