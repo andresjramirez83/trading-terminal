@@ -1175,8 +1175,8 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
     const bull=block.side==="sell-side",internal=block.layer==="internal";
     const sweep=bars[block.sweepIndex],confirmation=bars[block.confirmationIndex];
     if(!sweep||!confirmation)return block;
-    const lower=bull?sweep.low:internal?block.price:confirmation.high;
-    const upper=bull?internal?block.price:confirmation.low:sweep.high;
+    const lower=block.zoneLow??(bull?sweep.low:internal?block.price:confirmation.high);
+    const upper=block.zoneHigh??(bull?internal?block.price:confirmation.low:sweep.high);
     if(!Number.isFinite(lower)||!Number.isFinite(upper)||upper<=lower)return block;
     const eps=1e-9;
     let end:number|null=null,invalidated:number|null=null,retested:number|null=null;
@@ -1225,6 +1225,7 @@ export function buildChartLiquidityBlocks(
     since:number;
     base:number;
     reference:number;
+    rearmIndex:number;
     pending:Pending|null;
   };
 
@@ -1245,7 +1246,7 @@ export function buildChartLiquidityBlocks(
   );
 
   const create=(direction:Direction,since:number,base:number):Track=>({
-    direction,since,base,reference:-1,pending:null
+    direction,since,base,reference:-1,rearmIndex:-1,pending:null
   });
 
   const edge=(t:Track,c:CleanBar)=>
@@ -1259,6 +1260,18 @@ export function buildChartLiquidityBlocks(
     t.direction==="bullish"?
       c.high>p.high+eps&&c.low>p.low+eps:
       c.low<p.low-eps&&c.high<p.high-eps;
+
+  const fresh=(t:Track,c:CleanBar,p:CleanBar)=>{
+    if(!advances(t,c,p))return false;
+
+    if(t.rearmIndex<0)return true;
+
+    const swept=bars[t.rearmIndex];
+
+    return t.direction==="bullish"?
+      c.high>swept.high+eps:
+      c.low<swept.low-eps;
+  };
 
   const invalid=(t:Track,c:CleanBar)=>
     t.base>=0&&breached(t,c.close,edge(t,bars[t.base]));
@@ -1279,9 +1292,8 @@ export function buildChartLiquidityBlocks(
 
     const unique=new Map(
       snapshot.confirmedPoints.filter(p=>
-        p.layer==="internal" &&
+        p.layer==="external" &&
         p.side===side &&
-        p.index>previousChange &&
         p.index<i &&
         p.confirmationIndex<=i
       ).map(p=>[p.index,p] as const)
@@ -1292,8 +1304,28 @@ export function buildChartLiquidityBlocks(
 
     if(points.length<2)return null;
 
-    const prior=points[points.length-2];
-    const sweep=points[points.length-1];
+    const leg=points.filter(p=>
+      p.index>previousChange
+    );
+
+    if(!leg.length)return null;
+
+    const sweep=leg.reduce((best,p)=>{
+      const value=bull?
+        bars[p.index].low:bars[p.index].high;
+
+      const extreme=bull?
+        bars[best.index].low:bars[best.index].high;
+
+      return (bull?value<extreme:value>extreme)?
+        p:best;
+    });
+
+    const prior=points.filter(p=>
+      p.index<sweep.index
+    ).pop();
+
+    if(!prior)return null;
 
     if(prior.confirmationIndex>sweep.index)return null;
 
@@ -1312,7 +1344,28 @@ export function buildChartLiquidityBlocks(
 
     if(!swept)return null;
 
+    let departure=-1;
+
+    for(let j=sweep.index+1;j<=i;j++){
+      if(bars[j].volume<=0)continue;
+
+      const value=bull?bars[j].low:bars[j].high;
+
+      if(bull?value<extreme-eps:value>extreme+eps){
+        return null;
+      }
+
+      if(bull?value>extreme+eps:value<extreme-eps){
+        departure=j;
+        break;
+      }
+    }
+
+    if(departure<0)return null;
+
     return {
+      zoneLow:bull?extreme:bars[departure].high,
+      zoneHigh:bull?bars[departure].low:extreme,
       side:bull?"sell-side":"buy-side",
       layer:"external",
       price,
@@ -1343,6 +1396,7 @@ export function buildChartLiquidityBlocks(
 
       const seed=reversalSweep(direction,i);
 
+      const legStart=previousChange;
       previousChange=i;
 
       if(seed&&!blocks.some(x=>
@@ -1358,7 +1412,24 @@ export function buildChartLiquidityBlocks(
 
       const t=create(direction,i,base);
 
-      if(prev&&base>=0&&base<i&&advances(t,bar,prev)){
+      const latest=blocks.filter(x=>
+        x.side===(direction==="bullish"?"sell-side":"buy-side") &&
+        x.sweepIndex>legStart &&
+        x.confirmationIndex<=i
+      ).sort((a,b)=>b.sweepIndex-a.sweepIndex)[0];
+
+      if(latest){
+        t.rearmIndex=latest.sweepIndex;
+        t.base=latest.sweepIndex;
+
+        for(let j=latest.sweepIndex+1;j<i;j++){
+          if(bars[j].volume>0&&invalid(t,bars[j])){
+            t.base=j;
+          }
+        }
+      }
+
+      if(prev&&t.base>=0&&t.base<i&&fresh(t,bar,prev)){
         t.reference=i;
       }
 
@@ -1375,8 +1446,11 @@ export function buildChartLiquidityBlocks(
       const opposite:Direction=
         old==="bullish"?"bearish":"bullish";
 
+      const retained=create(old,i,i);
+      retained.rearmIndex=tracks[0].rearmIndex;
+
       tracks=[
-        create(old,i,i),
+        retained,
         create(opposite,i,
           opposite==="bullish"?lastLowerLow:lastHigherHigh)
       ];
@@ -1421,8 +1495,9 @@ export function buildChartLiquidityBlocks(
           });
 
           reset(t,p.sweepIndex);
+          t.rearmIndex=p.sweepIndex;
 
-          if(advances(t,bar,prev))t.reference=i;
+          if(fresh(t,bar,prev))t.reference=i;
         }
 
         continue;
@@ -1430,7 +1505,7 @@ export function buildChartLiquidityBlocks(
 
       // Fresh liquidity must develop after each reset.
       if(t.reference<0){
-        if(advances(t,bar,prev)&&
+        if(fresh(t,bar,prev)&&
            breached(t,edge(t,bars[t.base]),price)){
           t.reference=i;
         }
