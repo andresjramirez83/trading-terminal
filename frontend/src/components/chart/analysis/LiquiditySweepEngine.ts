@@ -1161,7 +1161,7 @@ export interface ChartLiquidityBlock {
   confirmationIndex:number;
 }
 
-export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
+function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const selected=new Map<string,ChartLiquidityBlock>();
   const rank={major:3,external:2,internal:1};
@@ -1200,6 +1200,37 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
         if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
       }
       break;
+    }
+  }
+  return [...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex);
+}
+
+export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
+  const full=buildChartLiquidityBlocksForSnapshot(bars,snapshot);
+  const last=Math.min(bars.length-2,snapshot.asOfIndex);
+  if(last<0)return full;
+  const day=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+  const ranges:{start:number;end:number}[]=[];
+  let start=0;
+  for(let i=1;i<=last;i++){
+    if(day.format(Number(bars[i].time)*1000)!==day.format(Number(bars[start].time)*1000)){ranges.push({start,end:i});start=i;}
+  }
+  ranges.push({start,end:last+1});
+  if(ranges.length===1)return full;
+  const rank={major:3,external:2,internal:1};
+  const selected=new Map<string,ChartLiquidityBlock>();
+  const add=(b:ChartLiquidityBlock)=>{
+    const key=b.side+':'+b.sweepIndex;
+    const old=selected.get(key);
+    if(!old||rank[b.layer]>rank[old.layer])selected.set(key,b);
+  };
+  full.forEach(add);
+  for(const range of ranges){
+    if(range.end-range.start<4)continue;
+    const local=bars.slice(range.start,range.end+1);
+    const localSnapshot=buildCanonicalStructureSnapshot(local);
+    for(const b of buildChartLiquidityBlocksForSnapshot(local,localSnapshot)){
+      add({...b,originIndex:b.originIndex+range.start,breakIndex:b.breakIndex+range.start,sweepIndex:b.sweepIndex+range.start,confirmationIndex:b.confirmationIndex+range.start});
     }
   }
   return [...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex);
