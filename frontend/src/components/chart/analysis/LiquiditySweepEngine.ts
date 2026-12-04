@@ -1460,7 +1460,7 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
   });
 }
 
-export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
+function buildLegacyChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const full=buildChartLiquidityBlocksForSnapshot(bars,snapshot);
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   if(last<0)return full;
@@ -1487,6 +1487,47 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     for(const b of buildChartLiquidityBlocksForSnapshot(local,localSnapshot)){
       add({...b,originIndex:b.originIndex+range.start,breakIndex:b.breakIndex+range.start,sweepIndex:b.sweepIndex+range.start,confirmationIndex:b.confirmationIndex+range.start,...(b.structureConfirmationIndex===undefined?{}:{structureConfirmationIndex:b.structureConfirmationIndex+range.start})});
     }
+  }
+  return applyChartLiquidityZoneLifetimes(bars,snapshot,[...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex));
+}
+
+export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
+  const last=Math.min(bars.length-2,snapshot.asOfIndex);
+  const changes=snapshot.breaks.filter(x=>x.layer==="external"&&x.label==="CHoCH"&&x.index<=last).sort((a,b)=>a.index-b.index);
+  const directionAt:(typeof changes[number]|undefined)[]=[];
+  let d:typeof changes[number]|undefined,k=0;
+  for(let i=0;i<=last;i++){
+    while(k<changes.length&&changes[k].index<=i){const x=changes[k++];if(!d||d.side!==x.side)d=x;}
+    directionAt[i]=d;
+  }
+  const selected=new Map<string,ChartLiquidityBlock>();
+  const add=(x:ChartLiquidityBlock)=>selected.set(x.side+":"+x.sweepIndex,x);
+  for(const x of buildLegacyChartLiquidityBlocks(bars,snapshot)){
+    const side=x.side==="sell-side"?"high":"low";
+    if(x.layer==="internal"){
+      const active=directionAt[x.sweepIndex];
+      if(active&&active.side===side&&active===directionAt[x.originIndex])add(x);
+    }else if(x.structureConfirmationIndex!==undefined&&changes.some(c=>c.index===x.structureConfirmationIndex&&c.side===side))add(x);
+  }
+  let previous=-1;
+  let active:typeof changes[number]|undefined;
+  let p:{origin:number;trigger:number;sweep:number;price:number}|null=null;
+  for(let i=0;i<=last;i++){
+    const b=bars[i];if(b.volume<=0)continue;
+    const origin=previous;previous=i;
+    const current=directionAt[i];
+    if(active!==current){active=current;p=null;}
+    if(!active||origin<0||i<=active.index)continue;
+    const bull=active.side==="high",sign=bull?1:-1;
+    const edge=(j:number)=>bull?bars[j].low:bars[j].high;
+    if(p){
+      if(sign*(edge(i)-edge(p.sweep))<0){p.sweep=i;continue;}
+      if(sign*(b.close-b.open)>0&&sign*(edge(i)-edge(p.sweep))>0){
+        add({side:bull?"sell-side":"buy-side",layer:"external",price:p.price,originIndex:p.origin,breakIndex:active.index,sweepIndex:p.sweep,confirmationIndex:i});
+        p=null;
+      }else continue;
+    }
+    if(sign*(b.close-edge(origin))<0)p={origin,trigger:i,sweep:i,price:edge(origin)};
   }
   return applyChartLiquidityZoneLifetimes(bars,snapshot,[...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex));
 }
