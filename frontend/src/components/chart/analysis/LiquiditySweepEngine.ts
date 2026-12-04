@@ -1151,7 +1151,62 @@ export function buildChartSecondarySweepRecords(
   return result;
 }
 
+export interface ChartLiquidityBlock {
+  side:LiquiditySide;
+  layer:"major"|"external"|"internal";
+  price:number;
+  originIndex:number;
+  breakIndex:number;
+  sweepIndex:number;
+  confirmationIndex:number;
+}
+
+export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
+  const last=Math.min(bars.length-2,snapshot.asOfIndex);
+  const selected=new Map<string,ChartLiquidityBlock>();
+  const rank={major:3,external:2,internal:1};
+  for(const br of snapshot.breaks){
+    if(!/BOS$|CHoCH$/.test(br.label)||br.index>last||br.referenceIndex>=br.index)continue;
+    const bull=br.side==="high",sign=bull?1:-1;
+    const side:LiquiditySide=bull?"sell-side":"buy-side";
+    const opposite=bull?"low":"high";
+    const edge=(i:number)=>bull?bars[i].low:bars[i].high;
+    const eps=Math.max(1e-9,br.price*1e-9);
+    if(!bars[br.index]||bars[br.index].volume<=0||sign*(bars[br.index].close-br.price)<=eps)continue;
+    const points=snapshot.confirmedPoints.filter(p=>p.layer===br.layer&&p.confirmationIndex<=br.index);
+    const ref=points.find(p=>p.index===br.referenceIndex&&p.side===br.side);
+    const priorRef=points.filter(p=>p.side===br.side&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
+    const reversalRef=!!ref&&ref.label.endsWith(bull?"LH":"HL");
+    const refPrice=bull?bars[br.referenceIndex].high:bars[br.referenceIndex].low;
+    if(!reversalRef&&(!priorRef||sign*(refPrice-priorRef.wickPrice)>=-eps))continue;
+    const prior=points.filter(p=>p.side===opposite&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
+    if(!prior)continue;
+    let origin=-1;
+    for(let i=br.referenceIndex+1;i<br.index;i++){
+      if(bars[i].volume>0&&(origin<0||sign*(edge(i)-edge(origin))<0))origin=i;
+    }
+    if(origin<0)continue;
+    const price=edge(origin);
+    if(sign*(price-prior.wickPrice)>=-eps||sign*(edge(br.index)-price)<-eps)continue;
+    for(let i=br.index+1;i<=last;i++){
+      const bar=bars[i];
+      if(bar.volume<=0||sign*(edge(i)-price)>=-eps)continue;
+      let j=i+1;
+      while(j<=last&&bars[j].volume<=0)j++;
+      if(j<=last&&sign*(bar.close-price)>eps&&sign*(edge(j)-edge(i))>=-eps&&sign*(bars[j].close-price)>eps){
+        const block:ChartLiquidityBlock={side,layer:br.layer,price,originIndex:origin,breakIndex:br.index,sweepIndex:i,confirmationIndex:j};
+        const key=side+":"+i;
+        const old=selected.get(key);
+        if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
+      }
+      break;
+    }
+  }
+  return [...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex);
+}
+
 export interface ClassifiedLiquidityAnalysis {
+  chartLiquidityBlocks?:ChartLiquidityBlock[];
   chartTrapSetups?:ChartLiquidityTrapSetup[];
   chartStudyLevels?:ExternalLiquidityRecord[];
   potentialStopHunts:StopHuntPool[];
@@ -1247,7 +1302,7 @@ export function analyzeClassifiedLiquidity(bars:readonly CleanBar[],levels:reado
     return {...r,status:"taken" as const,reclaimIndex:reclaimed?i:undefined,confirmationIndex:undefined};
   }).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
   const flipSweeps=buildChartLiquidityFlipRecords(clean,external,levels).map(r=>({...r,breachIndex:remap(r.breachIndex),reclaimIndex:remap(r.reclaimIndex),confirmationIndex:remap(r.confirmationIndex)}));
-  return {chartTrapSetups:structure?buildChartLiquidityTrapSetups(bars,structure,chartStudyLevels):undefined,chartStudyLevels:[...chartStudyLevels,...flipSweeps,...buildChartSecondarySweepRecords(bars,[...chartStudyLevels,...flipSweeps,...records.filter(r=>r.level.source!=="protected-origin")])],potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
+  return {chartLiquidityBlocks:structure?buildChartLiquidityBlocks(bars,structure):undefined,chartTrapSetups:structure?buildChartLiquidityTrapSetups(bars,structure,chartStudyLevels):undefined,chartStudyLevels:[...chartStudyLevels,...flipSweeps,...buildChartSecondarySweepRecords(bars,[...chartStudyLevels,...flipSweeps,...records.filter(r=>r.level.source!=="protected-origin")])],potentialStopHunts:internal.activePools.map(mapPool),stopHunts:[...internalEvents.values()].map(e=>({...e,pool:mapPool(e.pool),barIndex:indices[e.barIndex]})),externalLevels:records,liquiditySweeps:selectEvents("swept"),externalBreaks:selectEvents("broken")};
 }
 
 export function canonicalLiquidityStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):LiquidityStructureLevels {

@@ -1543,12 +1543,35 @@ export class StudyRenderer {
         stage(t.sellerTrapIndex,bars[t.sellerTrapIndex].low,"ST","#22c55e",true);
         if(t.entryIndex!==undefined)stage(t.entryIndex,bars[t.entryIndex].high,"LONG","#60a5fa");
       }
+      const blocks=this.classifiedLiquidity.chartLiquidityBlocks??[];
+      const blockKeys=new Set(blocks.map(b=>String(bars[b.sweepIndex].time)+":"+String(b.side==="sell-side")));
+      if(this.liquiditySweepsVisible)for(const block of blocks){
+        const bull=block.side==="sell-side",color=bull?"#22c55e":"#ef4444";
+        const sweep=bars[block.sweepIndex],origin=bars[block.originIndex];
+        if(!sweep||!origin)continue;
+        const x=timeScale.timeToCoordinate((block.layer!=="internal"?origin:sweep).time as Time);
+        const y=this.series.priceToCoordinate(block.layer!=="internal"?block.price:bull?sweep.low:sweep.high);
+        if(x===null||y===null||!Number.isFinite(y)||y<0||y>this.overlay.clientHeight)continue;
+        if(block.layer!=="internal"){
+          const left=Math.max(0,x),end=viewportWidth-6;
+          if(end<=left)continue;
+          const line=document.createElement("div");
+          Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none"});
+          fragment.appendChild(line);
+          drawLiquidityLevelLabel(end,y,"LB "+liquidityPriceText(block.price),color);
+        }else if(isVisibleX(x)){
+          const label=document.createElement("span");label.textContent="ILB";
+          Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(bull?18:-18))+"px",transform:bull?"translate(-50%,0)":"translate(-50%,-100%)",color,fontSize:"9px",fontWeight:"600",pointerEvents:"none"});
+          fragment.appendChild(label);
+        }
+      }
       const sweepMarks=new Map<string,{index:number;below:boolean;labels:Set<string>}>();
       for(const record of [...studyRecords,...this.classifiedLiquidity.externalLevels.filter(r=>r.level.source!=="protected-origin")]){
         if(record.breachIndex===undefined||record.breachIndex>=bars.length-1)continue;
         if(record.side!=="sell-side"&&record.side!=="buy-side")continue;
         const index=record.breachIndex,bar=bars[index];if(!bar)continue;
         const below=record.side==="sell-side",key=String(bar.time)+":"+String(below);
+        if(blockKeys.has(key))continue;
         const mark=sweepMarks.get(key)??{index,below,labels:new Set<string>()};
         const majorStructure=record.level.structureLayer==="major";
       const majorReference=["PDH","PDL","PMH","PML","PWH","PWL","TH","TL"].includes(record.level.label);
@@ -1562,7 +1585,7 @@ export class StudyRenderer {
         if(x===null||y===null||!isVisibleX(x)||!Number.isFinite(y))continue;
         const offset=trapSetup&&below&&(mark.index===trapSetup.sellerTrapIndex||mark.index===trapSetup.secondaryIndex)?18:4;
         const label=document.createElement("span");
-        label.textContent=mark.labels.has("LB2")?["LB2",...[...mark.labels].filter(v=>v!=="LB2")].join(" · "):"LB · "+[...mark.labels].join("/");
+        label.textContent="LS / "+[...mark.labels].join("/");
         Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(below?offset:-offset))+"px",transform:below?"translate(-50%,0)":"translate(-50%,-100%)",color:"#9ca3af",fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none"});
         fragment.appendChild(label);
       }
