@@ -20,6 +20,7 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "swingFailurePatterns", label: "Smart Swing Failure Patterns" },
   { key: "liquiditySweeps", label: "Liquidity Sweeps" },
   { key: "liquidityTargets", label: "Untouched Liquidity Targets" },
+  { key: "liquidityBlocks", label: "Liquidity Blocks" },
   { key: "liquidityTrapSetup", label: "Liquidity Trap Setup" },
   { key: "demandZones", label: "Auto Demand Zones" },
 ];

@@ -524,12 +524,14 @@ export class StudyRenderer {
   private swingFailureVisible = true;
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
+  private liquidityBlocksVisible = true;
   private liquidityTrapSetupVisible = true;
 
-  setLiquidityVisibility(sweeps:boolean,targets:boolean,trapSetup=true):void {
+  setLiquidityVisibility(sweeps:boolean,targets:boolean,trapSetup=true,blocks=true):void {
     this.liquiditySweepsVisible=sweeps;
     this.liquidityTargetsVisible=targets;
     this.liquidityTrapSetupVisible=trapSetup;
+    this.liquidityBlocksVisible=blocks;
     this.scheduleOverlayRender();
   }
   private demandZonesVisible = true;
@@ -1545,7 +1547,7 @@ export class StudyRenderer {
       }
       const blocks=this.classifiedLiquidity.chartLiquidityBlocks??[];
       const blockKeys=new Set<string>();
-      if(this.liquiditySweepsVisible)for(const block of blocks){
+      if(this.liquidityBlocksVisible)for(const block of blocks){
         const bull=block.side==="sell-side",internal=block.layer==="internal",color=bull?"#22c55e":"#ef4444";
         const sweep=bars[block.sweepIndex],origin=sweep;
         const lower=block.zoneLow,upper=block.zoneHigh;
