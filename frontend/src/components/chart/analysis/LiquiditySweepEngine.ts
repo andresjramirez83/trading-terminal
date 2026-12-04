@@ -1172,7 +1172,19 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const selected=new Map<string,ChartLiquidityBlock>();
   const rank={major:3,external:2,internal:1};
+  const directionBreaks=snapshot.breaks.filter(x=>x.layer!=="internal"&&x.label.endsWith("BOS")&&x.index<=last).sort((a,b)=>a.index-b.index);
+  const directionAt=(i:number)=>directionBreaks.filter(x=>x.index<=i).at(-1)?.side;
+  const allowInternal=(block:ChartLiquidityBlock)=>{
+    const bull=block.side==="sell-side",side=bull?"high":"low";
+    const i=block.sweepIndex;
+    if(directionAt(block.originIndex)!==side||directionAt(i)!==side)return false;
+    if(directionBreaks.some(x=>x.index>block.originIndex&&x.index<=i&&x.side!==side))return false;
+    const opposite=(j:number)=>j>0&&(bull?bars[j].high<bars[j-1].high&&bars[j].low<bars[j-1].low:bars[j].high>bars[j-1].high&&bars[j].low>bars[j-1].low);
+    if(opposite(i)&&opposite(i-1))return false;
+    return bull?bars[i].low<block.price-1e-9:bars[i].high>block.price+1e-9;
+  };
   const add=(block:ChartLiquidityBlock)=>{
+    if(block.layer==="internal"&&!allowInternal(block))return;
     const key=block.side+":"+block.sweepIndex;
     const old=selected.get(key);
     if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
@@ -1375,6 +1387,7 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       const price=edge(bars[origin]);
       if(sign*(edge(bars[i])-price)>=-0.000100001||sign*(bars[i].close-price)<=1e-9)continue;
       if(bars.slice(origin+1,i).some(b=>b.volume>0&&sign*(edge(b)-price)<-1e-9))continue;
+      if(sign*(bars[i].close-(bull?bars[origin].high:bars[origin].low))>1e-9&&sign*(price-edge(bars[i]))<0.05*(bars[origin].high-bars[origin].low))continue;
       let accepted=false;
       zone(bull,br.layer,price,origin,br.index,i,br.side,block=>{
         if(block.sweepIndex!==i||selected.has(block.side+":"+block.sweepIndex))return;
@@ -1447,9 +1460,8 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       const prev=run[run.length-1];
       const respects=prev!==undefined&&sign*(edge(i)-edge(prev))>1e-9;
       if(respects&&run.length>=3){
-        const extreme=run.reduce((v,k)=>Math.max(v,sign*opposite(k)),-Infinity);
         const advances=run.slice(1).filter((k,j)=>sign*(opposite(k)-opposite(run[j]))>1e-9).length;
-        if(advances>=2&&sign*b.close>extreme+1e-9){
+        if(advances>=2){
           for(const origin of run)if(!pending.has(origin))pending.set(origin,{trigger:i,price:edge(origin)});
         }
       }
@@ -1477,11 +1489,9 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
     const edge=(i:number)=>bull?bars[i].low:bars[i].high;
     const respected=levels.every((p,k)=>{const end=k<2?levels[k+1].index:ref.index;for(let i=p.index+1;i<=end;i++){if(bars[i].volume>0&&sign*(edge(i)-p.wickPrice)<-1e-9)return false;}return true;});
     if(!respected)continue;
-    let trigger=-1;
-    for(let i=ref.index+1;i<=last;i++){
-      if(bars[i].volume<=0)continue;
-      if(sign*(edge(i)-ref.wickPrice)<-1e-9)break;
-      if(i>=ref.confirmationIndex&&sign*(bars[i].close-opposite[2].wickPrice)>1e-9){trigger=i;break;}
+    let trigger=ref.confirmationIndex;
+    for(let i=ref.index+1;i<=trigger;i++){
+      if(bars[i].volume>0&&sign*(edge(i)-ref.wickPrice)<-1e-9){trigger=-1;break;}
     }
     if(trigger<0)continue;
     for(const level of levels.slice().reverse()){
