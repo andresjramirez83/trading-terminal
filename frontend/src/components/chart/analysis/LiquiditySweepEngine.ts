@@ -1208,344 +1208,57 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 
 
 
-export function buildChartLiquidityBlocks(
-  bars:readonly CleanBar[],
-  snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
-):ChartLiquidityBlock[]{
-  type Direction="bullish"|"bearish";
-
-  type Pending={
-    originIndex:number;
-    price:number;
-    sweepIndex:number;
-  };
-
-  type Track={
-    direction:Direction;
-    since:number;
-    base:number;
-    reference:number;
-    rearmIndex:number;
-    pending:Pending|null;
-  };
-
-  const eps=1e-9;
+export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
+  const eps=1e-9;
   const blocks:ChartLiquidityBlock[]=[];
-
-  let tracks:Track[]=[];
-  let previousChange=-1;
-  let previous=-1;
-  let lastLowerLow=-1;
-  let lastHigherHigh=-1;
-
-  const changes=new Map(
-    snapshot.breaks.filter(x=>
-      x.layer==="external"&&x.label==="CHoCH"
-    ).map(x=>[x.index,x] as const)
-  );
-
-  const create=(direction:Direction,since:number,base:number):Track=>({
-    direction,since,base,reference:-1,rearmIndex:-1,pending:null
-  });
-
-  const edge=(t:Track,c:CleanBar)=>
-    t.direction==="bullish"?c.low:c.high;
-
-  const breached=(t:Track,value:number,level:number)=>
-    t.direction==="bullish"?
-      value<level-eps:value>level+eps;
-
-  const advances=(t:Track,c:CleanBar,p:CleanBar)=>
-    t.direction==="bullish"?
-      c.high>p.high+eps&&c.low>p.low+eps:
-      c.low<p.low-eps&&c.high<p.high-eps;
-
-  const fresh=(t:Track,c:CleanBar,p:CleanBar)=>{
-    if(!advances(t,c,p))return false;
-
-    if(t.rearmIndex<0)return true;
-
-    const swept=bars[t.rearmIndex];
-
-    return t.direction==="bullish"?
-      c.high>swept.high+eps:
-      c.low<swept.low-eps;
-  };
-
-  const invalid=(t:Track,c:CleanBar)=>
-    t.base>=0&&breached(t,c.close,edge(t,bars[t.base]));
-
-  const reset=(t:Track,i:number)=>{
-    t.base=i;
-    t.reference=-1;
-    t.pending=null;
-  };
-
-  // Identify the reversal sweep that preceded CHoCH.
-  const reversalSweep=(
-    direction:Direction,
-    i:number
-  ):ChartLiquidityBlock|null=>{
-    const bull=direction==="bullish";
-    const side=bull?"low":"high";
-
-    const unique=new Map(
-      snapshot.confirmedPoints.filter(p=>
-        p.layer==="external" &&
-        p.side===side &&
-        p.index<i &&
-        p.confirmationIndex<=i
-      ).map(p=>[p.index,p] as const)
-    );
-
-    const points=Array.from(unique.values())
-      .sort((a,b)=>a.index-b.index);
-
-    if(points.length<2)return null;
-
-    const leg=points.filter(p=>
-      p.index>previousChange
-    );
-
-    if(!leg.length)return null;
-
-    const sweep=leg.reduce((best,p)=>{
-      const value=bull?
-        bars[p.index].low:bars[p.index].high;
-
-      const extreme=bull?
-        bars[best.index].low:bars[best.index].high;
-
-      return (bull?value<extreme:value>extreme)?
-        p:best;
-    });
-
-    const prior=points.filter(p=>
-      p.index<sweep.index
-    ).pop();
-
-    if(!prior)return null;
-
-    if(prior.confirmationIndex>sweep.index)return null;
-
-    const originBar=bars[prior.index];
-    const sweepBar=bars[sweep.index];
-
-    if(!originBar||!sweepBar)return null;
-    if(originBar.volume<=0||sweepBar.volume<=0)return null;
-
-    const price=bull?originBar.low:originBar.high;
-    const extreme=bull?sweepBar.low:sweepBar.high;
-
-    const swept=bull?
-      extreme<price-eps:
-      extreme>price+eps;
-
-    if(!swept)return null;
-
-    let departure=-1;
-
-    for(let j=sweep.index+1;j<=i;j++){
-      if(bars[j].volume<=0)continue;
-
-      const value=bull?bars[j].low:bars[j].high;
-
-      if(bull?value<extreme-eps:value>extreme+eps){
-        return null;
-      }
-
-      if(bull?value>extreme+eps:value<extreme-eps){
-        departure=j;
-        break;
-      }
-    }
-
-    if(departure<0)return null;
-
-    return {
-      zoneLow:bull?extreme:bars[departure].high,
-      zoneHigh:bull?bars[departure].low:extreme,
-      side:bull?"sell-side":"buy-side",
-      layer:"external",
-      price,
-      originIndex:prior.index,
-      sweepIndex:sweep.index,
-      confirmationIndex:i,
-      breakIndex:i
-    };
-  };
-
+  type Setup={bull:boolean;origin:number;price:number;bos:number;sweep:number|null};
+  let setup:Setup|null=null;
+  let consumedThrough=-1;
+  const points=snapshot.confirmedPoints.filter(p=>p.layer==="external");
+  const breaks=snapshot.breaks.filter(b=>b.layer==="external"&&b.label==="BOS").sort((a,b)=>a.index-b.index);
+  let cursor=0;
   for(let i=0;i<=last;i++){
     const bar=bars[i];
     if(bar.volume<=0)continue;
-
-    const prev=bars[previous];
-    previous=i;
-
-    if(prev){
-      if(bar.low<prev.low-eps)lastLowerLow=i;
-      if(bar.high>prev.high+eps)lastHigherHigh=i;
+    while(cursor<breaks.length&&breaks[cursor].index<=i){
+      const br=breaks[cursor++];
+      if(br.index!==i||setup?.sweep!=null)continue;
+      const bull=br.side==="high";
+      const known=points.filter(p=>p.index<i&&p.confirmationIndex<=i).sort((a,b)=>a.index-b.index);
+      const highs=known.filter(p=>p.side==="high");
+      const lows=known.filter(p=>p.side==="low");
+      const h=highs.at(-1),ph=highs.at(-2),l=lows.at(-1),pl=lows.at(-2);
+      if(!h||!ph||!l||!pl)continue;
+      const trend=bull?h.wickPrice<ph.wickPrice-eps&&l.wickPrice<pl.wickPrice-eps:h.wickPrice>ph.wickPrice+eps&&l.wickPrice>pl.wickPrice+eps;
+      if(!trend)continue;
+      if(bull?bar.close<=br.price+eps:bar.close>=br.price-eps)continue;
+      const origin=bull?l:h;
+      if(origin.index<=consumedThrough)continue;
+      setup={bull,origin:origin.index,price:origin.wickPrice,bos:i,sweep:null};
     }
-
-    const change=changes.get(i);
-
-    if(change){
-      const direction:Direction=
-        change.side==="high"?"bullish":"bearish";
-
-      const seed=reversalSweep(direction,i);
-
-      const legStart=previousChange;
-      previousChange=i;
-
-      if(seed&&!blocks.some(x=>
-        x.side===seed.side &&
-        x.sweepIndex===seed.sweepIndex
-      )){
-        blocks.push(seed);
-      }
-
-      const base=seed?seed.sweepIndex:
-        direction==="bullish"?
-          lastLowerLow:lastHigherHigh;
-
-      const t=create(direction,i,base);
-
-      const latest=blocks.filter(x=>
-        x.side===(direction==="bullish"?"sell-side":"buy-side") &&
-        x.sweepIndex>legStart &&
-        x.confirmationIndex<=i
-      ).sort((a,b)=>b.sweepIndex-a.sweepIndex)[0];
-
-      if(latest){
-        t.rearmIndex=latest.sweepIndex;
-        t.base=latest.sweepIndex;
-
-        for(let j=latest.sweepIndex+1;j<i;j++){
-          if(bars[j].volume>0&&invalid(t,bars[j])){
-            t.base=j;
-          }
-        }
-      }
-
-      if(prev&&t.base>=0&&t.base<i&&fresh(t,bar,prev)){
-        t.reference=i;
-      }
-
-      tracks=[t];
+    if(!setup||i<=setup.bos)continue;
+    const t=setup;
+    const edge=(j:number)=>t.bull?bars[j].low:bars[j].high;
+    if(t.sweep===null){
+      if(t.bull?bar.close<t.price-eps:bar.close>t.price+eps)t.sweep=i;
       continue;
     }
-
-    if(!prev||!tracks.length)continue;
-
-    // A close beyond protected structure invalidates
-    // direction, but does not confirm a reversal.
-    if(tracks.length===1&&invalid(tracks[0],bar)){
-      const old=tracks[0].direction;
-      const opposite:Direction=
-        old==="bullish"?"bearish":"bullish";
-
-      const retained=create(old,i,i);
-      retained.rearmIndex=tracks[0].rearmIndex;
-
-      tracks=[
-        retained,
-        create(opposite,i,
-          opposite==="bullish"?lastLowerLow:lastHigherHigh)
-      ];
-
-      continue;
+    const directional=t.bull?bar.close>bar.open:bar.close<bar.open;
+    if(t.bull?edge(i)<edge(t.sweep)-eps:edge(i)>edge(t.sweep)+eps){
+      t.sweep=i;continue;
     }
-
-    const completed:{track:Track;block:ChartLiquidityBlock}[]=[];
-
-    for(const t of tracks){
-      const price=edge(t,bar);
-
-      if(invalid(t,bar)){
-        reset(t,i);
-        continue;
-      }
-
-      if(t.base<0){
-        if(breached(t,price,edge(t,prev)))t.base=i;
-        continue;
-      }
-
-      if(t.pending){
-        const p=t.pending;
-        const extreme=edge(t,bars[p.sweepIndex]);
-
-        if(breached(t,price,extreme)){
-          p.sweepIndex=i;
-
-        }else if(breached(t,extreme,price)){
-          completed.push({
-            track:t,
-            block:{
-              side:t.direction==="bullish"?"sell-side":"buy-side",
-              layer:"external",
-              price:p.price,
-              originIndex:p.originIndex,
-              sweepIndex:p.sweepIndex,
-              confirmationIndex:i,
-              breakIndex:t.since
-            }
-          });
-
-          reset(t,p.sweepIndex);
-          t.rearmIndex=p.sweepIndex;
-
-          if(fresh(t,bar,prev))t.reference=i;
-        }
-
-        continue;
-      }
-
-      // Fresh liquidity must develop after each reset.
-      if(t.reference<0){
-        if(fresh(t,bar,prev)&&
-           breached(t,edge(t,bars[t.base]),price)){
-          t.reference=i;
-        }
-
-        continue;
-      }
-
-      const structural=bars[t.reference];
-
-      if(breached(t,price,edge(t,structural))){
-        t.pending={
-          originIndex:t.reference,
-          price:edge(t,structural),
-          sweepIndex:i
-        };
-
-        t.reference=-1;
-        continue;
-      }
-
-      // Ordinary candles cannot replace
-      // established internal structure.
-      if(advances(t,bar,structural)){
-        t.reference=i;
-      }
-    }
-
-    // First completed sweep confirms direction.
-    if(completed.length===1){
-      blocks.push(completed[0].block);
-      tracks=[completed[0].track];
-    }
-
-    // Simultaneous opposing completions remain
-    // ambiguous: do not confirm either direction.
+    if(!directional)continue;
+    const extreme=edge(t.sweep);
+    const boundary=edge(i);
+    const body=t.bull?Math.min(bar.open,bar.close):Math.max(bar.open,bar.close);
+    const reaction=t.bull?boundary>extreme+eps?boundary:body:boundary<extreme-eps?boundary:body;
+    if(t.bull?reaction<=extreme+eps:reaction>=extreme-eps)continue;
+    blocks.push({side:t.bull?"sell-side":"buy-side",layer:"external",price:t.price,originIndex:t.origin,breakIndex:t.bos,sweepIndex:t.sweep,confirmationIndex:i,zoneLow:t.bull?extreme:reaction,zoneHigh:t.bull?reaction:extreme});
+    consumedThrough=i;
+    setup=null;
   }
-
-  return applyChartLiquidityZoneLifetimes(
-    bars,snapshot,blocks
-  );
+  return applyChartLiquidityZoneLifetimes(bars,snapshot,blocks);
 }
 
 export interface ClassifiedLiquidityAnalysis {
