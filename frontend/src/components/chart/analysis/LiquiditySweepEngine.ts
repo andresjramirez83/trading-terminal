@@ -1172,6 +1172,8 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
   };
   const points=snapshot.confirmedPoints.filter(p=>p.confirmationIndex<=last);
   const zone=(bull:boolean,layer:ChartLiquidityBlock["layer"],price:number,origin:number,trigger:number,breach:number)=>{
+    const tolerance=Math.max(1e-9,price*1e-9);
+    if(bull?bars[breach].close<=price+tolerance:bars[breach].close>=price-tolerance)return;
     let sweep=breach;
     for(let j=breach+1;j<=last;j++){
       const b=bars[j];if(b.volume<=0)continue;
@@ -1182,6 +1184,7 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
         }
         return;
       }
+      if(bull?b.close<=price+tolerance:b.close>=price-tolerance)return;
       if(bull?b.low<bars[sweep].low:b.high>bars[sweep].high)sweep=j;
     }
   };
@@ -1225,6 +1228,25 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
         if(breached)break;
         if(i>=ref.confirmationIndex&&sign*(b.close-prev.wickPrice)>eps)trigger=i;
       }else if(breached){zone(bull,ref.layer,price,ref.index,trigger,i);break;}
+    }
+  }
+  // Post-BOS structural liquidity: sweep the next established trend extreme.
+  for(const br of snapshot.breaks){
+    if(br.layer==="internal"||!br.label.endsWith("BOS")||br.index>last||br.referenceIndex>=br.index)continue;
+    const bull=br.side==="low",sign=bull?1:-1;
+    const eps=Math.max(1e-9,br.price*1e-9);
+    if(!bars[br.index]||bars[br.index].volume<=0||sign*(bars[br.index].close-br.price)>=-eps)continue;
+    const nextBreak=snapshot.breaks.filter(x=>x.layer===br.layer&&x.index>br.index&&/BOS$|CHoCH$/.test(x.label)).sort((a,b)=>a.index-b.index)[0];
+    const end=Math.min(last,nextBreak?nextBreak.index-1:last);
+    const candidates=points.filter(p=>p.layer===br.layer&&p.side===br.side&&p.index>=br.index&&p.confirmationIndex<=end&&p.label.endsWith(bull?"LL":"HH"));
+    for(const ref of candidates){
+      const price=ref.wickPrice,tol=Math.max(1e-9,price*1e-9);
+      for(let i=ref.index+1;i<=end;i++){
+        const b=bars[i];if(b.volume<=0)continue;
+        if(sign*((bull?b.low:b.high)-price)>=-tol)continue;
+        if(i>ref.confirmationIndex)zone(bull,ref.layer,price,ref.index,br.index,i);
+        break;
+      }
     }
   }
   // Internal liquidity requires a respected series before BOS.
