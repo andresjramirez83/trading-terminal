@@ -1307,11 +1307,49 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       const sweep=bars[i+1],directional=bars[i+2],price=edge(b);
       if(sweep.volume<=0||directional.volume<=0)break;
       if(sign*(edge(sweep)-price)>=-0.000100001)break;
+      if(sign*(sweep.close-price)<=1e-9)break;
       if(bull?directional.close<=directional.open:directional.close>=directional.open)break;
       if(sign*(directional.close-price)<=1e-9||sign*(edge(directional)-edge(sweep))<=1e-9)break;
       const confirmed=confirmReversal(bull,i+1,i+2);
       if(confirmed!==null)add({side:bull?"sell-side":"buy-side",layer:ref.layer,price,originIndex:i,breakIndex:i,sweepIndex:i+1,confirmationIndex:i+2,structureConfirmationIndex:confirmed});
       break;
+    }
+  }
+  // Nested structural reversal liquidity confirmed by a local CHoCH.
+  for(const bull of [true,false]){
+    const dir=bull?-1:1,localSide=bull?"low":"high",reversalSide=bull?"high":"low";
+    const edge=(b:CleanBar)=>bull?b.low:b.high;
+    const external=snapshot.breaks.filter(x=>x.layer==="external"&&/BOS$|CHoCH$/.test(x.label)).sort((a,b)=>a.index-b.index);
+    for(let i=3;i+2<=last;i++){
+      const origin=bars[i],sweep=bars[i+1];
+      if(origin.volume<=0||sweep.volume<=0)continue;
+      const prior=external.filter(x=>x.index<i).at(-1);
+      if(!prior||prior.side!==reversalSide)continue;
+      const price=edge(origin),eps=Math.max(1e-9,price*1e-9);
+      if(dir*(edge(sweep)-price)<=0.000100001||dir*(sweep.close-price)>=-eps)continue;
+      let pivot=-1;
+      for(let p=i-2;p>prior.index;p--){
+        if(bars[p].volume>0&&bars[p-1].volume>0&&bars[p+1].volume>0&&dir*(edge(bars[p])-edge(bars[p-1]))>eps&&dir*(edge(bars[p])-edge(bars[p+1]))>eps){pivot=p;break;}
+      }
+      if(pivot<0)continue;
+      const level=edge(bars[pivot]);
+      if(dir*(origin.close-level)<=eps||dir*(bars[i-1].close-level)>eps||dir*(sweep.close-level)>=-eps)continue;
+      let directional=-1;
+      for(let j=i+2;j<=last;j++){
+        const b=bars[j];if(b.volume<=0)continue;
+        if(dir*(edge(b)-edge(sweep))>eps||dir*(b.close-price)>=-eps)break;
+        if(bull?b.close>b.open:b.close<b.open){directional=j;break;}
+      }
+      if(directional<0||dir*(edge(sweep)-edge(bars[directional]))<=eps)continue;
+      let confirmed=-1;
+      for(let j=directional;j<=last;j++){
+        const b=bars[j];if(b.volume<=0)continue;
+        if(dir*(b.close-edge(sweep))>eps)break;
+        if(external.some(x=>x.index===j&&x.side===localSide))break;
+        if(snapshot.breaks.some(x=>x.index===j&&x.side===reversalSide&&x.label.endsWith("CHoCH")&&dir*(b.close-x.price)<-eps)){confirmed=j;break;}
+      }
+      if(confirmed<0)continue;
+      add({side:bull?"sell-side":"buy-side",layer:"external",price,originIndex:i,breakIndex:i,sweepIndex:i+1,confirmationIndex:directional,structureConfirmationIndex:confirmed});
     }
   }
   // Expire pending trend setups when an opposite LB establishes a new range.
