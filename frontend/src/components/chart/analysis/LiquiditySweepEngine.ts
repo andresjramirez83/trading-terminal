@@ -1202,6 +1202,39 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
       break;
     }
   }
+  // Continuation liquidity blocks
+  for(const ref of snapshot.confirmedPoints){
+    const bull=ref.side==="low";
+    if(!(bull?["HL","mHL","iHL"]:["LH","mLH","iLH"]).includes(ref.label))continue;
+    if(ref.confirmationIndex>last)continue;
+    const sign=bull?1:-1;
+    const price=ref.wickPrice;
+    const eps=Math.max(1e-9,price*1e-9);
+    const previous=snapshot.confirmedPoints.filter(p=>p.layer===ref.layer&&p.side!==ref.side&&p.index<ref.index&&p.confirmationIndex<=ref.confirmationIndex).sort((a,b)=>b.index-a.index)[0];
+    if(!previous)continue;
+    let trigger=-1;
+    const edge=(i:number)=>bull?bars[i].low:bars[i].high;
+    for(let i=ref.index+1;i<=last;i++){
+      const bar=bars[i];
+      if(bar.volume<=0)continue;
+      const breached=sign*(edge(i)-price)<-eps;
+      if(trigger<0){
+        if(breached)break;
+        if(i>=ref.confirmationIndex&&sign*(bar.close-previous.wickPrice)>eps)trigger=i;
+        continue;
+      }
+      if(!breached)continue;
+      let j=i+1;
+      while(j<=last&&bars[j].volume<=0)j++;
+      if(j<=last&&sign*(bar.close-price)>eps&&sign*(edge(j)-edge(i))>=-eps&&sign*(bars[j].close-price)>eps){
+        const block:ChartLiquidityBlock={side:bull?"sell-side":"buy-side",layer:ref.layer,price,originIndex:ref.index,breakIndex:trigger,sweepIndex:i,confirmationIndex:j};
+        const key=block.side+":"+i;
+        const old=selected.get(key);
+        if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
+      }
+      break;
+    }
+  }
   return [...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex);
 }
 
