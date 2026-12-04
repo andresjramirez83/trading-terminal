@@ -1165,74 +1165,102 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const selected=new Map<string,ChartLiquidityBlock>();
   const rank={major:3,external:2,internal:1};
+  const add=(block:ChartLiquidityBlock)=>{
+    const key=block.side+":"+block.sweepIndex;
+    const old=selected.get(key);
+    if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
+  };
+  const points=snapshot.confirmedPoints.filter(p=>p.confirmationIndex<=last);
+  const zone=(bull:boolean,layer:ChartLiquidityBlock["layer"],price:number,origin:number,trigger:number,breach:number)=>{
+    let sweep=breach;
+    for(let j=breach+1;j<=last;j++){
+      const b=bars[j];if(b.volume<=0)continue;
+      const directional=bull?b.close>b.open:b.close<b.open;
+      if(directional){
+        if(bull?b.low>bars[sweep].low:b.high<bars[sweep].high){
+          add({side:bull?"sell-side":"buy-side",layer,price,originIndex:origin,breakIndex:trigger,sweepIndex:sweep,confirmationIndex:j});
+        }
+        return;
+      }
+      if(bull?b.low<bars[sweep].low:b.high>bars[sweep].high)sweep=j;
+    }
+  };
+  // Trend reversal liquidity blocks.
   for(const br of snapshot.breaks){
-    if(!/BOS$|CHoCH$/.test(br.label)||br.index>last||br.referenceIndex>=br.index)continue;
+    if(br.layer==="internal"||!(/BOS$|CHoCH$/.test(br.label))||br.index>last||br.referenceIndex>=br.index)continue;
     const bull=br.side==="high",sign=bull?1:-1;
-    const side:LiquiditySide=bull?"sell-side":"buy-side";
-    const opposite=bull?"low":"high";
     const edge=(i:number)=>bull?bars[i].low:bars[i].high;
     const eps=Math.max(1e-9,br.price*1e-9);
     if(!bars[br.index]||bars[br.index].volume<=0||sign*(bars[br.index].close-br.price)<=eps)continue;
-    const points=snapshot.confirmedPoints.filter(p=>p.layer===br.layer&&p.confirmationIndex<=br.index);
-    const ref=points.find(p=>p.index===br.referenceIndex&&p.side===br.side);
-    const priorRef=points.filter(p=>p.side===br.side&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
-    const reversalRef=!!ref&&ref.label.endsWith(bull?"LH":"HL");
+    const known=points.filter(p=>p.layer===br.layer&&p.confirmationIndex<=br.index);
+    const ref=known.find(p=>p.index===br.referenceIndex&&p.side===br.side);
+    const prev=known.filter(p=>p.side===br.side&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
+    const reversal=!!ref&&ref.label.endsWith(bull?"LH":"HL");
     const refPrice=bull?bars[br.referenceIndex].high:bars[br.referenceIndex].low;
-    if(!reversalRef&&(!priorRef||sign*(refPrice-priorRef.wickPrice)>=-eps))continue;
-    const prior=points.filter(p=>p.side===opposite&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
+    if(!reversal&&(!prev||sign*(refPrice-prev.wickPrice)>=-eps))continue;
+    const prior=known.filter(p=>p.side!==br.side&&p.index<br.referenceIndex).sort((a,b)=>b.index-a.index)[0];
     if(!prior)continue;
     let origin=-1;
-    for(let i=br.referenceIndex+1;i<=br.index;i++){
-      if(bars[i].volume>0&&(origin<0||sign*(edge(i)-edge(origin))<0))origin=i;
-    }
+    for(let i=br.referenceIndex+1;i<=br.index;i++){if(bars[i].volume>0&&(origin<0||sign*(edge(i)-edge(origin))<0))origin=i;}
     if(origin<0)continue;
     const price=edge(origin);
-    if(sign*(price-prior.wickPrice)>=-eps||sign*(edge(br.index)-price)<-eps)continue;
+    if(sign*(price-prior.wickPrice)>=-eps)continue;
     for(let i=br.index+1;i<=last;i++){
-      const bar=bars[i];
-      if(bar.volume<=0||sign*(edge(i)-price)>=-eps)continue;
-      let j=i+1;
-      while(j<=last&&bars[j].volume<=0)j++;
-      if(j<=last&&sign*(bar.close-price)>eps&&sign*(edge(j)-edge(i))>=-eps&&sign*(bars[j].close-price)>eps){
-        const block:ChartLiquidityBlock={side,layer:br.layer,price,originIndex:origin,breakIndex:br.index,sweepIndex:i,confirmationIndex:j};
-        const key=side+":"+i;
-        const old=selected.get(key);
-        if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
-      }
-      break;
+      if(bars[i].volume>0&&sign*(edge(i)-price)<-eps){zone(bull,br.layer,price,origin,br.index,i);break;}
     }
   }
-  // Continuation liquidity blocks
-  for(const ref of snapshot.confirmedPoints){
-    const bull=ref.side==="low";
-    if(!(bull?["HL","mHL","iHL"]:["LH","mLH","iLH"]).includes(ref.label))continue;
-    if(ref.confirmationIndex>last)continue;
-    const sign=bull?1:-1;
-    const price=ref.wickPrice;
-    const eps=Math.max(1e-9,price*1e-9);
-    const previous=snapshot.confirmedPoints.filter(p=>p.layer===ref.layer&&p.side!==ref.side&&p.index<ref.index&&p.confirmationIndex<=ref.confirmationIndex).sort((a,b)=>b.index-a.index)[0];
-    if(!previous)continue;
+  // Trend continuation liquidity blocks.
+  for(const ref of points){
+    if(ref.layer==="internal")continue;
+    const bull=ref.side==="low",sign=bull?1:-1;
+    if(!ref.label.endsWith(bull?"HL":"LH"))continue;
+    const price=ref.wickPrice,eps=Math.max(1e-9,price*1e-9);
+    const prev=points.filter(p=>p.layer===ref.layer&&p.side!==ref.side&&p.index<ref.index&&p.confirmationIndex<=ref.confirmationIndex).sort((a,b)=>b.index-a.index)[0];
+    if(!prev)continue;
     let trigger=-1;
-    const edge=(i:number)=>bull?bars[i].low:bars[i].high;
     for(let i=ref.index+1;i<=last;i++){
-      const bar=bars[i];
-      if(bar.volume<=0)continue;
-      const breached=sign*(edge(i)-price)<-eps;
+      const b=bars[i];if(b.volume<=0)continue;
+      const breached=sign*((bull?b.low:b.high)-price)<-eps;
       if(trigger<0){
         if(breached)break;
-        if(i>=ref.confirmationIndex&&sign*(bar.close-previous.wickPrice)>eps)trigger=i;
-        continue;
+        if(i>=ref.confirmationIndex&&sign*(b.close-prev.wickPrice)>eps)trigger=i;
+      }else if(breached){zone(bull,ref.layer,price,ref.index,trigger,i);break;}
+    }
+  }
+  // Internal liquidity requires a respected series before BOS.
+  const internal=points.filter(p=>p.layer==="internal").sort((a,b)=>a.index-b.index);
+  for(const ref of internal){
+    const bull=ref.side==="low",sign=bull?1:-1;
+    const series:typeof internal=[];
+    for(const p of internal){
+      if(p.index>ref.index||p.confirmationIndex>ref.confirmationIndex)continue;
+      const old=series[series.length-1];
+      if(old&&old.side===p.side){
+        if(p.side==="high"?p.wickPrice>=old.wickPrice:p.wickPrice<=old.wickPrice)series[series.length-1]=p;
+      }else series.push(p);
+    }
+    const seq=series.slice(-6);
+    if(seq.length!==6||seq[5]!==ref)continue;
+    const levels=[seq[1],seq[3],seq[5]],opposite=[seq[0],seq[2],seq[4]];
+    if(!levels.every(p=>p.side===ref.side)||!opposite.every(p=>p.side!==ref.side))continue;
+    if(!levels.slice(1).every((p,i)=>sign*(p.wickPrice-levels[i].wickPrice)>1e-9))continue;
+    if(!opposite.slice(1).every((p,i)=>sign*(p.wickPrice-opposite[i].wickPrice)>1e-9))continue;
+    const edge=(i:number)=>bull?bars[i].low:bars[i].high;
+    const respected=levels.every((p,k)=>{const end=k<2?levels[k+1].index:ref.index;for(let i=p.index+1;i<=end;i++){if(bars[i].volume>0&&sign*(edge(i)-p.wickPrice)<-1e-9)return false;}return true;});
+    if(!respected)continue;
+    let trigger=-1;
+    for(let i=ref.index+1;i<=last;i++){
+      if(bars[i].volume<=0)continue;
+      if(sign*(edge(i)-ref.wickPrice)<-1e-9)break;
+      if(i>=ref.confirmationIndex&&sign*(bars[i].close-opposite[2].wickPrice)>1e-9){trigger=i;break;}
+    }
+    if(trigger<0)continue;
+    for(const level of levels.slice().reverse()){
+      for(let i=trigger+1;i<=last;i++){
+        if(bars[i].volume<=0||sign*(edge(i)-level.wickPrice)>=-1e-9)continue;
+        add({side:bull?"sell-side":"buy-side",layer:"internal",price:level.wickPrice,originIndex:level.index,breakIndex:trigger,sweepIndex:i,confirmationIndex:i});
+        break;
       }
-      if(!breached)continue;
-      let j=i+1;
-      while(j<=last&&bars[j].volume<=0)j++;
-      if(j<=last&&sign*(bar.close-price)>eps&&sign*(edge(j)-edge(i))>=-eps&&sign*(bars[j].close-price)>eps){
-        const block:ChartLiquidityBlock={side:bull?"sell-side":"buy-side",layer:ref.layer,price,originIndex:ref.index,breakIndex:trigger,sweepIndex:i,confirmationIndex:j};
-        const key=block.side+":"+i;
-        const old=selected.get(key);
-        if(!old||rank[block.layer]>rank[old.layer])selected.set(key,block);
-      }
-      break;
     }
   }
   return [...selected.values()].sort((a,b)=>a.sweepIndex-b.sweepIndex);

@@ -1544,22 +1544,39 @@ export class StudyRenderer {
         if(t.entryIndex!==undefined)stage(t.entryIndex,bars[t.entryIndex].high,"LONG","#60a5fa");
       }
       const blocks=this.classifiedLiquidity.chartLiquidityBlocks??[];
-      const blockKeys=new Set(blocks.map(b=>String(bars[b.sweepIndex].time)+":"+String(b.side==="sell-side")));
+      const blockKeys=new Set<string>();
       if(this.liquiditySweepsVisible)for(const block of blocks){
         const bull=block.side==="sell-side",color=bull?"#22c55e":"#ef4444";
-        const sweep=bars[block.sweepIndex],origin=bars[block.originIndex];
-        if(!sweep||!origin)continue;
-        const x=timeScale.timeToCoordinate((block.layer!=="internal"?origin:sweep).time as Time);
-        const y=this.series.priceToCoordinate(block.layer!=="internal"?block.price:bull?sweep.low:sweep.high);
-        if(x===null||y===null||!Number.isFinite(y)||y<0||y>this.overlay.clientHeight)continue;
+        const sweep=bars[block.sweepIndex];
+        if(!sweep)continue;
+        const key=String(sweep.time)+":"+String(bull);
         if(block.layer!=="internal"){
+          let first=-1;
+          for(let i=block.sweepIndex+1;i<bars.length-1;i++){
+            const b=bars[i];
+            if(b.volume>0&&(bull?b.close>b.open:b.close<b.open)){first=i;break;}
+          }
+          if(first<0)continue;
+          const directional=bars[first];
+          const lower=bull?sweep.low:directional.high;
+          const upper=bull?directional.low:sweep.high;
+          if(!Number.isFinite(lower)||!Number.isFinite(upper)||upper<=lower)continue;
+          blockKeys.add(key);
+          const x=timeScale.timeToCoordinate(directional.time as Time);
+          const y1=this.series.priceToCoordinate(upper),y2=this.series.priceToCoordinate(lower);
+          if(x===null||y1===null||y2===null||!Number.isFinite(x)||!Number.isFinite(y1)||!Number.isFinite(y2))continue;
           const left=Math.max(0,x),end=viewportWidth-6;
-          if(end<=left)continue;
-          const line=document.createElement("div");
-          Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(end-left)+"px",borderTop:"2px dotted "+color,pointerEvents:"none"});
-          fragment.appendChild(line);
-          drawLiquidityLevelLabel(end,y,"LB "+liquidityPriceText(block.price),color);
-        }else if(isVisibleX(x)){
+          const top=Math.max(0,Math.min(y1,y2)),bottom=Math.min(this.overlay.clientHeight,Math.max(y1,y2));
+          if(end<=left||bottom<=top)continue;
+          const zone=document.createElement("div");
+          Object.assign(zone.style,{position:"absolute",left:left+"px",top:top+"px",width:(end-left)+"px",height:(bottom-top)+"px",background:bull?"rgba(34,197,94,0.12)":"rgba(239,68,68,0.12)",border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});
+          fragment.appendChild(zone);
+          drawLiquidityLevelLabel(end,(top+bottom)/2,"LB",color);
+        }else{
+          blockKeys.add(key);
+          const x=timeScale.timeToCoordinate(sweep.time as Time);
+          const y=this.series.priceToCoordinate(bull?sweep.low:sweep.high);
+          if(x===null||y===null||!Number.isFinite(y)||!isVisibleX(x)||y<0||y>this.overlay.clientHeight)continue;
           const label=document.createElement("span");label.textContent="ILB";
           Object.assign(label.style,{position:"absolute",left:x+"px",top:(y+(bull?18:-18))+"px",transform:bull?"translate(-50%,0)":"translate(-50%,-100%)",color,fontSize:"9px",fontWeight:"600",pointerEvents:"none"});
           fragment.appendChild(label);
