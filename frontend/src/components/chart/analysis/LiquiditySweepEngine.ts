@@ -1205,283 +1205,205 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 
 
 
+
+
+
 export function buildChartLiquidityBlocks(
   bars:readonly CleanBar[],
   snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
 ):ChartLiquidityBlock[]{
   type Direction="bullish"|"bearish";
-  type Reference={index:number;price:number};
-  type Pending=Reference&{
-    sweep:number;
-    breakIndex:number;
+
+  type Pending={
+    originIndex:number;
+    price:number;
+    sweepIndex:number;
+  };
+
+  type Track={
+    direction:Direction;
+    since:number;
+    base:number;
+    reference:number;
+    pending:Pending|null;
   };
 
   const eps=1e-9;
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const blocks:ChartLiquidityBlock[]=[];
 
-  let anticipated:Direction|null=null;
-  let confirmed:Direction|null=null;
-  let directionSince=-1;
-  let reference:Reference|null=null;
-  let pending:Pending|null=null;
+  let tracks:Track[]=[];
   let previous=-1;
+  let lastLowerLow=-1;
+  let lastHigherHigh=-1;
 
-  const changes=buildLiquidityDirectionChanges(bars,snapshot);
+  const changes=new Map(
+    snapshot.breaks.filter(x=>
+      x.layer==="external"&&x.label==="CHoCH"
+    ).map(x=>[x.index,x] as const)
+  );
+
+  const create=(direction:Direction,since:number,base:number):Track=>({
+    direction,since,base,reference:-1,pending:null
+  });
+
+  const edge=(t:Track,c:CleanBar)=>
+    t.direction==="bullish"?c.low:c.high;
+
+  const breached=(t:Track,value:number,level:number)=>
+    t.direction==="bullish"?
+      value<level-eps:value>level+eps;
+
+  const advances=(t:Track,c:CleanBar,p:CleanBar)=>
+    t.direction==="bullish"?
+      c.high>p.high+eps&&c.low>p.low+eps:
+      c.low<p.low-eps&&c.high<p.high-eps;
+
+  const invalid=(t:Track,c:CleanBar)=>
+    t.base>=0&&breached(t,c.close,edge(t,bars[t.base]));
+
+  const reset=(t:Track,i:number)=>{
+    t.base=i;
+    t.reference=-1;
+    t.pending=null;
+  };
 
   for(let i=0;i<=last;i++){
     const bar=bars[i];
-
     if(bar.volume<=0)continue;
+
+    const prev=bars[previous];
+    previous=i;
+
+    if(prev){
+      if(bar.low<prev.low-eps)lastLowerLow=i;
+      if(bar.high>prev.high+eps)lastHigherHigh=i;
+    }
 
     const change=changes.get(i);
 
     if(change){
-      anticipated=change.side==="high"?
-        "bullish":"bearish";
+      const direction:Direction=
+        change.side==="high"?"bullish":"bearish";
 
-      confirmed=null;
-      directionSince=i;
-      pending=null;
+      const base=direction==="bullish"?
+        lastLowerLow:lastHigherHigh;
 
-      reference={
-        index:i,
-        price:anticipated==="bullish"?
-          bar.low:bar.high
-      };
+      const t=create(direction,i,base);
 
-      previous=i;
-      continue;
-    }
-
-    const direction:Direction|null=
-      confirmed??anticipated;
-
-    if(!direction||previous<0||
-       i<=directionSince){
-      previous=i;
-      continue;
-    }
-
-    const bull=direction==="bullish";
-    const prev=bars[previous];
-    const edge=bull?bar.low:bar.high;
-
-    const breached=(value:number,level:number)=>
-      bull?value<level-eps:value>level+eps;
-
-    const advancing=bull?
-      bar.high>prev.high+eps &&
-      bar.low>prev.low+eps:
-      bar.low<prev.low-eps &&
-      bar.high<prev.high-eps;
-
-    if(pending){
-      const extreme=bull?
-        bars[pending.sweep].low:
-        bars[pending.sweep].high;
-
-      if(breached(edge,extreme)){
-        pending.sweep=i;
-      }else if(breached(extreme,edge)){
-        blocks.push({
-          side:bull?"sell-side":"buy-side",
-          layer:"external",
-          price:pending.price,
-          originIndex:pending.index,
-          sweepIndex:pending.sweep,
-          confirmationIndex:i,
-          breakIndex:pending.breakIndex
-        });
-
-        confirmed=direction;
-        anticipated=null;
-        pending=null;
-        reference=null;
+      if(prev&&base>=0&&base<i&&advances(t,bar,prev)){
+        t.reference=i;
       }
-    }else if(reference&&
-             breached(edge,reference.price)){
-      pending={
-        ...reference,
-        sweep:i,
-        breakIndex:directionSince
-      };
 
-      reference=null;
+      tracks=[t];
+      continue;
     }
 
-    if(!pending&&advancing){
-      reference={
-        index:i,
-        price:edge
-      };
+    if(!prev||!tracks.length)continue;
+
+    // A close beyond protected structure invalidates
+    // direction, but does not confirm a reversal.
+    if(tracks.length===1&&invalid(tracks[0],bar)){
+      const old=tracks[0].direction;
+      const opposite:Direction=
+        old==="bullish"?"bearish":"bullish";
+
+      tracks=[
+        create(old,i,i),
+        create(opposite,i,
+          opposite==="bullish"?lastLowerLow:lastHigherHigh)
+      ];
+
+      continue;
     }
 
-    previous=i;
+    const completed:{track:Track;block:ChartLiquidityBlock}[]=[];
+
+    for(const t of tracks){
+      const price=edge(t,bar);
+
+      if(invalid(t,bar)){
+        reset(t,i);
+        continue;
+      }
+
+      if(t.base<0){
+        if(breached(t,price,edge(t,prev)))t.base=i;
+        continue;
+      }
+
+      if(t.pending){
+        const p=t.pending;
+        const extreme=edge(t,bars[p.sweepIndex]);
+
+        if(breached(t,price,extreme)){
+          p.sweepIndex=i;
+
+        }else if(breached(t,extreme,price)){
+          completed.push({
+            track:t,
+            block:{
+              side:t.direction==="bullish"?"sell-side":"buy-side",
+              layer:"external",
+              price:p.price,
+              originIndex:p.originIndex,
+              sweepIndex:p.sweepIndex,
+              confirmationIndex:i,
+              breakIndex:t.since
+            }
+          });
+
+          reset(t,p.sweepIndex);
+
+          if(advances(t,bar,prev))t.reference=i;
+        }
+
+        continue;
+      }
+
+      // Fresh liquidity must develop after each reset.
+      if(t.reference<0){
+        if(advances(t,bar,prev)&&
+           breached(t,edge(t,bars[t.base]),price)){
+          t.reference=i;
+        }
+
+        continue;
+      }
+
+      const structural=bars[t.reference];
+
+      if(breached(t,price,edge(t,structural))){
+        t.pending={
+          originIndex:t.reference,
+          price:edge(t,structural),
+          sweepIndex:i
+        };
+
+        t.reference=-1;
+        continue;
+      }
+
+      // Ordinary candles cannot replace
+      // established internal structure.
+      if(advances(t,bar,structural)){
+        t.reference=i;
+      }
+    }
+
+    // First completed sweep confirms direction.
+    if(completed.length===1){
+      blocks.push(completed[0].block);
+      tracks=[completed[0].track];
+    }
+
+    // Simultaneous opposing completions remain
+    // ambiguous: do not confirm either direction.
   }
 
   return applyChartLiquidityZoneLifetimes(
     bars,snapshot,blocks
   );
-}
-
-
-function buildLiquidityDirectionChanges(
-  bars:readonly CleanBar[],
-  snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>
-){
-  type Side="high"|"low";
-  type Reference={index:number;price:number};
-  type Event={
-    side:Side;
-    source:"external"|"local"|"external-resume";
-  };
-
-  const eps=1e-9;
-  const last=Math.min(bars.length-2,snapshot.asOfIndex);
-  const changes=new Map<number,Event>();
-
-  const breaksAt=new Map<
-    number,(typeof snapshot.breaks)[number][]
-  >();
-
-  const pointsAt=new Map<
-    number,(typeof snapshot.confirmedPoints)[number][]
-  >();
-
-  for(const br of snapshot.breaks){
-    if(br.layer!=="external")continue;
-
-    const rows=breaksAt.get(br.index)??[];
-    rows.push(br);
-    breaksAt.set(br.index,rows);
-  }
-
-  for(const p of snapshot.confirmedPoints){
-    if(p.layer!=="external")continue;
-    if(p.label!=="HL"&&p.label!=="LH")continue;
-
-    const rows=pointsAt.get(p.confirmationIndex)??[];
-    rows.push(p);
-    pointsAt.set(p.confirmationIndex,rows);
-  }
-
-  let external:Side|null=null;
-  let active:Side|null=null;
-  let externalSince=-1;
-  let reference:Reference|null=null;
-
-  let attempted=-1;
-  let previous=-1;
-
-  let trial:{
-    side:Side;
-    reference:Reference;
-  }|null=null;
-
-  for(let i=0;i<=last;i++){
-    const bar=bars[i];
-    if(bar.volume<=0)continue;
-
-    const events=breaksAt.get(i)??[];
-
-    const choch=events.find(x=>x.label==="CHoCH");
-
-    const bos=events.find(x=>
-      x.label==="BOS"&&x.side===external
-    );
-
-    const activate=(
-      side:Side,
-      source:Event["source"]
-    )=>{
-      if(active!==side){
-        active=side;
-        changes.set(i,{side,source});
-      }
-    };
-
-    if(choch){
-      external=choch.side;
-      externalSince=i;
-      reference=null;
-      attempted=-1;
-      trial=null;
-
-      activate(external,"external");
-
-    }else if(bos&&external){
-      trial=null;
-
-      if(active!==external){
-        activate(external,"external-resume");
-
-        externalSince=i;
-        reference=null;
-        attempted=-1;
-      }
-
-    }else if(external&&active===external){
-
-      // Confirm a developing reversal using
-      // the next completed candle.
-      if(trial){
-        const holds=trial.side==="high"?
-          bar.close>trial.reference.price+eps:
-          bar.close<trial.reference.price-eps;
-
-        if(holds){
-          activate(trial.side,"local");
-        }
-
-        trial=null;
-
-      }else if(reference&&
-               attempted!==reference.index&&
-               previous>=0){
-
-        const level=reference.price;
-        const prev=bars[previous];
-
-        const side:Side=
-          external==="low"?"high":"low";
-
-        const crossed=side==="high"?
-          prev.close<=level+eps&&
-          bar.close>level+eps:
-          prev.close>=level-eps&&
-          bar.close<level-eps;
-
-        if(crossed){
-          trial={side,reference};
-          attempted=reference.index;
-        }
-      }
-    }
-
-    // References become available only after
-    // their structural confirmation candle.
-    for(const p of pointsAt.get(i)??[]){
-      if(!external||p.index<externalSince)continue;
-
-      const expected=external==="low"?"LH":"HL";
-
-      if(p.label!==expected)continue;
-
-      if(!reference||p.index>reference.index){
-        reference={
-          index:p.index,
-          price:p.wickPrice
-        };
-
-        trial=null;
-      }
-    }
-
-    previous=i;
-  }
-
-  return changes;
 }
 
 export interface ClassifiedLiquidityAnalysis {
