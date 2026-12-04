@@ -1255,6 +1255,22 @@ function buildChartLiquidityBlocksForSnapshot(bars:readonly CleanBar[],snapshot:
         break;
       }
     }
+    // Developing post-BOS extreme: recognize a sweep before swing confirmation.
+    if([...selected.values()].some(x=>x.breakIndex===br.index&&x.layer===br.layer&&x.side===(bull?"sell-side":"buy-side")))continue;
+    const edge=(b:CleanBar)=>bull?b.low:b.high;
+    let extreme=sign*edge(bars[br.index]);
+    for(let i=br.index+2;i<=end;i++){
+      const origin=i-1,p=bars[origin],b=bars[i],before=bars[origin-1];
+      const previousExtreme=extreme;
+      if(p.volume>0)extreme=Math.min(extreme,sign*edge(p));
+      if(p.volume<=0||b.volume<=0||before.volume<=0)continue;
+      const price=edge(p),tol=Math.max(1e-9,price*1e-9);
+      if(sign*price>=previousExtreme-tol)continue;
+      if(sign*(p.close-edge(before))>=-tol)continue;
+      if(sign*(edge(b)-price)>=-tol||sign*(b.close-price)<=tol)continue;
+      zone(bull,br.layer,price,origin,br.index,i,br.side);
+      break;
+    }
   }
   // Expire pending trend setups when an opposite LB establishes a new range.
   const trendCandidates=[...selected.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -1344,10 +1360,15 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
     const nextRange=boundaries.find(p=>p.index>block.confirmationIndex&&p.confirmationIndex>block.confirmationIndex);
     let end:number|null=nextRange?nextRange.confirmationIndex:null;
     if(internal){
+      end=null;
+      let away=false;
+      const eps=1e-9;
       for(let i=block.sweepIndex+1;i<=last;i++){
-        if(end!==null&&i>=end)break;
         const b=bars[i];if(b.volume<=0)continue;
-        if(b.low>upper||b.high<lower){end=i;break;}
+        if(bull?b.low<lower-eps:b.high>upper+eps){end=i;break;}
+        if(away){
+          if(bull?b.low<=upper+eps:b.high>=lower-eps){end=i;break;}
+        }else if(bull?b.low>upper+eps:b.high<lower-eps)away=true;
       }
     }
     return {...block,zoneLow:lower,zoneHigh:upper,zoneEndIndex:end};
