@@ -1257,6 +1257,24 @@ function filterChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType
  return kept.sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
 }
 
+function filterLiquidityMarketDirection(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,blocks:ChartLiquidityBlock[]):ChartLiquidityBlock[]{
+ const events=snapshot.breaks.filter(b=>b.layer==="external"&&(b.label==="CHoCH"||b.label==="BOS")&&b.index<=snapshot.asOfIndex).sort((a,b)=>a.index-b.index);
+ const direction=(i:number)=>events.filter(e=>e.index<=i).at(-1)?.side;
+ const reversals=new Map<number,ChartLiquidityBlock>();
+ const kept:ChartLiquidityBlock[]=[];
+ for(const block of blocks){
+  const wanted=block.side==="sell-side"?"high":"low";
+  const confirmed=Math.max(block.confirmationIndex,block.structureConfirmationIndex??block.confirmationIndex);
+  if(direction(block.sweepIndex)===wanted&&direction(confirmed)===wanted){kept.push(block);continue;}
+  if(block.legRole!=="origin")continue;
+  const change=events.find(e=>e.label==="CHoCH"&&e.side===wanted&&e.index===confirmed&&e.index>=block.sweepIndex);
+  if(!change||direction(confirmed)!==wanted)continue;
+  const previous=reversals.get(change.index);
+  if(!previous||block.sweepIndex>previous.sweepIndex)reversals.set(change.index,block);
+ }
+ return [...kept,...reversals.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
+}
+
 export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const eps=1e-9;
@@ -1291,7 +1309,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     }
     previous=i;
   }
-  return applyChartLiquidityZoneLifetimes(bars,snapshot,filterChartLiquidityBlocks(bars,snapshot,blocks));
+  return applyChartLiquidityZoneLifetimes(bars,snapshot,filterLiquidityMarketDirection(snapshot,filterChartLiquidityBlocks(bars,snapshot,blocks)));
 }
 
 export interface ClassifiedLiquidityAnalysis {
