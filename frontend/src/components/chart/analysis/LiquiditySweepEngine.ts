@@ -1216,7 +1216,31 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
   let setup:Setup|null=null;
   let consumedThrough=-1;
   const points=snapshot.confirmedPoints.filter(p=>p.layer==="external");
-  const breaks=snapshot.breaks.filter(b=>b.layer==="external"&&b.label==="BOS").sort((a,b)=>a.index-b.index);
+  // Detect actual external structure breaks independently of display labels.
+  const breaks:{index:number;side:"high"|"low";price:number}[]=[];
+  const used=new Set<string>();
+  let prev:CleanBar|null=null;
+  for(let i=0;i<=last;i++){
+    const b=bars[i];
+    if(b.volume<=0)continue;
+    const known=points.filter(p=>p.index<i&&p.confirmationIndex<=i).sort((a,b)=>a.index-b.index);
+    const unique=Array.from(new Map(known.map(p=>[p.side+":"+p.index,p])).values());
+    const hs=unique.filter(p=>p.side==="high"),ls=unique.filter(p=>p.side==="low");
+    const h=hs.at(-1),ph=hs.at(-2),l=ls.at(-1),pl=ls.at(-2);
+    if(prev&&h&&ph&&l&&pl){
+      for(const bull of [true,false]){
+        const trend=bull?h.wickPrice<ph.wickPrice-eps&&l.wickPrice<pl.wickPrice-eps:h.wickPrice>ph.wickPrice+eps&&l.wickPrice>pl.wickPrice+eps;
+        const ref=bull?h:l;
+        const crossed=bull?b.close>ref.wickPrice+eps&&prev.close<=ref.wickPrice+eps:b.close<ref.wickPrice-eps&&prev.close>=ref.wickPrice-eps;
+        const key=ref.side+":"+ref.index;
+        if(trend&&crossed&&!used.has(key)){
+          used.add(key);
+          breaks.push({index:i,side:ref.side,price:ref.wickPrice});
+        }
+      }
+    }
+    prev=b;
+  }
   let cursor=0;
   for(let i=0;i<=last;i++){
     const bar=bars[i];
