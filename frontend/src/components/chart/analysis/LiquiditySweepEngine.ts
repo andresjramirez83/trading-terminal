@@ -1275,6 +1275,32 @@ function filterLiquidityMarketDirection(snapshot:ReturnType<typeof buildCanonica
  return [...kept,...reversals.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
 }
 
+function restoreStructuralLegOrigins(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,raw:ChartLiquidityBlock[],classified:ChartLiquidityBlock[]):ChartLiquidityBlock[]{
+ const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex);
+ const events=snapshot.breaks.filter(e=>e.layer==="external"&&(e.label==="CHoCH"||e.label==="BOS")&&e.index<=last).sort((a,b)=>a.index-b.index);
+ const key=(b:ChartLiquidityBlock)=>b.side+":"+b.sweepIndex;
+ const kept=new Map<string,ChartLiquidityBlock>(filterLiquidityMarketDirection(snapshot,classified).map(b=>[key(b),b]));
+ const uninterrupted=(b:ChartLiquidityBlock)=>bars.slice(b.originIndex,b.confirmationIndex+1).filter(x=>x.volume>0).every(x=>b.side==="sell-side"?x.close>x.open:x.close<x.open);
+ const survives=(b:ChartLiquidityBlock,end:number)=>{const bull=b.side==="sell-side",edge=bull?bars[b.sweepIndex].low:bars[b.sweepIndex].high;return !bars.slice(b.confirmationIndex,end+1).some(x=>x.volume>0&&(bull?x.low<edge-eps:x.high>edge+eps));};
+ for(let j=0;j<events.length;j++){
+  const e=events[j],start=events[j-1]?.index??-1,side=e.side==="high"?"sell-side":"buy-side";
+  const eligible=(b:ChartLiquidityBlock)=>b.side===side&&b.sweepIndex>start&&b.confirmationIndex<=e.index&&survives(b,e.index);
+  if([...kept.values()].some(b=>eligible(b)&&b.legRole==="origin"&&(b.structureConfirmationIndex??b.confirmationIndex)<=e.index))continue;
+  const known=classified.filter(b=>eligible(b)&&b.legRole==="origin"&&(b.structureConfirmationIndex??b.confirmationIndex)<=e.index).sort((a,b)=>b.sweepIndex-a.sweepIndex);
+  const fallback=e.label==="BOS"?raw.filter(b=>eligible(b)&&!uninterrupted(b)).sort((a,b)=>b.sweepIndex-a.sweepIndex):[];
+  const chosen=known[0]??fallback[0];
+  if(chosen)kept.set(key(chosen),{...chosen,legRole:"origin",structureConfirmationIndex:e.index});
+ }
+ for(let j=0;j<events.length;j++){
+  const e=events[j];if(e.label!=="CHoCH")continue;
+  const end=events[j+1]?.index??last+1,side=e.side==="high"?"sell-side":"buy-side";
+  const after=[...kept.values()].filter(b=>b.side===side&&b.sweepIndex>e.index&&b.sweepIndex<end&&(b.structureConfirmationIndex??b.confirmationIndex)<end).sort((a,b)=>a.sweepIndex-b.sweepIndex);
+  if(after.some(b=>b.legRole==="origin"))continue;
+  const first=after.find(b=>!uninterrupted(b));if(first)kept.set(key(first),{...first,legRole:"origin"});
+ }
+ return [...kept.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
+}
+
 export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const eps=1e-9;
@@ -1309,7 +1335,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     }
     previous=i;
   }
-  return applyChartLiquidityZoneLifetimes(bars,snapshot,filterLiquidityMarketDirection(snapshot,filterChartLiquidityBlocks(bars,snapshot,blocks)));
+  return applyChartLiquidityZoneLifetimes(bars,snapshot,restoreStructuralLegOrigins(bars,snapshot,blocks,filterChartLiquidityBlocks(bars,snapshot,blocks)));
 }
 
 export interface ClassifiedLiquidityAnalysis {
