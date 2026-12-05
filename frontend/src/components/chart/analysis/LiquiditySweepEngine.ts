@@ -1212,67 +1212,35 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const eps=1e-9;
   const blocks:ChartLiquidityBlock[]=[];
-  type Pool={origin:number;price:number;known:number};
-  type Pending=Pool&{sweep:number};
-  type Track={bull:boolean;pool:Pool|null;pending:Pending|null;lastSweep:number;lastConfirm:number;fresh:number;seen:number};
-  const tracks:Track[]=[true,false].map(bull=>({bull,pool:null,pending:null,lastSweep:-1,lastConfirm:-1,fresh:-1,seen:-1}));
-  type Point=(typeof snapshot.confirmedPoints)[number];
-  const events=new Map<number,Point[]>();
-  for(const p of snapshot.confirmedPoints){
-    if(p.layer!=="internal"&&p.layer!=="external")continue;
-    if(p.confirmationIndex>last||p.confirmationIndex<p.index||!bars[p.index])continue;
-    const list=events.get(p.confirmationIndex)??[];
-    list.push(p);events.set(p.confirmationIndex,list);
-  }
-  const edge=(t:Track,i:number)=>t.bull?bars[i].low:bars[i].high;
-  const breach=(t:Track,value:number,level:number)=>t.bull?value<level-eps:value>level+eps;
+  type Sweep={origin:number;index:number;price:number;extreme:number};
+  const tracks:{bull:boolean;pending:Sweep|null}[]=[{bull:true,pending:null},{bull:false,pending:null}];
+  let previous=-1;
   for(let i=0;i<=last;i++){
     const bar=bars[i];
-    if(bar.volume>0){
-      for(const t of tracks){
-        if(t.pending){
-          const p=t.pending;
-          if(breach(t,edge(t,i),edge(t,p.sweep))){p.sweep=i;continue;}
-          const directional=t.bull?bar.close>bar.open:bar.close<bar.open;
-          if(!directional)continue;
-          const extreme=edge(t,p.sweep),boundary=edge(t,i);
-          const body=t.bull?Math.min(bar.open,bar.close):Math.max(bar.open,bar.close);
-          const reaction=breach(t,extreme,boundary)?boundary:body;
-          if(!breach(t,extreme,reaction))continue;
-          blocks.push({side:t.bull?"sell-side":"buy-side",layer:"external",price:p.price,originIndex:p.origin,breakIndex:p.known,sweepIndex:p.sweep,confirmationIndex:i,zoneLow:t.bull?extreme:reaction,zoneHigh:t.bull?reaction:extreme});
-          t.lastSweep=p.sweep;t.lastConfirm=i;t.fresh=-1;t.pool=null;t.pending=null;
-          continue;
+    if(bar.volume<=0)continue;
+    if(previous<0){previous=i;continue;}
+    const prev=bars[previous];
+    for(const t of tracks){
+      const edge=t.bull?bar.low:bar.high;
+      const reference=t.bull?prev.low:prev.high;
+      const swept=t.bull?edge<reference-eps:edge>reference+eps;
+      const directional=t.bull?bar.close>bar.open:bar.close<bar.open;
+      if(t.pending){
+        const p=t.pending;
+        const deeper=t.bull?edge<p.extreme-eps:edge>p.extreme+eps;
+        if(deeper){t.pending={origin:previous,index:i,price:reference,extreme:edge};continue;}
+        if(!directional)continue;
+        const lower=t.bull?p.extreme:edge;
+        const upper=t.bull?edge:p.extreme;
+        if(upper>lower+eps){
+          blocks.push({side:t.bull?"sell-side":"buy-side",layer:"external",price:p.price,originIndex:p.origin,breakIndex:p.origin,sweepIndex:p.index,confirmationIndex:i,zoneLow:lower,zoneHigh:upper});
         }
-        if(t.pool&&breach(t,edge(t,i),t.pool.price)){
-          t.pending={...t.pool,sweep:i};t.pool=null;
-        }
+        t.pending=null;
+        continue;
       }
+      if(swept)t.pending={origin:previous,index:i,price:reference,extreme:edge};
     }
-    const confirmed=(events.get(i)??[]).sort((a,b)=>a.index-b.index);
-    // Rearm only after genuinely fresh opposite-side structure.
-    for(const p of confirmed){
-      for(const t of tracks){
-        if(t.lastSweep<0||t.fresh>=0||t.pending)continue;
-        if(p.side!==(t.bull?"high":"low")||p.index<t.lastConfirm||p.index<=t.lastSweep)continue;
-        const old=bars[t.lastSweep],now=bars[p.index];
-        if(t.bull?now.high>old.high+eps:now.low<old.low-eps)t.fresh=p.index;
-      }
-    }
-    // Register confirmed structural liquidity for future candles only.
-    for(const p of confirmed){
-      const t=tracks[p.side==="low"?0:1];
-      if(p.index<=t.seen||bars[p.index].volume<=0)continue;
-      t.seen=p.index;
-      if(t.pending)continue;
-      if(t.lastSweep>=0&&(t.fresh<0||p.index<t.fresh))continue;
-      const price=edge(t,p.index);
-      let alreadySwept=false;
-      for(let j=p.index+1;j<=i;j++){
-        if(bars[j].volume>0&&breach(t,edge(t,j),price)){alreadySwept=true;break;}
-      }
-      if(alreadySwept)continue;
-      t.pool={origin:p.index,price,known:i};
-    }
+    previous=i;
   }
   return applyChartLiquidityZoneLifetimes(bars,snapshot,blocks);
 }
