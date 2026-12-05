@@ -176,6 +176,7 @@ const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
   liquiditySweeps: true,
   liquidityTargets: true,
   liquidityBlocks: true,
+  battleZones: false,
   liquidityTrapSetup: true,
   demandZones: true,
 };

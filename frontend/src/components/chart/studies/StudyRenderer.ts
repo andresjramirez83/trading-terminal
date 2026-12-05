@@ -1,3 +1,4 @@
+import { detectBattleZones, type BattleZone } from "./BattleZonesStudy";
 import { detectRoundedPatterns, type RoundedPattern, selectChronologicalPatternLocks, type PatternLockCandidate } from "./ConsolidationStudy";
 import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern, detectReversalPatterns, reversalNecklineAt, type ReversalPattern } from "./ConsolidationStudy";
 // src/components/chart/studies/StudyRenderer.ts
@@ -525,6 +526,14 @@ export class StudyRenderer {
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
   private liquidityBlocksVisible = true;
+  private battleZonesVisible = false;
+  private battleZones: BattleZone[] = [];
+  setBattleZonesVisible(visible:boolean):void {
+    if(this.battleZonesVisible===visible)return;
+    this.battleZonesVisible=visible;
+    this.battleZones=visible?detectBattleZones(this.latestContext?.bars??[]):[];
+    this.scheduleOverlayRender();
+  }
   private liquidityTrapSetupVisible = true;
 
   setLiquidityVisibility(sweeps:boolean,targets:boolean,trapSetup=true,blocks=true):void {
@@ -563,6 +572,7 @@ export class StudyRenderer {
 
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
+    this.battleZones=this.battleZonesVisible?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
@@ -1638,6 +1648,19 @@ export class StudyRenderer {
 
     // Swap the overlay in one DOM mutation. Combined with viewport culling,
     // this avoids rebuilding hundreds of off-screen labels while panning.
+    if(this.battleZonesVisible){
+      for(const battle of this.battleZones){
+        const x1=timeScale.timeToCoordinate(battle.startTime as Time);
+        const x2=timeScale.timeToCoordinate(battle.endTime as Time);
+        const y=this.series.priceToCoordinate(battle.price);
+        if(x1===null||x2===null||y===null||![x1,x2,y].every(Number.isFinite))continue;
+        const left=Math.max(0,x1),right=Math.min(viewportWidth,x2);
+        if(right<=left||y<0||y>this.overlay.clientHeight)continue;
+        const line=document.createElement("div");
+        Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",height:"2px",background:"#3b82f6",pointerEvents:"none"});
+        fragment.appendChild(line);
+      }
+    }
     this.overlay.replaceChildren(fragment);
   }
 }

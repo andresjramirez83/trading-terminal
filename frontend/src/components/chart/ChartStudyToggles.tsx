@@ -21,6 +21,7 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "liquiditySweeps", label: "Liquidity Sweeps" },
   { key: "liquidityTargets", label: "Untouched Liquidity Targets" },
   { key: "liquidityBlocks", label: "Liquidity Blocks" },
+  { key: "battleZones", label: "Battle Zones" },
   { key: "liquidityTrapSetup", label: "Liquidity Trap Setup" },
   { key: "demandZones", label: "Auto Demand Zones" },
 ];
@@ -150,7 +151,7 @@ export default function ChartStudyToggles({ visibility, onChange }: Props) {
               >
                 <input
                   type="checkbox"
-                  checked={active}
+                  checked={Boolean(active)}
                   onChange={() =>
                     onChange({
                       ...visibility,
