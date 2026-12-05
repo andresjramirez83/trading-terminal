@@ -1558,7 +1558,7 @@ export class StudyRenderer {
       const blocks=this.classifiedLiquidity.chartLiquidityBlocks??[];
       const blockKeys=new Set<string>();
       if(this.liquidityBlocksVisible)for(const block of blocks){
-        const bull=block.side==="sell-side",internal=block.layer==="internal",continuation=block.legRole==="continuation",color=continuation?"#3b82f6":bull?"#22c55e":"#ef4444";
+        const bull=block.side==="sell-side",internal=block.layer==="internal",continuation=block.legRole==="continuation",color=bull?(continuation?"#3b82f6":"#22c55e"):(continuation?"#eab308":"#ef4444");
         const sweep=bars[block.sweepIndex],origin=sweep;
         const lower=block.zoneLow,upper=block.zoneHigh;
         if(!sweep||!origin||typeof lower!=="number"||typeof upper!=="number"||upper<=lower)continue;
@@ -1571,7 +1571,7 @@ export class StudyRenderer {
         const top=Math.max(0,Math.min(y1,y2)),bottom=Math.min(this.overlay.clientHeight,Math.max(y1,y2));
         if(end<=left||bottom<=top)continue;
         const zone=document.createElement("div");
-        Object.assign(zone.style,{position:"absolute",left:left+"px",top:top+"px",width:(end-left)+"px",height:(bottom-top)+"px",background:continuation?"rgba(59,130,246,0.12)":bull?"rgba(34,197,94,0.12)":"rgba(239,68,68,0.12)",border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});
+        Object.assign(zone.style,{position:"absolute",left:left+"px",top:top+"px",width:(end-left)+"px",height:(bottom-top)+"px",background:bull?(continuation?"rgba(59,130,246,0.12)":"rgba(34,197,94,0.12)"):(continuation?"rgba(234,179,8,0.14)":"rgba(239,68,68,0.12)"),border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});
         fragment.appendChild(zone);
         if(internal){
           const label=document.createElement("span");label.textContent="ILB";
