@@ -1152,6 +1152,7 @@ export function buildChartSecondarySweepRecords(
 }
 
 export interface ChartLiquidityBlock {
+  legRole?: "origin"|"continuation";
   zoneLow?:number;
   zoneHigh?:number;
   zoneEndIndex?:number|null;
@@ -1209,37 +1210,50 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 
 
 function filterChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,blocks:ChartLiquidityBlock[]):ChartLiquidityBlock[]{
-  const eps=1e-9;
+  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex);
+  const points=snapshot.confirmedPoints.filter(p=>p.confirmationIndex<=last).sort((a,b)=>a.index-b.index);
   const kept:ChartLiquidityBlock[]=[];
-  const edge=(b:ChartLiquidityBlock)=>b.side==="sell-side"?(b.zoneLow??bars[b.sweepIndex].low):(b.zoneHigh??bars[b.sweepIndex].high);
-  for(const block of [...blocks].sort((a,b)=>a.confirmationIndex-b.confirmationIndex)){
-    const bull=block.side==="sell-side";
-    const same=kept.filter(b=>b.side===block.side);
-    const prev=same.at(-1);
-    const current={...block};
-    if(!prev){kept.push(current);continue;}
-    const price=edge(current),prior=edge(prev);
-    if(Math.abs(price-prior)<=eps)continue;
-    const moreExtreme=bull?price<prior-eps:price>prior+eps;
-    if(moreExtreme){
-      for(const existing of same){
-        const superseded=bull?edge(existing)>=price-eps:edge(existing)<=price+eps;
-        if(superseded&&(existing.zoneEndIndex==null||existing.zoneEndIndex>current.confirmationIndex))existing.zoneEndIndex=current.confirmationIndex;
+  for(const bull of [true,false]){
+    const originSide=bull?"low":"high",targetSide=bull?"high":"low";
+    const side=bull?"sell-side":"buy-side";
+    const origins=points.filter(p=>p.side===originSide&&(p.layer==="external"||p.layer==="major"));
+    const targets=points.filter(p=>p.side===targetSide&&p.layer==="internal");
+    const usedOrigins=new Set<number>(),usedTargets=new Set<number>();
+    let active:ChartLiquidityBlock|null=null;
+    const edge=(b:ChartLiquidityBlock)=>bull?(b.zoneLow??bars[b.sweepIndex].low):(b.zoneHigh??bars[b.sweepIndex].high);
+    const adverse=(b:CleanBar,level:number)=>bull?b.low<level-eps:b.high>level+eps;
+    const directional=(b:CleanBar)=>bull?b.close>b.open:b.close<b.open;
+    for(const block of blocks.filter(b=>b.side===side&&b.confirmationIndex<=last).sort((a,b)=>a.sweepIndex-b.sweepIndex)){
+      const sweep=bars[block.sweepIndex],reaction=bars[block.confirmationIndex];
+      if(!sweep||!reaction)continue;
+      if(active&&bars.slice(active.confirmationIndex+1,block.sweepIndex+1).some(b=>b.volume>0&&adverse(b,edge(active!))))active=null;
+      const anchor=origins.filter(p=>p.index<=block.sweepIndex).at(-1);
+      const atBeginning=anchor&&!usedOrigins.has(anchor.index)&&!points.some(p=>p.side===targetSide&&p.index>anchor.index&&p.index<block.sweepIndex);
+      if(atBeginning&&anchor){
+        active={...block,legRole:"origin"};
+        usedOrigins.add(anchor.index);
+        kept.push(active);
+        continue;
       }
-      kept.push(current);
-      continue;
+      if(!active)continue;
+      const uninterrupted=bars.slice(block.originIndex,block.confirmationIndex+1).filter(b=>b.volume>0).every(directional);
+      if(uninterrupted){kept.push({...block,legRole:"continuation"});continue;}
+      const reference=targets.filter(p=>p.index<block.sweepIndex&&p.confirmationIndex<=block.confirmationIndex).at(-1);
+      if(!reference||usedTargets.has(reference.index))continue;
+      const nextOrigin=origins.find(p=>p.index>block.sweepIndex);
+      const limit=Math.min(last,nextOrigin?nextOrigin.index-1:last);
+      for(let i=block.confirmationIndex;i<=limit;i++){
+        const b=bars[i];if(!b||b.volume<=0)continue;
+        if(adverse(b,edge(block)))break;
+        if(bull?b.high>reference.wickPrice+eps:b.low<reference.wickPrice-eps){
+          kept.push({...block,legRole:"continuation",structureConfirmationIndex:i});
+          usedTargets.add(reference.index);
+          break;
+        }
+      }
     }
-    const reaction=bars[prev.confirmationIndex];
-    if(!reaction)continue;
-    const pullback=snapshot.confirmedPoints.some(p=>{
-      if(p.layer!=="internal"&&p.layer!=="external")return false;
-      if(p.side!==(bull?"high":"low")||p.index<=prev.confirmationIndex||p.index>=current.sweepIndex||p.confirmationIndex>current.sweepIndex)return false;
-      const pivot=bars[p.index];
-      return !!pivot&&(bull?pivot.high>reaction.high+eps:pivot.low<reaction.low-eps);
-    });
-    if(pullback)kept.push(current);
   }
-  return kept;
+  return kept.sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
 }
 
 export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
@@ -1276,7 +1290,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     }
     previous=i;
   }
-  return filterChartLiquidityBlocks(bars,snapshot,applyChartLiquidityZoneLifetimes(bars,snapshot,blocks));
+  return applyChartLiquidityZoneLifetimes(bars,snapshot,filterChartLiquidityBlocks(bars,snapshot,blocks));
 }
 
 export interface ClassifiedLiquidityAnalysis {
