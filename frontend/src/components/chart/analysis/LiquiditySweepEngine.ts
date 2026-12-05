@@ -1208,6 +1208,40 @@ export function applyChartLiquidityZoneLifetimes(bars:readonly CleanBar[],snapsh
 
 
 
+function filterChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,blocks:ChartLiquidityBlock[]):ChartLiquidityBlock[]{
+  const eps=1e-9;
+  const kept:ChartLiquidityBlock[]=[];
+  const edge=(b:ChartLiquidityBlock)=>b.side==="sell-side"?(b.zoneLow??bars[b.sweepIndex].low):(b.zoneHigh??bars[b.sweepIndex].high);
+  for(const block of [...blocks].sort((a,b)=>a.confirmationIndex-b.confirmationIndex)){
+    const bull=block.side==="sell-side";
+    const same=kept.filter(b=>b.side===block.side);
+    const prev=same.at(-1);
+    const current={...block};
+    if(!prev){kept.push(current);continue;}
+    const price=edge(current),prior=edge(prev);
+    if(Math.abs(price-prior)<=eps)continue;
+    const moreExtreme=bull?price<prior-eps:price>prior+eps;
+    if(moreExtreme){
+      for(const existing of same){
+        const superseded=bull?edge(existing)>=price-eps:edge(existing)<=price+eps;
+        if(superseded&&(existing.zoneEndIndex==null||existing.zoneEndIndex>current.confirmationIndex))existing.zoneEndIndex=current.confirmationIndex;
+      }
+      kept.push(current);
+      continue;
+    }
+    const reaction=bars[prev.confirmationIndex];
+    if(!reaction)continue;
+    const pullback=snapshot.confirmedPoints.some(p=>{
+      if(p.layer!=="internal"&&p.layer!=="external")return false;
+      if(p.side!==(bull?"high":"low")||p.index<=prev.confirmationIndex||p.index>=current.sweepIndex||p.confirmationIndex>current.sweepIndex)return false;
+      const pivot=bars[p.index];
+      return !!pivot&&(bull?pivot.high>reaction.high+eps:pivot.low<reaction.low-eps);
+    });
+    if(pullback)kept.push(current);
+  }
+  return kept;
+}
+
 export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex);
   const eps=1e-9;
@@ -1242,7 +1276,7 @@ export function buildChartLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retu
     }
     previous=i;
   }
-  return applyChartLiquidityZoneLifetimes(bars,snapshot,blocks);
+  return filterChartLiquidityBlocks(bars,snapshot,applyChartLiquidityZoneLifetimes(bars,snapshot,blocks));
 }
 
 export interface ClassifiedLiquidityAnalysis {
