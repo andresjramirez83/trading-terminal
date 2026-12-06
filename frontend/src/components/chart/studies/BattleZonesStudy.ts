@@ -37,6 +37,37 @@ function detectStructuralBattleCandidates(bars:BattleBar[],interval:number):Cand
  return found;
 }
 
+function detectShortBattleCandidates(bars:BattleBar[],interval:number):Array<Candidate & {typical:number}>{
+ const found:Array<Candidate & {typical:number}>=[];
+ for(let i=0;i<bars.length-4;i++){
+  for(let n=4;n<=12&&i+n<bars.length-1;n++){
+   const w=bars.slice(i,i+n),typical=median(w.map(b=>b.high-b.low));
+   if(typical<=0||w[n-1].time-w[0].time>30*interval||w.some((b,j)=>j>0&&b.time-w[j-1].time>12*interval))continue;
+   const tol=typical*0.12;
+   const levels=[...new Set(w.flatMap(b=>[b.open,b.high,b.low,b.close]))];
+   for(const level of levels){
+    let r=0,s=0,error=0,miss=0,maxMiss=0,switches=0,lastSide=0,first=-1,last=-1;
+    for(let j=0;j<n;j++){
+     const b=w[j],mid=(b.open+b.close)/2,side=mid<level?-1:1;
+     const d=side<0?Math.min(Math.abs(b.high-level),Math.abs(Math.max(b.open,b.close)-level)):Math.min(Math.abs(b.low-level),Math.abs(Math.min(b.open,b.close)-level));
+     if(d<=tol){if(side<0)r++;else s++;if(lastSide&&lastSide!==side)switches++;lastSide=side;error+=d;if(first<0)first=j;last=j;miss=0;}else{miss++;maxMiss=Math.max(maxMiss,miss);}
+    }
+    const coverage=(r+s)/n;
+    if(r<2||s<2||coverage<0.60||maxMiss>2||first!==0||last!==n-1)continue;
+    const departure=bars.slice(i+n,Math.min(i+n+3,bars.length-1)).find(b=>b.time-w[n-1].time<=12*interval&&(b.close-level)*lastSide>=typical*0.5);
+    if(!departure)continue;
+    const score=(coverage+Math.min(r,s)/(r+s)-error/((r+s)*tol)*0.4+(r+s)*0.04+switches*0.3)/6;
+    const ratio=(Math.max(...w.map(b=>b.high))-Math.min(...w.map(b=>b.low)))/typical;
+    found.push({start:i,end:i+n-1,n,level,r,s,coverage,ratio,score,typical});
+   }
+  }
+ }
+ found.sort((a,b)=>b.score-a.score||b.n-a.n);
+ const selected:typeof found=[];
+ for(const x of found)if(!selected.some(y=>x.start<=y.end+1&&x.end>=y.start-1&&Math.abs(x.level-y.level)<=0.4*Math.max(x.typical,y.typical)))selected.push(x);
+ return selected;
+}
+
 export function detectBattleZones(input:readonly (Omit<BattleBar,"time"> & {time:unknown})[]):BattleZone[]{
  const bars=input.filter((b):b is BattleBar=>typeof b.time==="number"&&Number.isFinite(b.time)&&b.volume>0).sort((a,b)=>a.time-b.time);
  if(bars.length<10)return [];
@@ -81,5 +112,6 @@ export function detectBattleZones(input:readonly (Omit<BattleBar,"time"> & {time
  const selected:Candidate[]=[];
  for(const x of found)if(selected.every(y=>x.end<y.start||x.start>y.end))selected.push(x);
  for(const x of detectStructuralBattleCandidates(bars,interval).sort((a,b)=>b.n-a.n||b.score-a.score))if(selected.every(y=>x.end<y.start||x.start>y.end))selected.push(x);
+ for(const x of detectShortBattleCandidates(bars,interval))if(!selected.some(y=>x.start<=y.end+1&&x.end>=y.start-1&&Math.abs(x.level-y.level)<=0.4*x.typical))selected.push(x);
  return selected.sort((a,b)=>a.start-b.start).map(x=>({startTime:bars[x.start].time,endTime:bars[x.end].time,price:x.level,candles:x.n,resistance:x.r,support:x.s,coverage:x.coverage,rangeRatio:x.ratio,score:x.score}));
 }
