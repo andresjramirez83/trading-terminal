@@ -2,6 +2,41 @@ export interface BattleBar {time:number;open:number;high:number;low:number;close
 export interface BattleZone {startTime:number;endTime:number;price:number;candles:number;resistance:number;support:number;coverage:number;rangeRatio:number;score:number;}
 interface Candidate {start:number;end:number;n:number;level:number;r:number;s:number;coverage:number;ratio:number;score:number;}
 function median(a:number[]):number {const s=[...a].sort((x,y)=>x-y),m=Math.floor(s.length/2);return s.length%2?s[m]:(s[m-1]+s[m])/2;}
+function detectStructuralBattleCandidates(bars:BattleBar[],interval:number):Candidate[]{
+ const found:Candidate[]=[];
+ for(const bull of [true,false]){
+  const edge=(b:BattleBar)=>bull?b.high:-b.low;
+  const close=(b:BattleBar)=>bull?b.close:-b.close;
+  const opposite=(b:BattleBar)=>bull?b.low:-b.high;
+  for(let i=16;i<bars.length-9;i++){
+   const level=edge(bars[i]);
+   if(level<edge(bars[i-1])||level<=edge(bars[i+1]))continue;
+   const prior=bars.slice(i-16,i),move=level-Math.min(...prior.map(opposite));
+   const typical=median(prior.map(b=>b.high-b.low).filter(x=>x>0));
+   if(!Number.isFinite(typical)||typical<=0||move<typical*4)continue;
+   const tol=typical*0.20;
+   let depth=0;
+   for(let j=i+1;j<=Math.min(i+48,bars.length-2);j++){
+    const b=bars[j];
+    if(b.time-bars[i].time>90*interval||b.time-bars[j-1].time>12*interval)break;
+    if(close(b)>level+tol){
+     if(j-i<8||depth<typical*1.5||depth>move*0.8||close(b)-level<typical*0.5)break;
+     const retest=bars.slice(Math.max(i+2,j-3),j).some(x=>Math.abs(edge(x)-level)<=tol);
+     if(!retest)break;
+     const w=bars.slice(i,j+1),n=w.length;
+     const touches=w.slice(0,-1).filter(x=>Math.abs(edge(x)-level)<=tol).length;
+     found.push({start:i,end:j,n,level:bull?level:-level,r:bull?touches:0,s:bull?0:touches,coverage:touches/n,ratio:depth/typical,score:0.7});
+     break;
+    }
+    if(edge(b)>level+tol)break;
+    depth=Math.max(depth,level-opposite(b));
+    if(depth>move*0.8)break;
+   }
+  }
+ }
+ return found;
+}
+
 export function detectBattleZones(input:readonly (Omit<BattleBar,"time"> & {time:unknown})[]):BattleZone[]{
  const bars=input.filter((b):b is BattleBar=>typeof b.time==="number"&&Number.isFinite(b.time)&&b.volume>0).sort((a,b)=>a.time-b.time);
  if(bars.length<10)return [];
@@ -45,5 +80,6 @@ export function detectBattleZones(input:readonly (Omit<BattleBar,"time"> & {time
  found.sort((a,b)=>b.n-a.n||b.score-a.score);
  const selected:Candidate[]=[];
  for(const x of found)if(selected.every(y=>x.end<y.start||x.start>y.end))selected.push(x);
+ for(const x of detectStructuralBattleCandidates(bars,interval).sort((a,b)=>b.n-a.n||b.score-a.score))if(selected.every(y=>x.end<y.start||x.start>y.end))selected.push(x);
  return selected.sort((a,b)=>a.start-b.start).map(x=>({startTime:bars[x.start].time,endTime:bars[x.end].time,price:x.level,candles:x.n,resistance:x.r,support:x.s,coverage:x.coverage,rangeRatio:x.ratio,score:x.score}));
 }
