@@ -12,7 +12,8 @@ export interface TerritoryLevel {kind:"blue"|"red"|"yellow"|"battle-zone";low:nu
 export interface FlankTerritory {flankNumber:number;knownIndex:number;levels:TerritoryLevel[];objectives:{confirmationIndex:number;target:TerritoryLevel;reachedIndex?:number}[];}
 export type BattlefieldState="standby"|"defending"|"awaiting-response"|"weak-response"|"countered"|"counterattack-confirmed"|"objective-reached"|"flank-lost"|"retreat"|"battle-ended";
 export interface BattlefieldDecision {index:number;state:BattlefieldState;flankNumber?:number;strikeIndex?:number;objectivePrice?:number;alamoLost:boolean;recaptured:number;}
-export interface FlankBattle {decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface FlankSweepReclaim {battleKnownIndex?:number;flankNumber:number;sweepIndex:number;sweepLow:number;battlePrice?:number;confirmationIndex?:number;target?:number;endIndex?:number;status:"waiting"|"confirmed"|"dead"|"target-reached"|"no-battle-zone"|"no-red-target"|"outside-flank";}
+export interface FlankBattle {sweepReclaims:FlankSweepReclaim[];decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -28,7 +29,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[]};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[],sweepReclaims:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -46,6 +47,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   battle.responses=detectStrikeResponses(bars,battle,last);
   battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
   battle.decisions=buildBattlefieldDecisions(bars,battle,last);
+  battle.sweepReclaims=trackFlankSweepReclaims(bars,battle,last);
   battles.push(battle);
  }
  return battles;
@@ -182,23 +184,30 @@ export function buildBattlefieldDecisions(bars:readonly CleanBar[],battle:FlankB
 }
 
 export interface BattlefieldTrade {signalIndex:number;status:"skipped"|"open"|"closed";reason:string;stop:number;target:number;entryIndex?:number;entryPrice?:number;exitIndex?:number;exitPrice?:number;grossPerShare?:number;rMultiple?:number;}
-export function simulateBattlefieldBracket(bars:readonly CleanBar[],signalIndex:number,last:number,stop:number,target:number,alamo?:DefenseBoundary):BattlefieldTrade{
+export function simulateBattlefieldBracket(bars:readonly CleanBar[],signalIndex:number,last:number,stop:number,target:number,alamo?:DefenseBoundary,entryZone?:{low:number;high:number;previousBattleZone?:DefenseBoundary},reclaimPrice?:number,allowReclaimRetest=false):BattlefieldTrade{
  const t:BattlefieldTrade={signalIndex,status:"skipped",reason:"no-next-candle",stop,target};
  const end=Math.min(last,bars.length-1);let i=signalIndex+1;
  while(i<=end&&bars[i].volume<=0)i++;
  if(i>end)return t;
  const entry=bars[i].open;
  if(!Number.isFinite(entry)||!(stop<entry&&entry<target)){t.reason="entry-outside-plan";return t;}
+ if(entryZone&&(entry<entryZone.low||entry>entryZone.high)){t.reason="outside-flank";return t;}
+ if(!allowReclaimRetest&&reclaimPrice!==undefined&&entry<=reclaimPrice){t.reason="reclaim-not-held";return t;}
  t.status="open";t.reason="end-of-data";t.entryIndex=i;t.entryPrice=entry;
  const close=(j:number,price:number,reason:string)=>{t.status="closed";t.reason=reason;t.exitIndex=j;t.exitPrice=price;t.grossPerShare=price-entry;t.rMultiple=(price-entry)/(entry-stop);return t;};
- let structuralExit=false;
+ const retreat=entryZone?.previousBattleZone?.price;
+ const emergency=retreat!==undefined&&retreat>=stop;
+ const protective=emergency?retreat!:stop;
+ let structuralExit:string|undefined;
  for(let j=i;j<=end;j++){const b=bars[j];if(!b||b.volume<=0)continue;
-  if(structuralExit)return close(j,b.open,"alamo-lost");
-  if(b.open<=stop)return close(j,b.open,"stop-gap");
+  if(structuralExit)return close(j,b.open,structuralExit);
+  if(b.open<=protective)return close(j,b.open,emergency?"retreat-gap":"stop-gap");
   if(b.open>=target)return close(j,target,"target");
-  if(b.low<=stop)return close(j,stop,"stop");
+  if(b.low<=protective)return close(j,protective,emergency?"emergency-retreat":"stop");
   if(b.high>=target)return close(j,target,"target");
-  if(alamo&&b.close<alamo.price-1e-9)structuralExit=true;
+  if(alamo&&b.close<alamo.price-1e-9)structuralExit="alamo-lost";
+  else if(entryZone&&b.close<entryZone.low-1e-9)structuralExit="flank-lost";
+  else if(reclaimPrice!==undefined&&b.close<reclaimPrice-1e-9)structuralExit="battle-zone-lost";
  }
  return t;
 }
@@ -211,7 +220,8 @@ export function simulateBattlefieldTrades(bars:readonly CleanBar[],battle:FlankB
   if(!allowAfterAlamo&&(!battle.alamo||d.alamoLost)){skip("alamo-unavailable-or-lost");continue;}
   if(d.index<=busyUntil){skip("position-already-open");continue;}
   if(!Number.isFinite(target)||target<=bars[d.index].close||stop>=bars[d.index].close){skip("invalid-bracket");continue;}
-  const trade=simulateBattlefieldBracket(bars,d.index,last,stop,target,allowAfterAlamo?undefined:battle.alamo);result.push(trade);
+  if(bars[d.index].close<f.low||bars[d.index].close>f.high){skip("confirmation-outside-flank");continue;}
+  const trade=simulateBattlefieldBracket(bars,d.index,last,stop,target,allowAfterAlamo?undefined:battle.alamo,f);result.push(trade);
   if(trade.status==="closed")busyUntil=trade.exitIndex!;else if(trade.status==="open")busyUntil=last;
  }
  return result;
@@ -227,4 +237,57 @@ export function classifyEngulfing(bars:readonly CleanBar[],i:number):EngulfingSi
  for(let j=i-1;j>=0&&count<3;j--){const p=bars[j];if(p.volume<=0)continue;if(bull?p.close>=p.open:p.close<=p.open)break;const pl=Math.min(p.open,p.close),ph=Math.max(p.open,p.close);if(low>pl+eps||high<ph-eps||!(low<pl-eps||high>ph+eps))break;count++;}
  if(count===0)return;
  return {type:displacement?"displacement":"rejection",count};
+}
+
+export function getFlankBattleLine(bars:readonly CleanBar[],f:FlankDefense,i:number):number|undefined{
+ const touch=f.firstTouchIndex;if(touch===undefined||!bars[touch]||!bars[i])return;
+ return detectBattleZones(bars.slice(0,i+1)).filter(z=>z.price>f.low&&z.price<f.high&&z.startTime>=Number(bars[touch].time)&&z.endTime<=Number(bars[i].time)).sort((a,b)=>b.endTime-a.endTime||b.score-a.score)[0]?.price;
+}
+export function getFirstRedObjective(bars:readonly CleanBar[],i:number):number|undefined{
+ const prefix=bars.slice(0,i+1),b=prefix[prefix.length-1];if(!b||prefix.length<2)return;
+ const interval=Math.max(1,Number(b.time)-Number(prefix[prefix.length-2].time));prefix.push({...b,time:(Number(b.time)+interval) as CleanBar["time"],open:b.close,high:b.close,low:b.close,volume:0});
+ const snapshot=buildCanonicalStructureSnapshot(prefix);
+ return buildChartLiquidityBlocks(prefix,snapshot).filter(z=>z.side==="buy-side"&&z.legRole==="origin"&&z.zoneLow!==undefined&&z.zoneLow>b.close&&Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)<=i&&(z.zoneEndIndex==null||z.zoneEndIndex>i)).sort((a,b)=>a.zoneLow!-b.zoneLow!)[0]?.zoneLow;
+}
+export function trackFlankSweepReclaims(bars:readonly CleanBar[],battle:FlankBattle,last:number,lineAt=getFlankBattleLine,targetAt=getFirstRedObjective):FlankSweepReclaim[]{
+ const result:FlankSweepReclaim[]=[],eps=1e-9;
+ for(const f of battle.flanks){if(f.firstTouchIndex===undefined)continue;let active:FlankSweepReclaim|undefined,previousSweep:number|undefined;
+ const stop=Math.min(last,battle.endIndex??last);
+ for(let i=f.firstTouchIndex;i<=stop;i++){const b=bars[i];if(!b||b.volume<=0)continue;
+ const failed=(f.status==="lost"&&f.resolvedIndex!==undefined&&f.resolvedIndex<=i)||(f.previousBattleZone?.breachIndex!==undefined&&f.previousBattleZone.breachIndex<=i)||b.close<f.low-eps;
+ if(failed){if(active){active.status="dead";active.endIndex=i;}break;}
+ if(active){
+  if(active.status==="confirmed"){
+   if(b.low<=active.sweepLow+eps||b.close<active.battlePrice!-eps){active.status="dead";active.endIndex=i;active=undefined;}
+   else if(active.target!==undefined&&b.high>=active.target){active.status="target-reached";active.endIndex=i;active=undefined;}
+   continue;
+  }
+  if(b.low<=active.sweepLow+eps){active.status="dead";active.endIndex=i;active=undefined;}
+  else{
+   if(active.battlePrice===undefined){const line=lineAt(bars,f,i);if(line!==undefined){active.battlePrice=line;active.battleKnownIndex=i;}}
+   if(active.battlePrice!==undefined&&b.close>active.battlePrice+eps){
+    if(b.close>f.high+eps){active.status="outside-flank";active.endIndex=i;active=undefined;continue;}
+    active.confirmationIndex=i;previousSweep=active.sweepLow;active.target=targetAt(bars,i);
+    if(active.target===undefined||active.target<=b.close){active.status="no-red-target";active.endIndex=i;active=undefined;continue;}
+    active.status="confirmed";
+   }
+   continue;
+  }
+ }
+ if(b.close<f.low-eps||b.close>f.high+eps||b.high<=b.low)continue;
+ const wick=Math.min(b.open,b.close)-b.low,range=b.high-b.low;if(wick/range<0.35||wick<Math.abs(b.close-b.open))continue;
+ let j=i-1;while(j>=0&&bars[j].volume<=0)j--;if(j<0)continue;
+ const sweep=previousSweep===undefined?b.low<f.low-eps&&b.low<bars[j].low-eps:b.low>previousSweep+eps&&b.low<bars[j].low-eps;
+ if(!sweep)continue;
+ const line=lineAt(bars,f,i);active={flankNumber:f.number,sweepIndex:i,sweepLow:b.low,battlePrice:line,battleKnownIndex:line===undefined?undefined:i,status:"waiting"};result.push(active);
+ }
+ }
+ return result;
+}
+export function simulateFlankSweepTrades(bars:readonly CleanBar[],battle:FlankBattle,last:number,allowAfterAlamo=false,allowReclaimRetest=false):BattlefieldTrade[]{
+ const trades:BattlefieldTrade[]= [];let busy=-1;
+ for(const s of [...battle.sweepReclaims].sort((a,b)=>(a.confirmationIndex??Infinity)-(b.confirmationIndex??Infinity))){const i=s.confirmationIndex;if(i===undefined||i>last||s.target===undefined)continue;const f=battle.flanks.find(x=>x.number===s.flankNumber);if(!f)continue;
+ if(!allowAfterAlamo&&(!battle.alamo||battle.alamo.breachIndex!==undefined&&battle.alamo.breachIndex<=i)){trades.push({signalIndex:i,status:"skipped",reason:"alamo-unavailable-or-lost",stop:s.sweepLow,target:s.target});continue;}
+ if(i<=busy)continue;const t=simulateBattlefieldBracket(bars,i,last,s.sweepLow,s.target,allowAfterAlamo?undefined:battle.alamo,f,s.battlePrice,allowReclaimRetest);trades.push(t);if(t.status==="closed")busy=t.exitIndex!;else if(t.status==="open")busy=last;
+ }return trades;
 }

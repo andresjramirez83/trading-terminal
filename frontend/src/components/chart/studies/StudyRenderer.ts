@@ -1796,6 +1796,34 @@ export class StudyRenderer {
         }
       }
     }
+    if(this.flankDefenseVisible&&this.latestContext&&this.flankBattles.length){
+      const bars=this.latestContext.bars,battle=this.flankBattles[this.flankBattles.length-1];
+      const setups=battle.sweepReclaims.filter(s=>s.confirmationIndex!==undefined&&s.target!==undefined);
+      const setup=setups[setups.length-1];
+      if(setup&&setup.confirmationIndex!==undefined&&setup.target!==undefined){
+        const f=battle.flanks.find(x=>x.number===setup.flankNumber),bar=bars[setup.confirmationIndex];
+        const x=bar?timeScale.timeToCoordinate(bar.time as Time):null;
+        const entry=f?.firstTouchIndex!==undefined?bars[f.firstTouchIndex]:undefined;
+        const entryX=entry?timeScale.timeToCoordinate(entry.time as Time):null;
+        if(x!==null&&entryX!==null&&Number.isFinite(x)&&Number.isFinite(entryX)&&x<=viewportWidth){
+          const end=setup.endIndex!==undefined?bars[setup.endIndex]:undefined;
+          const endX=end?timeScale.timeToCoordinate(end.time as Time):null;
+          const left=Math.max(0,entryX-190),right=Math.min(viewportWidth,endX??viewportWidth);
+          const occupied:number[]=[];
+          const mark=(price:number,name:string,color:string,drawLine:boolean)=>{
+            const y=this.series.priceToCoordinate(price);if(y===null||!Number.isFinite(y)||y<0||y>this.overlay.clientHeight)return;
+            if(drawLine&&right>Math.max(0,x)){const line=document.createElement("div");Object.assign(line.style,{position:"absolute",left:Math.max(0,x)+"px",top:y+"px",width:(right-Math.max(0,x))+"px",borderTop:"1px dashed "+color,opacity:"0.8",pointerEvents:"none",zIndex:"25"});fragment.appendChild(line);}
+            let top=Math.max(0,y-17);while(occupied.some(p=>Math.abs(p-top)<15))top+=15;if(top>this.overlay.clientHeight-15)return;occupied.push(top);
+            if(entryX<150)return;const el=document.createElement("div");Object.assign(el.style,{position:"absolute",left:left+"px",top:top+"px",width:Math.min(180,entryX-left-8)+"px",textAlign:"right",color,fontSize:"10px",fontWeight:"bold",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none",zIndex:"29"});el.textContent=name;fragment.appendChild(el);
+          };
+          const reached=setup.status==="target-reached",dead=setup.status==="dead";
+          mark(setup.target,(reached?"TARGET REACHED ":dead?"TARGET CANCELLED ":"RED TARGET ")+setup.target.toFixed(2),reached?"#4ade80":dead?"#ef4444":"#eab308",true);
+          mark(setup.sweepLow,"SWEEP STOP "+setup.sweepLow.toFixed(2),"#ef4444",true);
+          if(setup.battlePrice!==undefined){mark(setup.battlePrice,"RECLAIM "+setup.battlePrice.toFixed(4),"#4ade80",false);}
+          if(!battle.alamo||battle.alamo.breachIndex!==undefined&&battle.alamo.breachIndex<=setup.confirmationIndex){mark(f?.high??bar.close,"RESEARCH ONLY - ALAMO","#eab308",false);}
+        }
+      }
+    }
     if(this.battleZonesVisible){
       for(const battle of this.battleZones){
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);
