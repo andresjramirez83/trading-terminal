@@ -1298,6 +1298,18 @@ function restoreStructuralLegOrigins(bars:readonly CleanBar[],snapshot:ReturnTyp
   if(after.some(b=>b.legRole==="origin"))continue;
   const first=after.find(b=>!uninterrupted(b));if(first)kept.set(key(first),{...first,legRole:"origin"});
  }
+ for(let j=0;j<events.length;j++){
+  const e=events[j];if(e.label!=="CHoCH")continue;
+  const side=e.side==="high"?"sell-side":"buy-side",start=events[j-1]?.index??-1;
+  const origin=[...kept.values()].filter(b=>b.side===side&&b.legRole==="origin"&&b.sweepIndex>start&&b.sweepIndex<e.index&&b.structureConfirmationIndex===e.index).sort((a,b)=>b.sweepIndex-a.sweepIndex)[0];
+  if(!origin)continue;
+  for(const b of classified){
+   if(b.side!==side||b.legRole!=="continuation"||kept.has(key(b)))continue;
+   if(b.sweepIndex<=origin.confirmationIndex||b.confirmationIndex>e.index||(b.structureConfirmationIndex??b.confirmationIndex)>e.index)continue;
+   if(!survives(b,e.index))continue;
+   kept.set(key(b),{...b,structureConfirmationIndex:e.index});
+  }
+ }
  return [...kept.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
 }
 
