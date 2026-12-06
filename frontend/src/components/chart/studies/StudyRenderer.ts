@@ -530,12 +530,20 @@ export class StudyRenderer {
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
   private liquidityBlocksVisible = true;
+  private battlefieldContextActive=false;
+  resetBattlefieldContext():void {
+    this.battlefieldContextActive=false;
+    this.battleFlags=[];
+    this.flankBattles=[];
+    this.battleZones=[];
+    this.scheduleOverlayRender();
+  }
   private battleFlagsVisible = false;
   private battleFlags: BattleFlag[] = [];
   setBattleFlagsVisible(visible:boolean):void {
     if(this.battleFlagsVisible===visible)return;
     this.battleFlagsVisible=visible;
-    this.battleFlags=visible&&this.latestContext&&this.canonicalStructure
+    this.battleFlags=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure
       ?detectBattleFlags(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
@@ -544,7 +552,7 @@ export class StudyRenderer {
   setFlankDefenseVisible(visible:boolean):void {
     if(this.flankDefenseVisible===visible)return;
     this.flankDefenseVisible=visible;
-    this.flankBattles=visible&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure):[];
+    this.flankBattles=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
   private battleZonesVisible = false;
@@ -552,7 +560,7 @@ export class StudyRenderer {
   setBattleZonesVisible(visible:boolean):void {
     if(this.battleZonesVisible===visible)return;
     this.battleZonesVisible=visible;
-    this.battleZones=visible?detectBattleZones(this.latestContext?.bars??[]):[];
+    this.battleZones=visible&&this.battlefieldContextActive?detectBattleZones(this.latestContext?.bars??[]):[];
     this.scheduleOverlayRender();
   }
   private liquidityTrapSetupVisible = true;
@@ -593,10 +601,11 @@ export class StudyRenderer {
 
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
-    this.battleZones=this.battleZonesVisible?detectBattleZones(context.bars):[];
+    this.battlefieldContextActive=["1m","1min"].includes(String(context.premarketTimeframe??"").trim().toLowerCase());
+    this.battleZones=this.battleZonesVisible&&this.battlefieldContextActive?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
-    this.flankBattles=this.flankDefenseVisible?detectFlankDefenses(context.bars,this.canonicalStructure):[];
-    this.battleFlags=this.battleFlagsVisible?detectBattleFlags(context.bars,this.canonicalStructure):[];
+    this.flankBattles=this.flankDefenseVisible&&this.battlefieldContextActive?detectFlankDefenses(context.bars,this.canonicalStructure):[];
+    this.battleFlags=this.battleFlagsVisible&&this.battlefieldContextActive?detectBattleFlags(context.bars,this.canonicalStructure):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
@@ -1728,21 +1737,21 @@ export class StudyRenderer {
     }
     if(this.flankDefenseVisible&&this.latestContext&&this.flankBattles.length){
       const bars=this.latestContext.bars,battle=this.flankBattles[this.flankBattles.length-1];
-      const boundary=battle.alamo;
-      if(boundary){
+      const nextAlamo=battle.endIndex===undefined?battle.alamos.find(a=>a.breachIndex===undefined):undefined;
+      for(const boundary of battle.alamos){
         const y=this.series.priceToCoordinate(boundary.price),x=timeScale.timeToCoordinate(boundary.sourceTime as Time),known=bars[boundary.knownIndex];
         const knownX=known?timeScale.timeToCoordinate(known.time as Time):null;
         if(y!==null&&Number.isFinite(y)&&y>=0&&y<=this.overlay.clientHeight&&knownX!==null&&knownX<=viewportWidth){
           const breached=boundary.breachIndex!==undefined,bar=breached?bars[boundary.breachIndex!]:undefined;
           const bx=bar?timeScale.timeToCoordinate(bar.time as Time):null;
           const left=Math.max(0,x??0),right=breached&&bx!==null?Math.min(viewportWidth,bx):viewportWidth;
-          const color=breached?"#ef4444":"#eab308";
+          const color=breached?"#ef4444":"#22c55e";
           if(right>left){
             const line=document.createElement("div");
             Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",borderTop:"2px dashed "+color,pointerEvents:"none",zIndex:"25"});fragment.appendChild(line);
             const icon=document.createElement("div");
             Object.assign(icon.style,{position:"absolute",left:Math.max(0,Math.min(left+8,right-110))+"px",top:Math.max(0,y-35)+"px",display:"flex",alignItems:"center",gap:"4px",color,fontSize:"10px",fontWeight:"bold",whiteSpace:"nowrap",pointerEvents:"none",zIndex:"26",textShadow:"0 1px 3px #000"});
-            icon.innerHTML="<svg width=\"34\" height=\"30\" viewBox=\"0 0 60 50\"><path d=\"M1 49 V18 H9 V10 H17 C17 1 24 0 30 0 C36 0 43 1 43 10 H51 V18 H59 V49Z\" fill=\""+color+"\"/><path d=\"M24 49 V31 Q30 20 36 31 V49 M7 25 H15 V37 H7Z M45 25 H53 V37 H45Z\" fill=\"#080b10\"/></svg><span>ALAMO "+boundary.price.toFixed(2)+(breached?" LOST":"")+"</span>";fragment.appendChild(icon);
+            icon.innerHTML="<svg width=\"34\" height=\"30\" viewBox=\"0 0 60 50\"><path d=\"M1 49 V18 H9 V10 H17 C17 1 24 0 30 0 C36 0 43 1 43 10 H51 V18 H59 V49Z\" fill=\""+color+"\"/><path d=\"M24 49 V31 Q30 20 36 31 V49 M7 25 H15 V37 H7Z M45 25 H53 V37 H45Z\" fill=\"#080b10\"/></svg><span>ALAMO "+boundary.price.toFixed(2)+(breached?" LOST":boundary===nextAlamo?" NEXT":"")+"</span>";fragment.appendChild(icon);
           }
         }
       }
@@ -1820,7 +1829,7 @@ export class StudyRenderer {
           mark(setup.target,(reached?"TARGET REACHED ":dead?"TARGET CANCELLED ":"RED TARGET ")+setup.target.toFixed(2),reached?"#4ade80":dead?"#ef4444":"#eab308",true);
           mark(setup.sweepLow,"SWEEP STOP "+setup.sweepLow.toFixed(2),"#ef4444",true);
           if(setup.battlePrice!==undefined){mark(setup.battlePrice,"RECLAIM "+setup.battlePrice.toFixed(4),"#4ade80",false);}
-          if(!battle.alamo||battle.alamo.breachIndex!==undefined&&battle.alamo.breachIndex<=setup.confirmationIndex){mark(f?.high??bar.close,"RESEARCH ONLY - ALAMO","#eab308",false);}
+          if(!f?.alamo||f.alamo.breachIndex!==undefined&&f.alamo.breachIndex<=setup.confirmationIndex){mark(f?.high??bar.close,"RESEARCH ONLY - ALAMO","#eab308",false);}
         }
       }
     }

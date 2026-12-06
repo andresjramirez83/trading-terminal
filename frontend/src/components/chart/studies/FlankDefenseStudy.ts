@@ -4,16 +4,16 @@ import {buildCanonicalStructureSnapshot} from "./StructureStudy";
 import {buildChartLiquidityBlocks} from "../analysis/LiquiditySweepEngine";
 import {detectBattleFlags} from "./BattleFlagsStudy";
 export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:number;breachIndex?:number;}
-export interface FlankDefense {previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
+export interface FlankDefense {alamo?:DefenseBoundary;previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
 export interface EngulfingSignal {type:"displacement"|"rejection";count:number;}
 export interface FlankEvent {engulfing?:EngulfingSignal;index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
 export interface StrikeResponse {strikeIndex:number;flankNumber:number;nuclear:boolean;status:"pending"|"weak"|"strong"|"counter-strike"|"invalidated";decisionIndex?:number;confirmationIndex?:number;cancelIndex?:number;maxBearRvol:number;}
 export interface TerritoryLevel {kind:"blue"|"red"|"yellow"|"battle-zone";low:number;high:number;sourceTime:number;events:{index:number;kind:"recaptured"|"lost"|"reached"}[];}
 export interface FlankTerritory {flankNumber:number;knownIndex:number;levels:TerritoryLevel[];objectives:{confirmationIndex:number;target:TerritoryLevel;reachedIndex?:number}[];}
 export type BattlefieldState="standby"|"defending"|"awaiting-response"|"weak-response"|"countered"|"counterattack-confirmed"|"objective-reached"|"flank-lost"|"retreat"|"battle-ended";
-export interface BattlefieldDecision {index:number;state:BattlefieldState;flankNumber?:number;strikeIndex?:number;objectivePrice?:number;alamoLost:boolean;recaptured:number;}
+export interface BattlefieldDecision {nextAlamoPrice?:number;flankAlamoPrice?:number;index:number;state:BattlefieldState;flankNumber?:number;strikeIndex?:number;objectivePrice?:number;alamoLost:boolean;recaptured:number;}
 export interface FlankSweepReclaim {battleKnownIndex?:number;flankNumber:number;sweepIndex:number;sweepLow:number;battlePrice?:number;confirmationIndex?:number;target?:number;endIndex?:number;status:"waiting"|"confirmed"|"dead"|"target-reached"|"no-battle-zone"|"no-red-target"|"outside-flank";}
-export interface FlankBattle {sweepReclaims:FlankSweepReclaim[];decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface FlankBattle {alamos:DefenseBoundary[];sweepReclaims:FlankSweepReclaim[];decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -29,7 +29,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[],sweepReclaims:[]};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[],sweepReclaims:[],alamos:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -44,6 +44,8 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   }
   battle.events=buildBattleTimeline(bars,battle,last);
   attachDefensiveBoundaries(bars,battle,ps,last);
+  battle.alamos=buildAlamoChain(bars,battle,ps.confirmedPoints,last);
+  for(const f of battle.flanks)f.alamo=assignFlankAlamo(battle,f);
   battle.responses=detectStrikeResponses(bars,battle,last);
   battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
   battle.decisions=buildBattlefieldDecisions(bars,battle,last);
@@ -151,12 +153,15 @@ export function trackFlankTerritory(bars:readonly CleanBar[],battle:FlankBattle,
 }
 
 export function getBattlefieldDecision(battle:FlankBattle,i:number):BattlefieldDecision{
- const d:BattlefieldDecision={index:i,state:"standby",alamoLost:battle.alamo?.breachIndex!==undefined&&battle.alamo.breachIndex<=i,recaptured:0};
+ const d:BattlefieldDecision={index:i,state:"standby",alamoLost:false,recaptured:0};
  if(i<battle.confirmationIndex)return d;
+ d.nextAlamoPrice=getAlamoObjective(battle,i)?.price;
  const f=battle.flanks.filter(x=>x.firstTouchIndex!==undefined&&x.firstTouchIndex<=i).sort((a,b)=>b.firstTouchIndex!-a.firstTouchIndex!||a.number-b.number)[0];
  if(battle.endIndex!==undefined&&battle.endIndex<=i){d.state="battle-ended";return d;}
  if(!f)return d;
  d.flankNumber=f.number;d.state="defending";
+ d.flankAlamoPrice=f.alamo?.price;
+ d.alamoLost=f.alamo?.breachIndex!==undefined&&f.alamo.breachIndex<=i;
  const territory=battle.territory.find(t=>t.flankNumber===f.number);
  d.recaptured=territory?.levels.filter(l=>l.kind==="blue"&&l.events.filter(e=>e.index<=i).slice(-1)[0]?.kind==="recaptured").length??0;
  if(f.previousBattleZone?.breachIndex!==undefined&&f.previousBattleZone.breachIndex<=i){d.state="retreat";return d;}
@@ -217,11 +222,11 @@ export function simulateBattlefieldTrades(bars:readonly CleanBar[],battle:FlankB
   seen.add(d.strikeIndex);const f=battle.flanks.find(x=>x.number===d.flankNumber);if(!f)continue;
   const stop=f.low,target=d.objectivePrice??0;
   const skip=(reason:string)=>result.push({signalIndex:d.index,status:"skipped",reason,stop,target});
-  if(!allowAfterAlamo&&(!battle.alamo||d.alamoLost)){skip("alamo-unavailable-or-lost");continue;}
+  if(!allowAfterAlamo&&(!f.alamo||(f.alamo.breachIndex!==undefined&&f.alamo.breachIndex<=d.index))){skip("alamo-unavailable-or-lost");continue;}
   if(d.index<=busyUntil){skip("position-already-open");continue;}
   if(!Number.isFinite(target)||target<=bars[d.index].close||stop>=bars[d.index].close){skip("invalid-bracket");continue;}
   if(bars[d.index].close<f.low||bars[d.index].close>f.high){skip("confirmation-outside-flank");continue;}
-  const trade=simulateBattlefieldBracket(bars,d.index,last,stop,target,allowAfterAlamo?undefined:battle.alamo,f);result.push(trade);
+  const trade=simulateBattlefieldBracket(bars,d.index,last,stop,target,allowAfterAlamo?undefined:f.alamo,f);result.push(trade);
   if(trade.status==="closed")busyUntil=trade.exitIndex!;else if(trade.status==="open")busyUntil=last;
  }
  return result;
@@ -287,7 +292,33 @@ export function trackFlankSweepReclaims(bars:readonly CleanBar[],battle:FlankBat
 export function simulateFlankSweepTrades(bars:readonly CleanBar[],battle:FlankBattle,last:number,allowAfterAlamo=false,allowReclaimRetest=false):BattlefieldTrade[]{
  const trades:BattlefieldTrade[]= [];let busy=-1;
  for(const s of [...battle.sweepReclaims].sort((a,b)=>(a.confirmationIndex??Infinity)-(b.confirmationIndex??Infinity))){const i=s.confirmationIndex;if(i===undefined||i>last||s.target===undefined)continue;const f=battle.flanks.find(x=>x.number===s.flankNumber);if(!f)continue;
- if(!allowAfterAlamo&&(!battle.alamo||battle.alamo.breachIndex!==undefined&&battle.alamo.breachIndex<=i)){trades.push({signalIndex:i,status:"skipped",reason:"alamo-unavailable-or-lost",stop:s.sweepLow,target:s.target});continue;}
- if(i<=busy)continue;const t=simulateBattlefieldBracket(bars,i,last,s.sweepLow,s.target,allowAfterAlamo?undefined:battle.alamo,f,s.battlePrice,allowReclaimRetest);trades.push(t);if(t.status==="closed")busy=t.exitIndex!;else if(t.status==="open")busy=last;
+ if(!allowAfterAlamo&&(!f.alamo||f.alamo.breachIndex!==undefined&&f.alamo.breachIndex<=i)){trades.push({signalIndex:i,status:"skipped",reason:"alamo-unavailable-or-lost",stop:s.sweepLow,target:s.target});continue;}
+ if(i<=busy)continue;const t=simulateBattlefieldBracket(bars,i,last,s.sweepLow,s.target,allowAfterAlamo?undefined:f.alamo,f,s.battlePrice,allowReclaimRetest);trades.push(t);if(t.status==="closed")busy=t.exitIndex!;else if(t.status==="open")busy=last;
  }return trades;
+}
+
+export function buildAlamoChain(bars:readonly CleanBar[],battle:Pick<FlankBattle,"flagIndex"|"confirmationIndex"|"endIndex"|"wickPrice">,points:readonly {label:string;layer:string;side:string;index:number;confirmationIndex:number;wickPrice:number}[],last:number):DefenseBoundary[]{
+ const known=battle.confirmationIndex,stop=Math.min(last,battle.endIndex??last),eps=1e-9;
+ if(known>stop)return [];
+ const eligible=points.filter(p=>p.side==="low"&&p.index<battle.flagIndex&&p.confirmationIndex<=known&&p.wickPrice<battle.wickPrice&&bars[p.index]);
+ const major=eligible.filter(p=>p.layer==="major"&&["TL","mHL","mLL","mL"].includes(p.label));
+ const selected=major.length?major:eligible.filter(p=>p.label==="LL"&&p.layer==="external");
+ const chain:DefenseBoundary[]=[];
+ for(const p of selected.sort((a,b)=>b.wickPrice-a.wickPrice||b.index-a.index)){
+  if(chain.some(a=>Math.abs(a.price-p.wickPrice)<=eps))continue;
+  if(bars.slice(p.index+1,battle.flagIndex).some(b=>b.volume>0&&b.close<p.wickPrice-eps))continue;
+  let breachIndex:number|undefined;
+  for(let i=battle.flagIndex;i<=stop;i++){const b=bars[i];if(b&&b.volume>0&&b.close<p.wickPrice-eps){breachIndex=Math.max(i,known);break;}}
+  chain.push({price:p.wickPrice,sourceTime:Number(bars[p.index].time),knownIndex:known,breachIndex});
+ }
+ return chain;
+}
+export function getAlamoObjective(battle:Pick<FlankBattle,"alamos"|"endIndex">,i:number):DefenseBoundary|undefined{
+ if(battle.endIndex!==undefined&&i>=battle.endIndex)return;
+ return battle.alamos.find(a=>a.knownIndex<=i&&(a.breachIndex===undefined||a.breachIndex>i));
+}
+
+export function assignFlankAlamo(battle:Pick<FlankBattle,"alamos"|"confirmationIndex">,f:Pick<FlankDefense,"low">):DefenseBoundary|undefined{
+ const i=battle.confirmationIndex;
+ return battle.alamos.filter(a=>a.price<=f.low+1e-9&&a.knownIndex<=i&&(a.breachIndex===undefined||a.breachIndex>i)).sort((a,b)=>b.price-a.price)[0];
 }

@@ -2026,6 +2026,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
   const symbolChanged = this.symbol !== nextSymbol;
   this.symbol = nextSymbol;
   this.timeframe = nextTimeframe;
+  this.studyRenderer.resetBattlefieldContext();
   this.externalLiquidityLevels=[];
   this.invalidateDerivedStateCache();
   this.mobileViewNeedsReset = true;
