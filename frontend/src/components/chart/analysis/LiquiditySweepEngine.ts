@@ -1305,9 +1305,10 @@ function restoreStructuralLegOrigins(bars:readonly CleanBar[],snapshot:ReturnTyp
   if(!origin)continue;
   for(const b of classified){
    if(b.side!==side||b.legRole!=="continuation"||kept.has(key(b)))continue;
-   if(b.sweepIndex<=origin.confirmationIndex||b.confirmationIndex>e.index||(b.structureConfirmationIndex??b.confirmationIndex)>e.index)continue;
-   if(!survives(b,e.index))continue;
-   kept.set(key(b),{...b,structureConfirmationIndex:e.index});
+   if(b.sweepIndex<=origin.confirmationIndex||b.confirmationIndex>e.index)continue;
+   const confirmed=Math.max(e.index,b.structureConfirmationIndex??b.confirmationIndex);
+   if(confirmed>last||events.slice(j+1).some(x=>x.index<=confirmed&&x.side!==e.side)||!survives(b,confirmed))continue;
+   kept.set(key(b),{...b,structureConfirmationIndex:confirmed});
   }
  }
  return [...kept.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
