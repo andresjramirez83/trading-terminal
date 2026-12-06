@@ -1771,6 +1771,30 @@ export class StudyRenderer {
         }
       }
     }
+    if(this.flankDefenseVisible&&this.latestContext&&this.flankBattles.length){
+      const bars=this.latestContext.bars,battle=this.flankBattles[this.flankBattles.length-1];
+      const flank=battle.flanks.filter(f=>f.firstTouchIndex!==undefined).sort((a,b)=>b.firstTouchIndex!-a.firstTouchIndex!)[0];
+      if(flank&&flank.firstTouchIndex!==undefined){
+        const entry=bars[flank.firstTouchIndex],entryX=entry?timeScale.timeToCoordinate(entry.time as Time):null;
+        if(entryX!==null&&Number.isFinite(entryX)&&entryX>150&&entryX<=viewportWidth){
+          const occupied:number[]=[];
+          const label=(price:number,value:string,color:string,offset=0)=>{
+            const y=this.series.priceToCoordinate(price);if(y===null||!Number.isFinite(y))return;
+            const top=y+offset;if(top<0||top>this.overlay.clientHeight-15||occupied.some(p=>Math.abs(p-top)<16))return;
+            occupied.push(top);const el=document.createElement("div");
+            Object.assign(el.style,{position:"absolute",left:(entryX-154)+"px",top:top+"px",width:"140px",textAlign:"right",color,fontSize:"9px",lineHeight:"13px",fontWeight:"bold",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none",zIndex:"28"});
+            el.textContent=value;fragment.appendChild(el);
+          };
+          const territory=battle.territory.find(t=>t.flankNumber===flank.number);
+          const responses=battle.responses.filter(r=>r.flankNumber===flank.number),response=responses[responses.length-1];
+          const failed=flank.status==="lost"||flank.previousBattleZone?.breachIndex!==undefined;
+          const objectives=territory?.objectives??[],objective=objectives[objectives.length-1];
+          if(objective){const reached=objective.reachedIndex!==undefined;label(objective.target.low,(reached?"CAPTURED ":failed?"ABANDONED ":"OBJECTIVE ")+objective.target.low.toFixed(2),reached?"#4ade80":failed?"#ef4444":"#eab308",-15);}
+          if(response&&!failed){const name=response.confirmationIndex!==undefined?"COUNTERATTACK":response.cancelIndex!==undefined?"CANCELLED":response.status==="pending"?"AWAITING RESPONSE":response.status==="weak"?"WEAK RESPONSE":response.status==="invalidated"?"INVALIDATED":"COUNTERED";const color=response.confirmationIndex!==undefined||response.status==="weak"&&response.cancelIndex===undefined?"#4ade80":response.status==="pending"?"#eab308":"#ef4444";label(flank.high,name,color,-16);}
+          for(const level of territory?.levels??[]){if(level.kind!=="blue"||!level.events.length)continue;const event=level.events[level.events.length-1];label(level.high,(event.kind==="recaptured"?"RECAPTURED ":"LOST ")+level.high.toFixed(2),event.kind==="recaptured"?"#4ade80":"#ef4444",-15);}
+        }
+      }
+    }
     if(this.battleZonesVisible){
       for(const battle of this.battleZones){
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);
