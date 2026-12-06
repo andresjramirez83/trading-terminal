@@ -1706,7 +1706,7 @@ export class StudyRenderer {
           const el=document.createElement("div");
           const h=full?34:13;
           const top=height>=h?Math.min(y1,y2)+(height-h)/2:Math.min(y1,y2)-h;
-          Object.assign(el.style,{position:"absolute",left:left+"px",top:Math.max(0,top)+"px",width:width+"px",height:h+"px",pointerEvents:"none",fontSize:"10px",lineHeight:"11px",fontWeight:"600",fontFamily:"Arial,sans-serif",background:"rgba(5,20,12,0.88)",borderRadius:"3px",opacity:f.status==="lost"?"0.65":"1",overflow:"hidden"});
+          Object.assign(el.style,{position:"absolute",left:Math.max(0,Math.min(x2-width-4,viewportWidth-width))+"px",top:Math.max(0,top)+"px",width:width+"px",height:h+"px",pointerEvents:"none",fontSize:"10px",lineHeight:"11px",fontWeight:"600",fontFamily:"Arial,sans-serif",background:"rgba(5,20,12,0.88)",borderRadius:"3px",opacity:f.status==="lost"?"0.65":"1",overflow:"hidden"});
           const status=f.status==="lost"?"LOST":f.status==="defended"?"HELD":"ATTACK";
           const statusColor=f.status==="lost"?"#ef4444":f.status==="defended"?"#4ade80":"#eab308";
           const team=(units:number,color:string)=>{
