@@ -1,4 +1,7 @@
 import { detectBattleZones, type BattleZone } from "./BattleZonesStudy";
+import { detectBattleFlags, type BattleFlag } from "./BattleFlagsStudy";
+const BATTLE_FLAG_USA = new URL("./battle-flag-usa.png", import.meta.url).href;
+const BATTLE_FLAG_JAPAN = new URL("./battle-flag-japan.png", import.meta.url).href;
 import { detectRoundedPatterns, type RoundedPattern, selectChronologicalPatternLocks, type PatternLockCandidate } from "./ConsolidationStudy";
 import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern, detectReversalPatterns, reversalNecklineAt, type ReversalPattern } from "./ConsolidationStudy";
 // src/components/chart/studies/StudyRenderer.ts
@@ -526,6 +529,15 @@ export class StudyRenderer {
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
   private liquidityBlocksVisible = true;
+  private battleFlagsVisible = false;
+  private battleFlags: BattleFlag[] = [];
+  setBattleFlagsVisible(visible:boolean):void {
+    if(this.battleFlagsVisible===visible)return;
+    this.battleFlagsVisible=visible;
+    this.battleFlags=visible&&this.latestContext&&this.canonicalStructure
+      ?detectBattleFlags(this.latestContext.bars,this.canonicalStructure):[];
+    this.scheduleOverlayRender();
+  }
   private battleZonesVisible = false;
   private battleZones: BattleZone[] = [];
   setBattleZonesVisible(visible:boolean):void {
@@ -574,6 +586,7 @@ export class StudyRenderer {
     this.latestContext = context;
     this.battleZones=this.battleZonesVisible?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
+    this.battleFlags=this.battleFlagsVisible?detectBattleFlags(context.bars,this.canonicalStructure):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
@@ -722,6 +735,7 @@ export class StudyRenderer {
     this.overlay.remove();
     this.latestContext = null;
     this.canonicalStructure = null;
+    this.battleFlags = [];
     this.structureLines = [];
     this.liquiditySweepEvents = [];
     this.classifiedLiquidity=null;
@@ -1648,6 +1662,21 @@ export class StudyRenderer {
 
     // Swap the overlay in one DOM mutation. Combined with viewport culling,
     // this avoids rebuilding hundreds of off-screen labels while panning.
+    if(this.battleFlagsVisible){
+      for(const flag of this.battleFlags){
+        const bar=this.latestContext?.bars[flag.index];
+        if(!bar)continue;
+        const x=timeScale.timeToCoordinate(bar.time as Time);
+        const y=this.series.priceToCoordinate(flag.wickPrice);
+        if(x===null||y===null||!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>viewportWidth||y<0||y>this.overlay.clientHeight)continue;
+        const marker=document.createElement("img");
+        marker.src=flag.side==="bull"?BATTLE_FLAG_USA:BATTLE_FLAG_JAPAN;
+        marker.alt=flag.side==="bull"?"Bullish structural capture":"Bearish high sweep";
+        marker.draggable=false;
+        Object.assign(marker.style,{position:"absolute",left:(x-14)+"px",top:(y-42)+"px",width:"28px",height:"28px",objectFit:"contain",filter:"drop-shadow(0 0 0.7px #ffffff) drop-shadow(0 0 0.7px #ffffff)",pointerEvents:"none"});
+        fragment.appendChild(marker);
+      }
+    }
     if(this.battleZonesVisible){
       for(const battle of this.battleZones){
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);

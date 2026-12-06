@@ -22,6 +22,7 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "liquidityTargets", label: "Untouched Liquidity Targets" },
   { key: "liquidityBlocks", label: "Liquidity Blocks" },
   { key: "battleZones", label: "Battle Zones" },
+  { key: "battleFlags", label: "Battle Flags" },
   { key: "liquidityTrapSetup", label: "Liquidity Trap Setup" },
   { key: "demandZones", label: "Auto Demand Zones" },
 ];
