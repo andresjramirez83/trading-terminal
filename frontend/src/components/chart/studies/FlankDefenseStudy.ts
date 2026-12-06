@@ -6,7 +6,8 @@ import {detectBattleFlags} from "./BattleFlagsStudy";
 export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:number;breachIndex?:number;}
 export interface FlankDefense {previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
 export interface FlankEvent {index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
-export interface FlankBattle {alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface StrikeResponse {strikeIndex:number;flankNumber:number;nuclear:boolean;status:"pending"|"weak"|"strong"|"counter-strike"|"invalidated";decisionIndex?:number;confirmationIndex?:number;cancelIndex?:number;maxBearRvol:number;}
+export interface FlankBattle {responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -22,7 +23,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[]};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -37,6 +38,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   }
   battle.events=buildBattleTimeline(bars,battle,last);
   attachDefensiveBoundaries(bars,battle,ps,last);
+  battle.responses=detectStrikeResponses(bars,battle,last);
   battles.push(battle);
  }
  return battles;
@@ -82,4 +84,36 @@ function attachDefensiveBoundaries(bars:readonly CleanBar[],battle:FlankBattle,s
   const end=Math.min(stop,next?next.firstTouchIndex!-1:stop);
   f.previousBattleZone={price:z.price,sourceTime:z.startTime,knownIndex:touch,breachIndex:findDefenseBreach(bars,z.price,touch,end,true)};
  }
+}
+
+export function detectStrikeResponses(bars:readonly CleanBar[],battle:FlankBattle,last:number):StrikeResponse[]{
+ const result:StrikeResponse[]=[],eps=1e-9,stop=Math.min(last,battle.endIndex??last),events=new Map(battle.events.map(e=>[e.index,e]));
+ for(const strike of battle.events){
+  if(strike.kind!=="strike"||strike.side!=="bull"||strike.index>stop)continue;
+  const f=battle.flanks.find(x=>x.number===strike.flankNumber);if(!f)continue;
+  const source=bars[strike.index],r:StrikeResponse={strikeIndex:strike.index,flankNumber:f.number,nuclear:strike.rvol5>=4,status:"pending",maxBearRvol:0};
+  const failed=(i:number)=>bars[i].close<f.low-eps||(f.status==="lost"&&f.resolvedIndex!==undefined&&f.resolvedIndex<=i)||(f.previousBattleZone!==undefined&&bars[i].low<=f.previousBattleZone.price+eps)||(f.previousBattleZone?.breachIndex!==undefined&&f.previousBattleZone.breachIndex<=i);
+  if(failed(strike.index)){r.status="invalidated";r.decisionIndex=strike.index;result.push(r);continue;}
+  let seen=0,priceFailed=false;
+  for(let i=strike.index+1;i<=stop;i++){
+   const b=bars[i];if(!b||b.volume<=0)continue;seen++;
+   const prior:CleanBar[]=[];for(let j=i-1;j>=0&&prior.length<5;j--)if(bars[j].volume>0)prior.push(bars[j]);
+   const avg=prior.reduce((s,x)=>s+x.volume,0)/Math.max(1,prior.length),rv=avg>0?b.volume/avg:0;
+   const event=events.get(i),bear=b.close<b.open,counter=bear&&event?.kind==="strike";
+   if(r.status==="pending"){
+    if(bear)r.maxBearRvol=Math.max(r.maxBearRvol,rv);
+    if(b.close<source.low-eps)priceFailed=true;
+    if(failed(i)){r.status="invalidated";r.decisionIndex=i;break;}
+    if(counter){r.status="counter-strike";r.decisionIndex=i;break;}
+    if(seen>=2){r.status=r.maxBearRvol>=1.2?"strong":priceFailed?"invalidated":"weak";r.decisionIndex=i;if(r.status!=="weak")break;}
+   }
+   if(r.status==="weak"){
+    if(failed(i)||b.close<source.low-eps||counter||(bear&&rv>=1.2)||(event?.side==="bull"&&event.kind==="strike"&&event.flankNumber===f.number)){r.cancelIndex=i;break;}
+    if(b.close>Math.max(source.high,f.high)+eps){r.confirmationIndex=i;break;}
+    if(seen>=7){r.cancelIndex=i;break;}
+   }
+  }
+  result.push(r);
+ }
+ return result;
 }
