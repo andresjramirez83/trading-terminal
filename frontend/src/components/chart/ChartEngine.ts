@@ -1838,6 +1838,7 @@ export class ChartEngine {
     this.studyRenderer.setSwingFailureVisible(visibility.swingFailurePatterns);
     this.studyRenderer.setLiquidityVisibility(visibility.liquiditySweeps !== false, visibility.liquidityTargets !== false, visibility.liquidityTrapSetup !== false, visibility.liquidityBlocks !== false);
     this.studyRenderer.setBattleZonesVisible(visibility.battleZones === true);
+    this.studyRenderer.setFlankDefenseVisible(visibility.flankDefense === true);
     this.studyRenderer.setBattleFlagsVisible(visibility.battleFlags === true);
     this.studyRenderer.setDemandZonesVisible(visibility.demandZones);
     this.studyRenderer.setFvgVisibility(visibility.bullishFvg, visibility.bearishFvg);

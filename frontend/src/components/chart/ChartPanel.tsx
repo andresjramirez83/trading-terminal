@@ -177,6 +177,7 @@ const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
   liquidityTargets: true,
   liquidityBlocks: true,
   battleZones: false,
+  flankDefense: false,
   battleFlags: false,
   liquidityTrapSetup: true,
   demandZones: true,

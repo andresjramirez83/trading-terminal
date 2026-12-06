@@ -1,3 +1,4 @@
+import {detectFlankDefenses,type FlankBattle} from "./FlankDefenseStudy";
 import { detectBattleZones, type BattleZone } from "./BattleZonesStudy";
 import { detectBattleFlags, type BattleFlag } from "./BattleFlagsStudy";
 const BATTLE_FLAG_USA = new URL("./battle-flag-usa.png", import.meta.url).href;
@@ -538,6 +539,14 @@ export class StudyRenderer {
       ?detectBattleFlags(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
+  private flankDefenseVisible=false;
+  private flankBattles:FlankBattle[]=[];
+  setFlankDefenseVisible(visible:boolean):void {
+    if(this.flankDefenseVisible===visible)return;
+    this.flankDefenseVisible=visible;
+    this.flankBattles=visible&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure):[];
+    this.scheduleOverlayRender();
+  }
   private battleZonesVisible = false;
   private battleZones: BattleZone[] = [];
   setBattleZonesVisible(visible:boolean):void {
@@ -586,6 +595,7 @@ export class StudyRenderer {
     this.latestContext = context;
     this.battleZones=this.battleZonesVisible?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
+    this.flankBattles=this.flankDefenseVisible?detectFlankDefenses(context.bars,this.canonicalStructure):[];
     this.battleFlags=this.battleFlagsVisible?detectBattleFlags(context.bars,this.canonicalStructure):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
@@ -735,6 +745,7 @@ export class StudyRenderer {
     this.overlay.remove();
     this.latestContext = null;
     this.canonicalStructure = null;
+    this.flankBattles=[];
     this.battleFlags = [];
     this.structureLines = [];
     this.liquiditySweepEvents = [];
@@ -1675,6 +1686,41 @@ export class StudyRenderer {
         marker.draggable=false;
         Object.assign(marker.style,{position:"absolute",left:(x-14)+"px",top:(y-42)+"px",width:"28px",height:"28px",objectFit:"contain",filter:"drop-shadow(0 0 0.7px #ffffff) drop-shadow(0 0 0.7px #ffffff)",pointerEvents:"none"});
         fragment.appendChild(marker);
+      }
+    }
+    if(this.flankDefenseVisible&&this.latestContext){
+      const fb=this.latestContext.bars;
+      for(const battle of this.flankBattles){
+        for(const f of battle.flanks){
+          if(f.firstTouchIndex===undefined||f.status==="standby")continue;
+          const origin=fb[f.sweepIndex],touch=fb[f.firstTouchIndex];
+          if(!origin||!touch)continue;
+          const x1=timeScale.timeToCoordinate(origin.time as Time),x2=timeScale.timeToCoordinate(touch.time as Time);
+          const y1=this.series.priceToCoordinate(f.high),y2=this.series.priceToCoordinate(f.low);
+          if(x1===null||x2===null||y1===null||y2===null||![x1,x2,y1,y2].every(Number.isFinite))continue;
+          const left=Math.max(0,x1+3),right=Math.min(viewportWidth,x2-3),height=Math.abs(y2-y1);
+          if(right<=left||Math.max(y1,y2)<0||Math.min(y1,y2)>this.overlay.clientHeight)continue;
+          const full=right-left>=150&&height>=36;
+          const width=full?148:Math.min(120,right-left);
+          if(width<65)continue;
+          const el=document.createElement("div");
+          const h=full?34:13;
+          const top=height>=h?Math.min(y1,y2)+(height-h)/2:Math.min(y1,y2)-h;
+          Object.assign(el.style,{position:"absolute",left:left+"px",top:Math.max(0,top)+"px",width:width+"px",height:h+"px",pointerEvents:"none",fontSize:"10px",lineHeight:"11px",fontWeight:"600",fontFamily:"Arial,sans-serif",background:"rgba(5,20,12,0.88)",borderRadius:"3px",opacity:f.status==="lost"?"0.65":"1",overflow:"hidden"});
+          const status=f.status==="lost"?"LOST":f.status==="defended"?"HELD":"ATTACK";
+          const statusColor=f.status==="lost"?"#ef4444":f.status==="defended"?"#4ade80":"#eab308";
+          const team=(units:number,color:string)=>{
+            let icons="";
+            for(let k=0;k<Math.min(6,Math.ceil(units));k++){
+              const opacity=Math.min(1,Math.max(0.18,units-k));
+              icons+="<svg width=\"9\" height=\"13\" viewBox=\"0 0 12 18\" style=\"opacity:"+opacity+"\"><g fill=\""+color+"\" stroke=\""+color+"\" stroke-linecap=\"round\"><circle cx=\"6\" cy=\"3\" r=\"2\"/><path d=\"M3 2 Q6 -1 9 2 Z M4 6 H8 L9 12 H3 Z\"/><path d=\"M4 11 L3 17 M8 11 L9 17 M4 7 L1 11 M8 7 L11 10\" stroke-width=\"1.7\"/></g></svg>";
+            }
+            return "<div style=\"width:50%;text-align:center;color:"+color+"\"><div style=\"height:13px;white-space:nowrap\">"+icons+"</div>"+units.toFixed(2)+"</div>";
+          };
+          if(full){el.innerHTML="<div style=\"text-align:center;color:"+statusColor+"\">F"+f.number+" "+status+"</div><div style=\"display:flex\">"+team(f.bullTroops,"#4ade80")+team(f.bearTroops,"#ef4444")+"</div>";}
+          else{el.innerHTML="<span style=\"color:#4ade80\">"+f.bullTroops.toFixed(2)+"</span> / <span style=\"color:#ef4444\">"+f.bearTroops.toFixed(2)+"</span> <span style=\"color:"+statusColor+"\">"+(f.status==="lost"?"×":f.status==="defended"?"✓":"•")+"</span>";el.style.textAlign="center";}
+          fragment.appendChild(el);
+        }
       }
     }
     if(this.battleZonesVisible){
