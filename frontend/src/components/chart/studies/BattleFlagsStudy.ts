@@ -4,8 +4,8 @@ export interface BattleFlag {index:number;confirmationIndex:number;side:"bull"|"
 export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):BattleFlag[]{
  const eps=1e-9,last=Math.min(bars.length-1,snapshot.asOfIndex);
  const flags=new Map<number,BattleFlag>();
- const add=(f:BattleFlag)=>{const old=flags.get(f.index);if(!old||(old.side==="bull"&&f.side==="bear")||(old.side===f.side&&f.referencePrice>old.referencePrice))flags.set(f.index,f);};
- const points=snapshot.confirmedPoints.filter(p=>p.side==="high"&&p.layer!=="internal"&&["HH","mHH","TH"].includes(p.label)&&p.confirmationIndex<=last);
+ const add=(f:BattleFlag)=>{const anchor=points.find(p=>p.index===f.index);if(!anchor)return;f={...f,confirmationIndex:Math.max(f.confirmationIndex,anchor.confirmationIndex)};if(f.confirmationIndex>last)return;const old=flags.get(f.index);if(!old||(old.side==="bull"&&f.side==="bear")||(old.side===f.side&&f.referencePrice>old.referencePrice))flags.set(f.index,f);};
+ const points=snapshot.confirmedPoints.filter(p=>p.side==="high"&&p.layer==="major"&&["TH","mH","mHH","mLH"].includes(p.label)&&p.confirmationIndex<=last);
  for(const p of points){
   for(let i=p.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0||b.high<=p.wickPrice+eps)continue;
@@ -14,12 +14,12 @@ export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<t
   }
  }
  for(const e of snapshot.breaks){
-  if(e.side!=="high"||e.layer==="internal"||!["BOS","mBOS"].includes(e.label)||e.index>last)continue;
+  if(e.side!=="high"||e.layer!=="major"||!["BOS","mBOS"].includes(e.label)||e.index>last)continue;
   const p=points.find(x=>x.index===e.referenceIndex&&x.confirmationIndex<=e.index);
   const b=bars[e.index];if(!p||!b||b.volume<=0||b.close<=p.wickPrice+eps)continue;
   add({index:e.index,confirmationIndex:e.index,side:"bull",referencePrice:p.wickPrice,wickPrice:b.high,kind:"capture"});
  }
- for(const p of points.filter(x=>x.layer==="external")){
+ for(const p of points){
   const i=p.index,b=bars[i];let j=i-1;while(j>=0&&bars[j].volume<=0)j--;let k=j-1;while(k>=0&&bars[k].volume<=0)k--;
   if(!b||b.volume<=0||k<0)continue;
   const prev=bars[j];

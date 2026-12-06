@@ -43,8 +43,9 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
    if(b.close>flag.wickPrice+eps){battle.endIndex=i;break;}
   }
   battle.events=buildBattleTimeline(bars,battle,last);
-  attachDefensiveBoundaries(bars,battle,ps,last);
+  attachDefensiveBoundaries(bars,battle,last);
   battle.alamos=buildAlamoChain(bars,battle,ps.confirmedPoints,last);
+  battle.alamo=battle.alamos[0];
   for(const f of battle.flanks)f.alamo=assignFlankAlamo(battle,f);
   battle.responses=detectStrikeResponses(bars,battle,last);
   battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
@@ -82,11 +83,8 @@ export function findDefenseBreach(bars:readonly CleanBar[],price:number,start:nu
  for(let i=start;i<=Math.min(end,bars.length-1);i++){const b=bars[i];if(!b||b.volume<=0)continue;if(wick?b.low<=price+1e-9:b.close<price-1e-9)return i;}
  return undefined;
 }
-function attachDefensiveBoundaries(bars:readonly CleanBar[],battle:FlankBattle,snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,last:number):void{
- const stop=Math.min(last,battle.endIndex??last),known=battle.confirmationIndex;
- const points=snapshot.confirmedPoints.filter(p=>p.side==="low"&&p.index<battle.flagIndex&&p.confirmationIndex<=known&&p.wickPrice<bars[known].close).sort((a,b)=>b.index-a.index);
- const alamo=points.find(p=>p.layer==="major")??points.find(p=>p.layer==="external")??points.find(p=>p.layer==="internal");
- if(alamo)battle.alamo={price:alamo.wickPrice,sourceTime:Number(bars[alamo.index].time),knownIndex:known,breachIndex:findDefenseBreach(bars,alamo.wickPrice,known+1,stop,false)};
+function attachDefensiveBoundaries(bars:readonly CleanBar[],battle:FlankBattle,last:number):void{
+ const stop=Math.min(last,battle.endIndex??last);
  for(const f of battle.flanks){
   if(f.firstTouchIndex===undefined)continue;
   const touch=f.firstTouchIndex,history=bars.slice(0,touch),originTime=Number(bars[f.sweepIndex].time);
@@ -302,7 +300,7 @@ export function buildAlamoChain(bars:readonly CleanBar[],battle:Pick<FlankBattle
  if(known>stop)return [];
  const eligible=points.filter(p=>p.side==="low"&&p.index<battle.flagIndex&&p.confirmationIndex<=known&&p.wickPrice<battle.wickPrice&&bars[p.index]);
  const major=eligible.filter(p=>p.layer==="major"&&["TL","mHL","mLL","mL"].includes(p.label));
- const selected=major.length?major:eligible.filter(p=>p.label==="LL"&&p.layer==="external");
+ const selected=major;
  const chain:DefenseBoundary[]=[];
  for(const p of selected.sort((a,b)=>b.wickPrice-a.wickPrice||b.index-a.index)){
   if(chain.some(a=>Math.abs(a.price-p.wickPrice)<=eps))continue;
