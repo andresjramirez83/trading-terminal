@@ -1,10 +1,12 @@
+import {detectBattleZones} from "./BattleZonesStudy";
 import type {CleanBar} from "../ChartTypes";
 import {buildCanonicalStructureSnapshot} from "./StructureStudy";
 import {buildChartLiquidityBlocks} from "../analysis/LiquiditySweepEngine";
 import {detectBattleFlags} from "./BattleFlagsStudy";
-export interface FlankDefense {number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
+export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:number;breachIndex?:number;}
+export interface FlankDefense {previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
 export interface FlankEvent {index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
-export interface FlankBattle {events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface FlankBattle {alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -34,6 +36,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
    if(b.close>flag.wickPrice+eps){battle.endIndex=i;break;}
   }
   battle.events=buildBattleTimeline(bars,battle,last);
+  attachDefensiveBoundaries(bars,battle,ps,last);
   battles.push(battle);
  }
  return battles;
@@ -59,4 +62,24 @@ export function buildBattleTimeline(bars:readonly CleanBar[],battle:FlankBattle,
   events.push({index:i,flankNumber:f.number,side,volume:b.volume,troops:b.volume/battle.baseline,rvol5,rvol20,zoneTouch:touching.length>0,kind:strike?"strike":reclaim?"counterattack":"troop"});
  }
  return events;
+}
+
+export function findDefenseBreach(bars:readonly CleanBar[],price:number,start:number,end:number,wick:boolean):number|undefined{
+ for(let i=start;i<=Math.min(end,bars.length-1);i++){const b=bars[i];if(!b||b.volume<=0)continue;if(wick?b.low<=price+1e-9:b.close<price-1e-9)return i;}
+ return undefined;
+}
+function attachDefensiveBoundaries(bars:readonly CleanBar[],battle:FlankBattle,snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,last:number):void{
+ const stop=Math.min(last,battle.endIndex??last),known=battle.confirmationIndex;
+ const points=snapshot.confirmedPoints.filter(p=>p.side==="low"&&p.index<battle.flagIndex&&p.confirmationIndex<=known&&p.wickPrice<bars[known].close).sort((a,b)=>b.index-a.index);
+ const alamo=points.find(p=>p.layer==="major")??points.find(p=>p.layer==="external")??points.find(p=>p.layer==="internal");
+ if(alamo)battle.alamo={price:alamo.wickPrice,sourceTime:Number(bars[alamo.index].time),knownIndex:known,breachIndex:findDefenseBreach(bars,alamo.wickPrice,known+1,stop,false)};
+ for(const f of battle.flanks){
+  if(f.firstTouchIndex===undefined)continue;
+  const touch=f.firstTouchIndex,history=bars.slice(0,touch),originTime=Number(bars[f.sweepIndex].time);
+  const zones=detectBattleZones(history).filter(z=>z.price<f.low-1e-9&&z.endTime<originTime&&history.some(b=>Number(b.time)>z.endTime&&b.close>z.price&&b.volume>0)).sort((a,b)=>b.price-a.price||b.endTime-a.endTime);
+  const z=zones[0];if(!z)continue;
+  const next=battle.flanks.filter(x=>x.number>f.number&&x.firstTouchIndex!==undefined&&x.firstTouchIndex!>touch).sort((a,b)=>a.firstTouchIndex!-b.firstTouchIndex!)[0];
+  const end=Math.min(stop,next?next.firstTouchIndex!-1:stop);
+  f.previousBattleZone={price:z.price,sourceTime:z.startTime,knownIndex:touch,breachIndex:findDefenseBreach(bars,z.price,touch,end,true)};
+ }
 }

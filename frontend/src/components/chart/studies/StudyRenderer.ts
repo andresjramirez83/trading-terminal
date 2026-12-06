@@ -1754,6 +1754,28 @@ export class StudyRenderer {
         }
       }
     }
+    if(this.flankDefenseVisible&&this.latestContext&&this.flankBattles.length){
+      const bars=this.latestContext.bars,battle=this.flankBattles[this.flankBattles.length-1];
+      const boundary=battle.alamo;
+      if(boundary){
+        const y=this.series.priceToCoordinate(boundary.price),x=timeScale.timeToCoordinate(boundary.sourceTime as Time),known=bars[boundary.knownIndex];
+        const knownX=known?timeScale.timeToCoordinate(known.time as Time):null;
+        if(y!==null&&Number.isFinite(y)&&y>=0&&y<=this.overlay.clientHeight&&knownX!==null&&knownX<=viewportWidth){
+          const breached=boundary.breachIndex!==undefined,bar=breached?bars[boundary.breachIndex!]:undefined;
+          const bx=bar?timeScale.timeToCoordinate(bar.time as Time):null;
+          const left=Math.max(0,x??0),right=breached&&bx!==null?Math.min(viewportWidth,bx):viewportWidth;
+          const color=breached?"#ef4444":"#eab308";
+          if(right>left){
+            const line=document.createElement("div");
+            Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",borderTop:"2px dashed "+color,pointerEvents:"none",zIndex:"25"});fragment.appendChild(line);
+            const icon=document.createElement("div");
+            Object.assign(icon.style,{position:"absolute",left:Math.max(0,Math.min(left+8,right-110))+"px",top:Math.max(0,y-35)+"px",display:"flex",alignItems:"center",gap:"4px",color,fontSize:"10px",fontWeight:"bold",whiteSpace:"nowrap",pointerEvents:"none",zIndex:"26",textShadow:"0 1px 3px #000"});
+            icon.innerHTML="<svg width=\"34\" height=\"30\" viewBox=\"0 0 60 50\"><path d=\"M1 49 V18 H9 V10 H17 C17 1 24 0 30 0 C36 0 43 1 43 10 H51 V18 H59 V49Z\" fill=\""+color+"\"/><path d=\"M24 49 V31 Q30 20 36 31 V49 M7 25 H15 V37 H7Z M45 25 H53 V37 H45Z\" fill=\"#080b10\"/></svg><span>ALAMO "+boundary.price.toFixed(2)+(breached?" LOST":"")+"</span>";fragment.appendChild(icon);
+          }
+        }
+      }
+      for(const f of battle.flanks){const z=f.previousBattleZone;if(!z||z.breachIndex===undefined)continue;const b=bars[z.breachIndex];if(!b)continue;const x=timeScale.timeToCoordinate(b.time as Time),y=this.series.priceToCoordinate(z.price);if(x===null||y===null||x<0||x>viewportWidth||y<0||y>this.overlay.clientHeight)continue;const mark=document.createElement("div");Object.assign(mark.style,{position:"absolute",left:Math.max(0,Math.min(x-35,viewportWidth-90))+"px",top:Math.max(0,y-19)+"px",color:"#ef4444",background:"rgba(20,5,5,0.85)",fontSize:"10px",fontWeight:"bold",padding:"2px 4px",border:"1px solid #ef4444",borderRadius:"2px",pointerEvents:"none",zIndex:"27"});mark.textContent="FLEE "+z.price.toFixed(2);fragment.appendChild(mark);}
+    }
     if(this.battleZonesVisible){
       for(const battle of this.battleZones){
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);
