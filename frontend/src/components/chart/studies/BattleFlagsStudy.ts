@@ -28,3 +28,22 @@ export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<t
  }
  return [...flags.values()].sort((a,b)=>a.index-b.index);
 }
+
+export function detectBattleOwnershipFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):BattleFlag[]{
+ const last=Math.min(bars.length-1,snapshot.asOfIndex),eps=1e-9;
+ const events=detectBattleFlags(bars,snapshot);
+ const result=new Map<number,BattleFlag>();
+ for(const p of snapshot.confirmedPoints){
+  if(p.layer!=="major"||p.side!=="high"||!["TH","mH","mHH","mLH"].includes(p.label)||p.confirmationIndex>last||!bars[p.index])continue;
+  const captured=events.find(e=>e.index===p.index&&e.side==="bear");
+  if(captured){result.set(p.index,captured);continue;}
+  let flag:BattleFlag={index:p.index,confirmationIndex:p.confirmationIndex,side:"bull",referencePrice:p.wickPrice,wickPrice:p.wickPrice,kind:"capture"};
+  for(let i=p.index+1;i<=last;i++){
+   const b=bars[i];if(!b||b.volume<=0||b.high<=p.wickPrice+eps)continue;
+   if(b.close>p.wickPrice+eps)break;
+   if(b.close<p.wickPrice-eps){flag={...flag,side:"bear",kind:"sweep",confirmationIndex:Math.max(i,p.confirmationIndex)};break;}
+  }
+  result.set(p.index,flag);
+ }
+ return [...result.values()].sort((a,b)=>a.index-b.index);
+}

@@ -1835,6 +1835,7 @@ export class ChartEngine {
 
   setStudyVisibility(visibility: StudyVisibility): void {
     this.studyRenderer.setStructureVisible(visibility.marketStructure);
+    this.studyRenderer.setPatternsVisible(visibility.patterns !== false);
     this.studyRenderer.setSwingFailureVisible(visibility.swingFailurePatterns);
     this.studyRenderer.setLiquidityVisibility(visibility.liquiditySweeps !== false, visibility.liquidityTargets !== false, visibility.liquidityTrapSetup !== false, visibility.liquidityBlocks !== false);
     this.studyRenderer.setBattleZonesVisible(visibility.battleZones === true);

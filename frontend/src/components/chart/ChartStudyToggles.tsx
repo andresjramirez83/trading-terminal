@@ -17,6 +17,7 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "bullishFvg", label: "Bullish Fair Value Gaps" },
   { key: "bearishFvg", label: "Bearish Fair Value Gaps" },
   { key: "marketStructure", label: "Auto Market Structure" },
+  { key: "patterns", label: "Patterns" },
   { key: "swingFailurePatterns", label: "Smart Swing Failure Patterns" },
   { key: "liquiditySweeps", label: "Liquidity Sweeps" },
   { key: "liquidityTargets", label: "Untouched Liquidity Targets" },
@@ -135,7 +136,7 @@ export default function ChartStudyToggles({ visibility, onChange }: Props) {
           }}
         >
           {TOGGLES.map((item) => {
-            const active = visibility[item.key];
+            const active = item.key === "patterns" ? visibility.patterns !== false : visibility[item.key];
 
             return (
               <label

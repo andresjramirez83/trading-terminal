@@ -1,6 +1,6 @@
 import {detectFlankDefenses,type FlankBattle} from "./FlankDefenseStudy";
 import { detectBattleZones, type BattleZone } from "./BattleZonesStudy";
-import { detectBattleFlags, type BattleFlag } from "./BattleFlagsStudy";
+import { detectBattleOwnershipFlags, type BattleFlag } from "./BattleFlagsStudy";
 const BATTLE_FLAG_USA = new URL("./battle-flag-usa.png", import.meta.url).href;
 const BATTLE_FLAG_JAPAN = new URL("./battle-flag-japan.png", import.meta.url).href;
 import { detectRoundedPatterns, type RoundedPattern, selectChronologicalPatternLocks, type PatternLockCandidate } from "./ConsolidationStudy";
@@ -526,6 +526,12 @@ export class StudyRenderer {
   private bullishFvgs: FairValueGap[] = [];
   private bearishFvgs: FairValueGap[] = [];
   private structureVisible = true;
+  private patternsVisible = true;
+  setPatternsVisible(visible:boolean):void {
+    if(this.patternsVisible===visible)return;
+    this.patternsVisible=visible;
+    this.scheduleOverlayRender();
+  }
   private swingFailureVisible = true;
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
@@ -544,7 +550,7 @@ export class StudyRenderer {
     if(this.battleFlagsVisible===visible)return;
     this.battleFlagsVisible=visible;
     this.battleFlags=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure
-      ?detectBattleFlags(this.latestContext.bars,this.canonicalStructure):[];
+      ?detectBattleOwnershipFlags(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
   private flankDefenseVisible=false;
@@ -605,7 +611,7 @@ export class StudyRenderer {
     this.battleZones=this.battleZonesVisible&&this.battlefieldContextActive?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
     this.flankBattles=this.flankDefenseVisible&&this.battlefieldContextActive?detectFlankDefenses(context.bars,this.canonicalStructure):[];
-    this.battleFlags=this.battleFlagsVisible&&this.battlefieldContextActive?detectBattleFlags(context.bars,this.canonicalStructure):[];
+    this.battleFlags=this.battleFlagsVisible&&this.battlefieldContextActive?detectBattleOwnershipFlags(context.bars,this.canonicalStructure):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
@@ -879,7 +885,7 @@ export class StudyRenderer {
     }
 
     const consolidationBars = this.latestContext?.bars ?? [];
-    const consolidationRanges: StructuralPattern[] = this.structureVisible
+    const consolidationRanges: StructuralPattern[] = this.patternsVisible
       ? detectStructuralPatterns(consolidationBars, "hybrid")
       : [];
     const consolidationIndices = new Map(consolidationBars.map((bar,index) => [bar.time,index] as const));
@@ -1102,7 +1108,7 @@ export class StudyRenderer {
       void placed;
     }
 
-    if (this.structureVisible && this.latestContext) {
+    if (this.patternsVisible && this.latestContext) {
       const bars = this.latestContext.bars;
       const ns = "http://www.w3.org/2000/svg";
 
@@ -1742,16 +1748,15 @@ export class StudyRenderer {
         const y=this.series.priceToCoordinate(boundary.price),x=timeScale.timeToCoordinate(boundary.sourceTime as Time),known=bars[boundary.knownIndex];
         const knownX=known?timeScale.timeToCoordinate(known.time as Time):null;
         if(y!==null&&Number.isFinite(y)&&y>=0&&y<=this.overlay.clientHeight&&knownX!==null&&knownX<=viewportWidth){
-          const breached=boundary.breachIndex!==undefined,bar=breached?bars[boundary.breachIndex!]:undefined;
-          const bx=bar?timeScale.timeToCoordinate(bar.time as Time):null;
-          const left=Math.max(0,x??0),right=breached&&bx!==null?Math.min(viewportWidth,bx):viewportWidth;
+          const breached=boundary.breachIndex!==undefined;
+          const left=Math.max(0,x??0),right=viewportWidth-8;
           const color=breached?"#ef4444":"#22c55e";
           if(right>left){
             const line=document.createElement("div");
             Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",borderTop:"2px dashed "+color,pointerEvents:"none",zIndex:"25"});fragment.appendChild(line);
             const icon=document.createElement("div");
-            Object.assign(icon.style,{position:"absolute",left:Math.max(0,Math.min(left+8,right-110))+"px",top:Math.max(0,y-35)+"px",display:"flex",alignItems:"center",gap:"4px",color,fontSize:"10px",fontWeight:"bold",whiteSpace:"nowrap",pointerEvents:"none",zIndex:"26",textShadow:"0 1px 3px #000"});
-            icon.innerHTML="<svg width=\"34\" height=\"30\" viewBox=\"0 0 60 50\"><path d=\"M1 49 V18 H9 V10 H17 C17 1 24 0 30 0 C36 0 43 1 43 10 H51 V18 H59 V49Z\" fill=\""+color+"\"/><path d=\"M24 49 V31 Q30 20 36 31 V49 M7 25 H15 V37 H7Z M45 25 H53 V37 H45Z\" fill=\"#080b10\"/></svg><span>ALAMO "+boundary.price.toFixed(2)+(breached?" LOST":boundary===nextAlamo?" NEXT":"")+"</span>";fragment.appendChild(icon);
+            Object.assign(icon.style,{position:"absolute",right:"12px",top:Math.max(0,y-23)+"px",background:"rgba(8,11,16,0.85)",padding:"2px 5px",borderRadius:"3px",display:"flex",alignItems:"center",gap:"4px",color,fontSize:"10px",fontWeight:"bold",whiteSpace:"nowrap",pointerEvents:"none",zIndex:"26",textShadow:"0 1px 3px #000"});
+            icon.innerHTML="<svg width=\"24\" height=\"20\" viewBox=\"0 0 60 50\"><path d=\"M1 49 V18 H9 V10 H17 C17 1 24 0 30 0 C36 0 43 1 43 10 H51 V18 H59 V49Z\" fill=\""+color+"\"/><path d=\"M24 49 V31 Q30 20 36 31 V49 M7 25 H15 V37 H7Z M45 25 H53 V37 H45Z\" fill=\"#080b10\"/></svg><span>ALAMO "+boundary.price.toFixed(2)+(breached?" LOST":boundary===nextAlamo?" NEXT":"")+"</span>";fragment.appendChild(icon);
           }
         }
       }

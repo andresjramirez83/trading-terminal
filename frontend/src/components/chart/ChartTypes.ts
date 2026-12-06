@@ -46,6 +46,7 @@ export interface StudyVisibility {
    * Manual market-structure drawings remain independent.
    */
   marketStructure: boolean;
+  patterns?: boolean;
 
   /** Automatic structure + FVG confirmed bullish demand zones. */
   demandZones: boolean;
