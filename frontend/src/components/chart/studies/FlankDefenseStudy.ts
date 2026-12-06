@@ -5,11 +5,14 @@ import {buildChartLiquidityBlocks} from "../analysis/LiquiditySweepEngine";
 import {detectBattleFlags} from "./BattleFlagsStudy";
 export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:number;breachIndex?:number;}
 export interface FlankDefense {previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
-export interface FlankEvent {index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
+export interface EngulfingSignal {type:"displacement"|"rejection";count:number;}
+export interface FlankEvent {engulfing?:EngulfingSignal;index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
 export interface StrikeResponse {strikeIndex:number;flankNumber:number;nuclear:boolean;status:"pending"|"weak"|"strong"|"counter-strike"|"invalidated";decisionIndex?:number;confirmationIndex?:number;cancelIndex?:number;maxBearRvol:number;}
 export interface TerritoryLevel {kind:"blue"|"red"|"yellow"|"battle-zone";low:number;high:number;sourceTime:number;events:{index:number;kind:"recaptured"|"lost"|"reached"}[];}
 export interface FlankTerritory {flankNumber:number;knownIndex:number;levels:TerritoryLevel[];objectives:{confirmationIndex:number;target:TerritoryLevel;reachedIndex?:number}[];}
-export interface FlankBattle {territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export type BattlefieldState="standby"|"defending"|"awaiting-response"|"weak-response"|"countered"|"counterattack-confirmed"|"objective-reached"|"flank-lost"|"retreat"|"battle-ended";
+export interface BattlefieldDecision {index:number;state:BattlefieldState;flankNumber?:number;strikeIndex?:number;objectivePrice?:number;alamoLost:boolean;recaptured:number;}
+export interface FlankBattle {decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -25,7 +28,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[]};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -42,6 +45,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   attachDefensiveBoundaries(bars,battle,ps,last);
   battle.responses=detectStrikeResponses(bars,battle,last);
   battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
+  battle.decisions=buildBattlefieldDecisions(bars,battle,last);
   battles.push(battle);
  }
  return battles;
@@ -64,7 +68,8 @@ export function buildBattleTimeline(bars:readonly CleanBar[],battle:FlankBattle,
   const force=side==="bull"?position>=0.60&&(body>=0.25||lowerWick>=0.35):side==="bear"?position<=0.40&&(body>=0.25||upperWick>=0.35):false;
   const strike=rvol5>=2&&rvol20>=1.5&&force;
   const reclaim=side==="bull"&&touching.length>0&&b.close>f.high+eps&&body>=0.5&&rvol5>=1.5;
-  events.push({index:i,flankNumber:f.number,side,volume:b.volume,troops:b.volume/battle.baseline,rvol5,rvol20,zoneTouch:touching.length>0,kind:strike?"strike":reclaim?"counterattack":"troop"});
+  const engulfing=touching.length>0&&(side==="bear"||b.close>=f.low-eps)?classifyEngulfing(bars,i):undefined;
+  events.push({engulfing,index:i,flankNumber:f.number,side,volume:b.volume,troops:b.volume/battle.baseline,rvol5,rvol20,zoneTouch:touching.length>0,kind:strike?"strike":reclaim?"counterattack":"troop"});
  }
  return events;
 }
@@ -141,4 +146,85 @@ export function trackFlankTerritory(bars:readonly CleanBar[],battle:FlankBattle,
   result.push(territory);
  }
  return result;
+}
+
+export function getBattlefieldDecision(battle:FlankBattle,i:number):BattlefieldDecision{
+ const d:BattlefieldDecision={index:i,state:"standby",alamoLost:battle.alamo?.breachIndex!==undefined&&battle.alamo.breachIndex<=i,recaptured:0};
+ if(i<battle.confirmationIndex)return d;
+ const f=battle.flanks.filter(x=>x.firstTouchIndex!==undefined&&x.firstTouchIndex<=i).sort((a,b)=>b.firstTouchIndex!-a.firstTouchIndex!||a.number-b.number)[0];
+ if(battle.endIndex!==undefined&&battle.endIndex<=i){d.state="battle-ended";return d;}
+ if(!f)return d;
+ d.flankNumber=f.number;d.state="defending";
+ const territory=battle.territory.find(t=>t.flankNumber===f.number);
+ d.recaptured=territory?.levels.filter(l=>l.kind==="blue"&&l.events.filter(e=>e.index<=i).slice(-1)[0]?.kind==="recaptured").length??0;
+ if(f.previousBattleZone?.breachIndex!==undefined&&f.previousBattleZone.breachIndex<=i){d.state="retreat";return d;}
+ if(f.status==="lost"&&f.resolvedIndex!==undefined&&f.resolvedIndex<=i){d.state="flank-lost";return d;}
+ const response=battle.responses.filter(r=>r.flankNumber===f.number&&r.strikeIndex<=i).sort((a,b)=>b.strikeIndex-a.strikeIndex)[0];
+ if(!response)return d;
+ d.strikeIndex=response.strikeIndex;
+ if(response.decisionIndex===undefined||response.decisionIndex>i){d.state="awaiting-response";return d;}
+ if(response.cancelIndex!==undefined&&response.cancelIndex<=i){d.state="countered";return d;}
+ if(response.status!=="weak"){d.state="countered";return d;}
+ if(response.confirmationIndex===undefined||response.confirmationIndex>i){d.state="weak-response";return d;}
+ d.state="counterattack-confirmed";
+ const target=territory?.objectives.find(o=>o.confirmationIndex===response.confirmationIndex);
+ if(target){d.objectivePrice=target.target.low;if(target.reachedIndex!==undefined&&target.reachedIndex<=i)d.state="objective-reached";}
+ return d;
+}
+export function buildBattlefieldDecisions(bars:readonly CleanBar[],battle:FlankBattle,last:number):BattlefieldDecision[]{
+ const result:BattlefieldDecision[]=[];let previous="";
+ for(let i=battle.confirmationIndex;i<=Math.min(last,battle.endIndex??last);i++){
+  if(!bars[i]||bars[i].volume<=0)continue;
+  const decision=getBattlefieldDecision(battle,i),key=JSON.stringify({...decision,index:undefined});
+  if(key!==previous){result.push(decision);previous=key;}
+ }
+ return result;
+}
+
+export interface BattlefieldTrade {signalIndex:number;status:"skipped"|"open"|"closed";reason:string;stop:number;target:number;entryIndex?:number;entryPrice?:number;exitIndex?:number;exitPrice?:number;grossPerShare?:number;rMultiple?:number;}
+export function simulateBattlefieldBracket(bars:readonly CleanBar[],signalIndex:number,last:number,stop:number,target:number,alamo?:DefenseBoundary):BattlefieldTrade{
+ const t:BattlefieldTrade={signalIndex,status:"skipped",reason:"no-next-candle",stop,target};
+ const end=Math.min(last,bars.length-1);let i=signalIndex+1;
+ while(i<=end&&bars[i].volume<=0)i++;
+ if(i>end)return t;
+ const entry=bars[i].open;
+ if(!Number.isFinite(entry)||!(stop<entry&&entry<target)){t.reason="entry-outside-plan";return t;}
+ t.status="open";t.reason="end-of-data";t.entryIndex=i;t.entryPrice=entry;
+ const close=(j:number,price:number,reason:string)=>{t.status="closed";t.reason=reason;t.exitIndex=j;t.exitPrice=price;t.grossPerShare=price-entry;t.rMultiple=(price-entry)/(entry-stop);return t;};
+ let structuralExit=false;
+ for(let j=i;j<=end;j++){const b=bars[j];if(!b||b.volume<=0)continue;
+  if(structuralExit)return close(j,b.open,"alamo-lost");
+  if(b.open<=stop)return close(j,b.open,"stop-gap");
+  if(b.open>=target)return close(j,target,"target");
+  if(b.low<=stop)return close(j,stop,"stop");
+  if(b.high>=target)return close(j,target,"target");
+  if(alamo&&b.close<alamo.price-1e-9)structuralExit=true;
+ }
+ return t;
+}
+export function simulateBattlefieldTrades(bars:readonly CleanBar[],battle:FlankBattle,last:number,allowAfterAlamo=false):BattlefieldTrade[]{
+ const result:BattlefieldTrade[]=[],seen=new Set<number>();let busyUntil=-1;
+ for(const d of battle.decisions){if(d.index>last||d.state!=="counterattack-confirmed"||d.strikeIndex===undefined||seen.has(d.strikeIndex))continue;
+  seen.add(d.strikeIndex);const f=battle.flanks.find(x=>x.number===d.flankNumber);if(!f)continue;
+  const stop=f.low,target=d.objectivePrice??0;
+  const skip=(reason:string)=>result.push({signalIndex:d.index,status:"skipped",reason,stop,target});
+  if(!allowAfterAlamo&&(!battle.alamo||d.alamoLost)){skip("alamo-unavailable-or-lost");continue;}
+  if(d.index<=busyUntil){skip("position-already-open");continue;}
+  if(!Number.isFinite(target)||target<=bars[d.index].close||stop>=bars[d.index].close){skip("invalid-bracket");continue;}
+  const trade=simulateBattlefieldBracket(bars,d.index,last,stop,target,allowAfterAlamo?undefined:battle.alamo);result.push(trade);
+  if(trade.status==="closed")busyUntil=trade.exitIndex!;else if(trade.status==="open")busyUntil=last;
+ }
+ return result;
+}
+
+export function classifyEngulfing(bars:readonly CleanBar[],i:number):EngulfingSignal|undefined{
+ const b=bars[i],eps=1e-9;if(!b||b.volume<=0||b.close===b.open||b.high<=b.low)return;
+ const bull=b.close>b.open,range=b.high-b.low,body=Math.abs(b.close-b.open)/range,position=bull?(b.close-b.low)/range:(b.high-b.close)/range;
+ const wick=bull?(Math.min(b.open,b.close)-b.low)/range:(b.high-Math.max(b.open,b.close))/range;
+ const displacement=body>=0.55&&position>=0.70,rejection=body>=0.12&&wick>=0.35&&position>=0.60;
+ if(!displacement&&!rejection)return;
+ const low=Math.min(b.open,b.close),high=Math.max(b.open,b.close);let count=0;
+ for(let j=i-1;j>=0&&count<3;j--){const p=bars[j];if(p.volume<=0)continue;if(bull?p.close>=p.open:p.close<=p.open)break;const pl=Math.min(p.open,p.close),ph=Math.max(p.open,p.close);if(low>pl+eps||high<ph-eps||!(low<pl-eps||high>ph+eps))break;count++;}
+ if(count===0)return;
+ return {type:displacement?"displacement":"rejection",count};
 }

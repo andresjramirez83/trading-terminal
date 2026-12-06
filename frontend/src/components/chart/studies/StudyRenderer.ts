@@ -1709,17 +1709,18 @@ export class StudyRenderer {
             const bar=bars[event.index];if(!bar)continue;
             const x=anchorX-(events.length-1-k)*slot;
             if(x===null||!Number.isFinite(x)||x<8||x>viewportWidth-8)continue;
-            const strike=event.kind==="strike",nuclear=strike&&event.rvol5>=4;
+            const strike=event.kind==="strike",nuclear=strike&&event.rvol5>=4,engulfing=!!event.engulfing;
             const alternate=false;
             const color=event.side==="bull"?"#4ade80":"#ef4444";
             const el=document.createElement("div");
-            const width=strike?22:17,height=strike?38:27;
+            const width=engulfing?25:strike?22:17,height=strike?38:27;
             const top=Math.min(y1,y2)+Math.max(0,(Math.abs(y2-y1)-height)/2)+(alternate?38:0);
             Object.assign(el.style,{position:"absolute",left:Math.max(0,Math.min(x-width/2,viewportWidth-width))+"px",top:Math.max(0,Math.min(top,this.overlay.clientHeight-height))+"px",width:width+"px",height:height+"px",textAlign:"center",pointerEvents:"none",zIndex:strike?"24":"23",color,fontFamily:"Arial,sans-serif",fontWeight:"600",fontSize:"8px",lineHeight:"9px",textShadow:"0 1px 2px #000,0 0 3px #000",background:"rgba(5,15,10,0.65)",borderRadius:"2px"});
             const radiation=nuclear?"<circle cx=\"12\" cy=\"5\" r=\"4\" fill=\"#facc15\"/><g fill=\"#111\"><path d=\"M11.3 3.8 L10 1.8 Q12 0.8 14 1.8 L12.7 3.8Z\"/><path d=\"M11.3 3.8 L10 1.8 Q12 0.8 14 1.8 L12.7 3.8Z\" transform=\"rotate(120 12 5)\"/><path d=\"M11.3 3.8 L10 1.8 Q12 0.8 14 1.8 L12.7 3.8Z\" transform=\"rotate(240 12 5)\"/><circle cx=\"12\" cy=\"5\" r=\"0.9\"/></g>":"";
             const bomb="<svg width=\"20\" height=\"22\" viewBox=\"0 0 24 30\"><g fill=\""+color+"\"><rect x=\"4\" y=\"0\" width=\"16\" height=\"10\" rx=\"0.5\"/><path d=\"M5 10 L9 14 H15 L19 10Z M9 13 C-1 18 2 29 12 30 C22 29 25 18 15 13Z\"/></g>"+radiation+"</svg>";
             const soldier="<svg width=\"13\" height=\"17\" viewBox=\"0 0 12 18\"><g fill=\""+color+"\" stroke=\""+color+"\" stroke-linecap=\"round\"><circle cx=\"6\" cy=\"3\" r=\"2\"/><path d=\"M3 2 Q6 -1 9 2Z M4 6 H8 L9 12 H3Z\"/><path d=\"M4 11 L3 17 M8 11 L9 17 M4 7 L1 11 M8 7 L11 10\" stroke-width=\"1.7\"/></g></svg>";
-            el.innerHTML=(strike?bomb:soldier)+"<div>"+event.troops.toFixed(2)+"</div>"+(strike?"<div style=\"font-size:7px\">"+event.rvol5.toFixed(1)+"x</div>":"");
+            const tank="<svg width=\"25\" height=\"17\" viewBox=\"0 0 50 34\"><g fill=\""+color+"\"><rect x=\"2\" y=\"21\" width=\"44\" height=\"12\" rx=\"6\"/><rect x=\"7\" y=\"14\" width=\"35\" height=\"10\" rx=\"2\"/><path d=\"M14 15 L17 5 H32 L38 15Z\"/><rect x=\"30\" y=\"8\" width=\"19\" height=\""+(strike?"6":"3")+"\"/><g fill=\"#101810\"><circle cx=\"10\" cy=\"27\" r=\"3\"/><circle cx=\"21\" cy=\"27\" r=\"3\"/><circle cx=\"32\" cy=\"27\" r=\"3\"/><circle cx=\"40\" cy=\"27\" r=\"3\"/></g>"+(strike?"<path d=\"M8 17 H42\" stroke=\"#eab308\" stroke-width=\"3\"/>":"")+"</g></svg>";
+            el.innerHTML=(nuclear?bomb:engulfing?tank:strike?bomb:soldier)+"<div>"+event.troops.toFixed(2)+"</div>"+(strike?"<div style=\"font-size:7px\">"+event.rvol5.toFixed(1)+"x</div>":"");
             fragment.appendChild(el);
           }
         }
