@@ -1657,7 +1657,8 @@ export class StudyRenderer {
         const left=Math.max(0,x1),right=Math.min(viewportWidth,x2);
         if(right<=left||y<0||y>this.overlay.clientHeight)continue;
         const line=document.createElement("div");
-        Object.assign(line.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",height:"2px",background:"#3b82f6",pointerEvents:"none"});
+        const crossTile=encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6" viewBox="0 0 8 6"><path d="M2 1 L6 5 M2 5 L6 1" fill="none" stroke="#3b82f6" stroke-width="1.2"/></svg>`);
+        Object.assign(line.style,{position:"absolute",left:left+"px",top:(y-3)+"px",width:(right-left)+"px",height:"6px",backgroundImage:"url(data:image/svg+xml,"+crossTile+")",backgroundRepeat:"repeat-x",backgroundPosition:(x1-left)+"px center",pointerEvents:"none"});
         fragment.appendChild(line);
       }
     }
