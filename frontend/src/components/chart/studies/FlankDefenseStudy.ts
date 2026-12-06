@@ -7,7 +7,9 @@ export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:numb
 export interface FlankDefense {previousBattleZone?:DefenseBoundary;number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
 export interface FlankEvent {index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
 export interface StrikeResponse {strikeIndex:number;flankNumber:number;nuclear:boolean;status:"pending"|"weak"|"strong"|"counter-strike"|"invalidated";decisionIndex?:number;confirmationIndex?:number;cancelIndex?:number;maxBearRvol:number;}
-export interface FlankBattle {responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface TerritoryLevel {kind:"blue"|"red"|"yellow"|"battle-zone";low:number;high:number;sourceTime:number;events:{index:number;kind:"recaptured"|"lost"|"reached"}[];}
+export interface FlankTerritory {flankNumber:number;knownIndex:number;levels:TerritoryLevel[];objectives:{confirmationIndex:number;target:TerritoryLevel;reachedIndex?:number}[];}
+export interface FlankBattle {territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -23,7 +25,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[]};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -39,6 +41,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   battle.events=buildBattleTimeline(bars,battle,last);
   attachDefensiveBoundaries(bars,battle,ps,last);
   battle.responses=detectStrikeResponses(bars,battle,last);
+  battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
   battles.push(battle);
  }
  return battles;
@@ -114,6 +117,28 @@ export function detectStrikeResponses(bars:readonly CleanBar[],battle:FlankBattl
    }
   }
   result.push(r);
+ }
+ return result;
+}
+
+export function trackFlankTerritory(bars:readonly CleanBar[],battle:FlankBattle,flagBars:readonly CleanBar[],flagSnapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,last:number):FlankTerritory[]{
+ const result:FlankTerritory[]=[],eps=1e-9,original=buildChartLiquidityBlocks(flagBars,flagSnapshot);
+ for(const f of battle.flanks){
+  if(f.firstTouchIndex===undefined)continue;
+  const touch=f.firstTouchIndex,history=bars.slice(0,touch);if(history.length<2)continue;
+  const tail=history[history.length-1],interval=Math.max(1,Number(tail.time)-Number(history[history.length-2].time));
+  const prefix=[...history,{...tail,time:(Number(tail.time)+interval) as CleanBar["time"],open:tail.close,high:tail.close,low:tail.close,volume:0}];
+  const snapshot=buildCanonicalStructureSnapshot(prefix),knownBlocks=buildChartLiquidityBlocks(prefix,snapshot),levels:TerritoryLevel[]=[];
+  const add=(level:TerritoryLevel)=>{if(!levels.some(x=>x.kind===level.kind&&Math.abs(x.low-level.low)<eps&&Math.abs(x.high-level.high)<eps))levels.push(level);};
+  for(const z of original){if(z.side!=="sell-side"||z.legRole!=="continuation"||z.zoneLow===undefined||z.zoneHigh===undefined||z.zoneLow<=Math.max(f.high,bars[touch].close)+eps||z.zoneHigh>battle.wickPrice||Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)>battle.confirmationIndex||(z.zoneEndIndex!=null&&z.zoneEndIndex<=battle.confirmationIndex))continue;add({kind:"blue",low:z.zoneLow,high:z.zoneHigh,sourceTime:Number(bars[z.sweepIndex].time),events:[]});}
+  for(const z of knownBlocks){if(z.side!=="buy-side"||z.zoneLow===undefined||z.zoneHigh===undefined||z.zoneLow<=Math.max(f.high,bars[touch].close)+eps||z.zoneLow>battle.wickPrice||Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)>snapshot.asOfIndex||(z.zoneEndIndex!=null&&z.zoneEndIndex<=snapshot.asOfIndex))continue;add({kind:z.legRole==="continuation"?"yellow":"red",low:z.zoneLow,high:z.zoneHigh,sourceTime:Number(bars[z.sweepIndex].time),events:[]});}
+  for(const z of detectBattleZones(history)){if(z.price<=Math.max(f.high,bars[touch].close)+eps||z.price>battle.wickPrice||z.endTime>=Number(bars[touch].time))continue;add({kind:"battle-zone",low:z.price,high:z.price,sourceTime:z.startTime,events:[]});}
+  levels.sort((a,b)=>a.low-b.low||a.high-b.high);
+  const failure=Math.min(f.status==="lost"?(f.resolvedIndex??Infinity):Infinity,f.previousBattleZone?.breachIndex??Infinity),stop=Math.min(last,battle.endIndex??last,failure);
+  for(const level of levels){let captured=false,reached=false;for(let i=touch+1;i<=stop;i++){const b=bars[i];if(!b||b.volume<=0)continue;if(level.kind==="blue"){if(captured&&b.close<level.low-eps){captured=false;level.events.push({index:i,kind:"lost"});}else if(i<failure&&!captured&&b.close>level.high+eps){captured=true;level.events.push({index:i,kind:"recaptured"});}}else if(i<failure&&!reached&&b.high>=level.low-eps){reached=true;level.events.push({index:i,kind:"reached"});}}}
+  const territory:FlankTerritory={flankNumber:f.number,knownIndex:touch,levels,objectives:[]};
+  for(const response of battle.responses){const i=response.confirmationIndex;if(response.flankNumber!==f.number||i===undefined||i>=failure||i>stop)continue;const target=levels.find(l=>l.kind!=="blue"&&l.low>bars[i].close+eps);if(!target)continue;let reachedIndex:number|undefined;for(let j=i+1;j<=stop&&j<failure;j++){if(bars[j].volume>0&&bars[j].high>=target.low-eps){reachedIndex=j;break;}}territory.objectives.push({confirmationIndex:i,target,reachedIndex});}
+  result.push(territory);
  }
  return result;
 }
