@@ -3,7 +3,8 @@ import {buildCanonicalStructureSnapshot} from "./StructureStudy";
 import {buildChartLiquidityBlocks} from "../analysis/LiquiditySweepEngine";
 import {detectBattleFlags} from "./BattleFlagsStudy";
 export interface FlankDefense {number:number;sweepIndex:number;low:number;high:number;status:"standby"|"under-attack"|"defended"|"lost";firstTouchIndex?:number;resolvedIndex?:number;bullVolume:number;bearVolume:number;neutralVolume:number;bullTroops:number;bearTroops:number;}
-export interface FlankBattle {flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
+export interface FlankEvent {index:number;flankNumber:number;side:"bull"|"bear"|"neutral";volume:number;troops:number;rvol5:number;rvol20:number;zoneTouch:boolean;kind:"troop"|"counterattack"|"strike";}
+export interface FlankBattle {events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
 export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
  const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
@@ -19,7 +20,7 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
-  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks};
+  const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[]};
   for(let i=flag.confirmationIndex+1;i<=last;i++){
    const b=bars[i];if(b.volume<=0)continue;let allocated=false;
    for(const f of flanks){
@@ -32,7 +33,30 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
    }
    if(b.close>flag.wickPrice+eps){battle.endIndex=i;break;}
   }
+  battle.events=buildBattleTimeline(bars,battle,last);
   battles.push(battle);
  }
  return battles;
+}
+
+export function buildBattleTimeline(bars:readonly CleanBar[],battle:FlankBattle,last:number):FlankEvent[]{
+ const events:FlankEvent[]=[],eps=1e-9,stop=Math.min(last,battle.endIndex??last);
+ for(let i=battle.confirmationIndex+1;i<=stop;i++){
+  const b=bars[i];if(!b||b.volume<=0)continue;
+  const eligible=battle.flanks.filter(f=>f.firstTouchIndex!==undefined&&f.firstTouchIndex<=i&&(f.status!=="lost"||f.resolvedIndex===undefined||i<=f.resolvedIndex));
+  const touching=eligible.filter(f=>b.low<=f.high+eps&&b.high>=f.low-eps);
+  const f=touching[0]??eligible.filter(f=>b.close>=f.low-eps).sort((a,c)=>(c.firstTouchIndex??0)-(a.firstTouchIndex??0)||c.high-a.high)[0];
+  if(!f)continue;
+  const prior:CleanBar[]=[];for(let j=i-1;j>=0&&prior.length<20;j--)if(bars[j].volume>0)prior.push(bars[j]);
+  const avg=(n:number)=>prior.length>=n?prior.slice(0,n).reduce((sum,x)=>sum+x.volume,0)/n:0;
+  const v5=avg(5),v20=avg(20),rvol5=v5>0?b.volume/v5:0,rvol20=v20>0?b.volume/v20:0;
+  const side=b.close>b.open?"bull":b.close<b.open?"bear":"neutral";
+  const range=Math.max(eps,b.high-b.low),body=Math.abs(b.close-b.open)/range;
+  const position=(b.close-b.low)/range,lowerWick=(Math.min(b.open,b.close)-b.low)/range,upperWick=(b.high-Math.max(b.open,b.close))/range;
+  const force=side==="bull"?position>=0.60&&(body>=0.25||lowerWick>=0.35):side==="bear"?position<=0.40&&(body>=0.25||upperWick>=0.35):false;
+  const strike=rvol5>=2&&rvol20>=1.5&&force;
+  const reclaim=side==="bull"&&touching.length>0&&b.close>f.high+eps&&body>=0.5&&rvol5>=1.5;
+  events.push({index:i,flankNumber:f.number,side,volume:b.volume,troops:b.volume/battle.baseline,rvol5,rvol20,zoneTouch:touching.length>0,kind:strike?"strike":reclaim?"counterattack":"troop"});
+ }
+ return events;
 }
