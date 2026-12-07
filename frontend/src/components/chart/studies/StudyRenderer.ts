@@ -1870,6 +1870,25 @@ export class StudyRenderer {
       }
     }
     if(this.battleZonesVisible){
+      const chartBars=this.latestContext?.bars??[];
+      const currentPrice=chartBars.at(-1)?.close??0;
+      const occupiedHistorical:number[]=[];
+      const historical=(this.latestContext?.historicalBattleZones??[]).slice().sort((a,b)=>Number(b.state==="defended")-Number(a.state==="defended")||Math.abs(a.price-currentPrice)-Math.abs(b.price-currentPrice));
+      for(const below of [true,false]){let shown=0;for(const battle of historical){
+        if(shown>=3)break;
+        if((battle.price<=currentPrice)!==below)continue;
+        const anchor=chartBars.find(b=>Number(b.time)>=battle.breakTime);
+        if(!anchor)continue;
+        const x=timeScale.timeToCoordinate(anchor.time),y=this.series.priceToCoordinate(battle.price);
+        if(x===null||y===null||!Number.isFinite(x)||!Number.isFinite(y)||x>=viewportWidth||y<0||y>this.overlay.clientHeight||occupiedHistorical.some(v=>Math.abs(v-y)<12))continue;
+        const left=Math.max(0,x),width=viewportWidth-left;
+        if(width<=0)continue;
+        const color=battle.state==="waiting"?"#eab308":battle.side==="support"?"#22c55e":"#ef4444";
+        const line=document.createElement("div");
+        Object.assign(line.style,{position:"absolute",left:left+"px",top:(y-6)+"px",width:width+"px",height:"12px",overflow:"hidden",whiteSpace:"nowrap",fontSize:"10px",fontWeight:"bold",letterSpacing:"2px",color,pointerEvents:"none",zIndex:"24"});
+        line.textContent="XXXXXXXXX ".repeat(Math.ceil(width/60)+1);
+        fragment.appendChild(line);occupiedHistorical.push(y);shown++;
+      }}
       for(const battle of this.battleZones){
         if(this.originalMoveDisplayStartTime!==null&&campaignDisplayTime(battle.startTime)<this.originalMoveDisplayStartTime)continue;
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);

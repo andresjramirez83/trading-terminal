@@ -1,3 +1,4 @@
+import {detectHistoricalBattleZones} from "./studies/BattleZonesStudy";
 // src/components/chart/ChartPanel.tsx
 
 import { memo, useEffect, useRef, useState } from "react";
@@ -2515,7 +2516,9 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
                   levels.push(...buildHigherTimeframeLiquidityLevels(history.bars,history.timeframe,asOf));
                   if(history.timeframe==="15m") levels.push(...buildSessionLiquidityLevels(history.bars.map(item=>item.bar),900,asOf));
                 }
-                engine.setLiquidityContextLevels(symbol,timeframe,levels);
+                const hourly=histories.find(h=>h.timeframe==="1h"&&!h.error);
+                const historicalBattleZones=hourly?detectHistoricalBattleZones(hourly.bars.map(item=>item.bar)):[];
+                engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones);
                 commitChartState(engine,"liquidity-context-refreshed");
               }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
             };

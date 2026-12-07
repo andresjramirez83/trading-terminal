@@ -1507,9 +1507,11 @@ export class ChartEngine {
     this.series.pocLower3.setData(bands.lower3);
   }
 
-  setLiquidityContextLevels(symbol:string,timeframe:string,levels:ExternalLiquidityLevel[],redraw=true):void {
+  private historicalBattleZones:import("./studies/BattleZonesStudy").HistoricalBattleZone[]=[];
+  setLiquidityContextLevels(symbol:string,timeframe:string,levels:ExternalLiquidityLevel[],redraw=true,historicalBattleZones:import("./studies/BattleZonesStudy").HistoricalBattleZone[]=[]):void {
     if(String(this.symbol??"").toUpperCase()!==symbol.toUpperCase() || String(this.timeframe??"").toLowerCase()!==timeframe.toLowerCase()) return;
     this.externalLiquidityLevels=levels.slice();
+    this.historicalBattleZones=historicalBattleZones.slice();
     if(redraw && this.bars.length) this.renderStudies();
   }
 
@@ -1537,6 +1539,7 @@ export class ChartEngine {
       classifiedLiquidity:this.getClassifiedLiquidity(canonicalStructure),
       premarketTimeframe:String(this.timeframe??""),
       premarketLevels:this.externalLiquidityLevels,
+      historicalBattleZones:this.historicalBattleZones,
       bars:this.bars,
       settings:this.chartSettings,
     });

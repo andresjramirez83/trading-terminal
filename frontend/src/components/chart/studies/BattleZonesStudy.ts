@@ -1,3 +1,5 @@
+import {buildCanonicalStructureSnapshot} from "./StructureStudy";
+import type {CleanBar} from "../ChartTypes";
 export interface BattleBar {time:number;open:number;high:number;low:number;close:number;volume:number;}
 export interface BattleZone {startTime:number;endTime:number;price:number;candles:number;resistance:number;support:number;coverage:number;rangeRatio:number;score:number;}
 interface Candidate {start:number;end:number;n:number;level:number;r:number;s:number;coverage:number;ratio:number;score:number;}
@@ -114,4 +116,23 @@ export function detectBattleZones(input:readonly (Omit<BattleBar,"time"> & {time
  for(const x of detectStructuralBattleCandidates(bars,interval).sort((a,b)=>b.n-a.n||b.score-a.score))if(selected.every(y=>x.end<y.start||x.start>y.end))selected.push(x);
  for(const x of detectShortBattleCandidates(bars,interval))if(!selected.some(y=>x.start<=y.end+1&&x.end>=y.start-1&&Math.abs(x.level-y.level)<=0.4*x.typical))selected.push(x);
  return selected.sort((a,b)=>a.start-b.start).map(x=>({startTime:bars[x.start].time,endTime:bars[x.end].time,price:x.level,candles:x.n,resistance:x.r,support:x.s,coverage:x.coverage,rangeRatio:x.ratio,score:x.score}));
+}
+
+export interface HistoricalBattleZone {price:number;sourceTime:number;breakTime:number;side:"support"|"resistance";state:"waiting"|"defended";defenses:number;}
+export function detectHistoricalBattleZones(input:readonly (Omit<BattleBar,"time">&{time:unknown})[]):HistoricalBattleZone[]{
+ const eps=1e-9;
+ const bars=input.map(b=>({...b,time:Number(b.time)>1e12?Math.floor(Number(b.time)/1000):Number(b.time)})).filter(b=>Number.isFinite(b.time)&&b.volume>0&&b.low>0&&b.high>=b.low).sort((a,b)=>a.time-b.time).filter((b,i,a)=>i===0||b.time!==a[i-1].time);
+ let origin=-1,start=0;
+ for(let i=0;i<bars.length;i++){const b=bars[i];if(origin>=0){if(b.close>=bars[origin].low)continue;origin=-1;start=i;}let floor=i;for(let j=i-1;j>=start&&b.time-bars[j].time<=86400;j--)if(bars[j].low<bars[floor].low)floor=j;if(b.close>=bars[floor].low*1.5)origin=floor;}
+ if(origin<10)return [];
+ const history=bars.slice(0,origin),last=history[history.length-1];
+ const structural=[...history,{...last,time:last.time+3600,volume:0}].map(b=>({...b,time:b.time as CleanBar["time"]}));
+ const snapshot=buildCanonicalStructureSnapshot(structural);
+ const candidates=new Map<string,{price:number;time:number;bull:boolean;bear:boolean}>();
+ function add(price:number,time:number,bull:boolean,bear:boolean){if(!Number.isFinite(price)||price<=0)return;const key=price.toFixed(6),old=candidates.get(key);candidates.set(key,{price,time:Math.max(time,old?.time??0),bull:bull||!!old?.bull,bear:bear||!!old?.bear});}
+ for(const p of snapshot.confirmedPoints)if(p.layer!=="internal"&&p.confirmationIndex<history.length)add(p.wickPrice,Number(p.pointTime),p.side==="high",p.side==="low");
+ for(const z of detectBattleZones(history))if(z.resistance>=2||z.support>=2)add(z.price,z.startTime,z.resistance>=2,z.support>=2);
+ const result:HistoricalBattleZone[]=[];
+ for(const level of candidates.values()){let zone:HistoricalBattleZone|undefined;for(let i=origin;i<bars.length;i++){const b=bars[i],prev=bars[i-1],p=level.price;const up=prev.close<=p+eps&&b.close>p+eps,down=prev.close>=p-eps&&b.close<p-eps;if(!zone){if((up&&level.bull)||(down&&level.bear))zone={price:p,sourceTime:level.time,breakTime:b.time+3600,side:up?"support":"resistance",state:"waiting",defenses:0};continue;}if(up||down){const side=up?"support":"resistance";if(side!==zone.side)zone={...zone,side,state:"waiting",defenses:0};continue;}const defended=zone.side==="support"?prev.low>p+eps&&b.low<=p+eps&&b.close>=p-eps:prev.high<p-eps&&b.high>=p-eps&&b.close<=p+eps;if(defended){zone.state="defended";zone.defenses++;}}if(zone)result.push(zone);}
+ return result.sort((a,b)=>a.price-b.price);
 }
