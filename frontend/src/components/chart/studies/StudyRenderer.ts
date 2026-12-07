@@ -10,6 +10,30 @@ import { detectStructuralPatterns, patternBoundaryAt, type StructuralPattern, de
 import type { IChartApi, Time } from "lightweight-charts";
 
 import type { CleanBar } from "../ChartTypes";
+
+function campaignDisplayTime(value:unknown):number {
+  const t=Number(value);
+  return t>1e12?Math.floor(t/1000):t;
+}
+function findOriginalMoveDisplayStart(bars:readonly CleanBar[]):number|null {
+  let origin:{time:number;low:number}|null=null;
+  const queue:{time:number;low:number}[]=[];
+  let head=0;
+  for(const b of bars){
+    const time=campaignDisplayTime(b.time);
+    if(!Number.isFinite(time)||!(b.volume>0)||!(b.low>0))continue;
+    if(origin){
+      if(b.close>=origin.low)continue;
+      origin=null;queue.length=0;head=0;
+    }
+    while(head<queue.length&&time-queue[head].time>86400)head++;
+    while(queue.length>head&&queue[queue.length-1].low>=b.low)queue.pop();
+    queue.push({time,low:b.low});
+    const base=queue[head];
+    if(b.close>=base.low*1.5){origin=base;queue.length=0;head=0;}
+  }
+  return origin?.time??null;
+}
 import type {
   StudyMarkerPoint,
   StudyRendererSeries,
@@ -536,9 +560,11 @@ export class StudyRenderer {
   private liquiditySweepsVisible = true;
   private liquidityTargetsVisible = true;
   private liquidityBlocksVisible = true;
+  private originalMoveDisplayStartTime:number|null=null;
   private battlefieldContextActive=false;
   resetBattlefieldContext():void {
     this.battlefieldContextActive=false;
+    this.originalMoveDisplayStartTime=null;
     this.battleFlags=[];
     this.flankBattles=[];
     this.battleZones=[];
@@ -607,6 +633,7 @@ export class StudyRenderer {
 
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
+    this.originalMoveDisplayStartTime=findOriginalMoveDisplayStart(context.bars.slice(0,-1));
     this.battlefieldContextActive=["1m","1min"].includes(String(context.premarketTimeframe??"").trim().toLowerCase());
     this.battleZones=this.battleZonesVisible&&this.battlefieldContextActive?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
@@ -1603,6 +1630,7 @@ export class StudyRenderer {
         const lower=block.zoneLow,upper=block.zoneHigh;
         if(!sweep||!origin||typeof lower!=="number"||typeof upper!=="number"||upper<=lower)continue;
         blockKeys.add(String(sweep.time)+":"+String(bull));
+        if(this.originalMoveDisplayStartTime!==null&&campaignDisplayTime(sweep.time)<this.originalMoveDisplayStartTime)continue;
         const endBar=block.zoneEndIndex==null?undefined:bars[block.zoneEndIndex];
         const x=timeScale.timeToCoordinate(origin.time as Time),endX=endBar?timeScale.timeToCoordinate(endBar.time as Time):viewportWidth-6;
         const y1=this.series.priceToCoordinate(upper),y2=this.series.priceToCoordinate(lower);
@@ -1840,6 +1868,7 @@ export class StudyRenderer {
     }
     if(this.battleZonesVisible){
       for(const battle of this.battleZones){
+        if(this.originalMoveDisplayStartTime!==null&&campaignDisplayTime(battle.startTime)<this.originalMoveDisplayStartTime)continue;
         const x1=timeScale.timeToCoordinate(battle.startTime as Time);
         const x2=timeScale.timeToCoordinate(battle.endTime as Time);
         const y=this.series.priceToCoordinate(battle.price);
