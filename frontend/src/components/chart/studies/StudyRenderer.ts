@@ -561,9 +561,11 @@ export class StudyRenderer {
   private liquidityTargetsVisible = true;
   private liquidityBlocksVisible = true;
   private originalMoveDisplayStartTime:number|null=null;
+  private battlefieldStudiesActive=false;
   private battlefieldContextActive=false;
   resetBattlefieldContext():void {
     this.battlefieldContextActive=false;
+    this.battlefieldStudiesActive=false;
     this.originalMoveDisplayStartTime=null;
     this.battleFlags=[];
     this.flankBattles=[];
@@ -575,7 +577,7 @@ export class StudyRenderer {
   setBattleFlagsVisible(visible:boolean):void {
     if(this.battleFlagsVisible===visible)return;
     this.battleFlagsVisible=visible;
-    this.battleFlags=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure
+    this.battleFlags=visible&&this.battlefieldStudiesActive&&this.latestContext&&this.canonicalStructure
       ?detectBattleOwnershipFlags(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
@@ -592,7 +594,7 @@ export class StudyRenderer {
   setBattleZonesVisible(visible:boolean):void {
     if(this.battleZonesVisible===visible)return;
     this.battleZonesVisible=visible;
-    this.battleZones=visible&&this.battlefieldContextActive?detectBattleZones(this.latestContext?.bars??[]):[];
+    this.battleZones=visible&&this.battlefieldStudiesActive?detectBattleZones(this.latestContext?.bars??[]):[];
     this.scheduleOverlayRender();
   }
   private liquidityTrapSetupVisible = true;
@@ -633,12 +635,13 @@ export class StudyRenderer {
 
   render(context: StudyRenderContext): StudyRenderResult {
     this.latestContext = context;
+    this.battlefieldStudiesActive=true;
     this.originalMoveDisplayStartTime=findOriginalMoveDisplayStart(context.bars.slice(0,-1));
     this.battlefieldContextActive=["1m","1min"].includes(String(context.premarketTimeframe??"").trim().toLowerCase());
-    this.battleZones=this.battleZonesVisible&&this.battlefieldContextActive?detectBattleZones(context.bars):[];
+    this.battleZones=this.battleZonesVisible&&this.battlefieldStudiesActive?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
     this.flankBattles=this.flankDefenseVisible&&this.battlefieldContextActive?detectFlankDefenses(context.bars,this.canonicalStructure):[];
-    this.battleFlags=this.battleFlagsVisible&&this.battlefieldContextActive?detectBattleOwnershipFlags(context.bars,this.canonicalStructure):[];
+    this.battleFlags=this.battleFlagsVisible&&this.battlefieldStudiesActive?detectBattleOwnershipFlags(context.bars,this.canonicalStructure):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
