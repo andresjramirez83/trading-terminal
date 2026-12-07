@@ -769,6 +769,7 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
         if (label === "HH") rejectedHighIndex = -1;
         setStructurePoint(lines,bars,settings,p,label,"external",t);
         high=p;
+        if(bias===-1&&label==="LH"&&(!protectedPivot||p.price<protectedPivot.price-eps))protectedPivot=p;
         if (label === "H" || label === "HH") lastQualifiedHigh=p;
       } else {
         const label: StructureLabel = !low ? "L" : Math.abs(p.price-low.price)<=eps ? "EQL" : p.price>low.price ? "HL" : "LL";
@@ -806,6 +807,7 @@ function calculateExternalSwings(bars: CleanBar[], settings: StructureStudySetti
         if (label === "LL") rejectedLowIndex = -1;
         setStructurePoint(lines,bars,settings,p,label,"external",t);
         low=p;
+        if(bias===1&&label==="HL"&&(!protectedPivot||p.price>protectedPivot.price+eps))protectedPivot=p;
         if (label === "L" || label === "LL") lastQualifiedLow=p;
       }
     }
