@@ -848,10 +848,17 @@ def _scanner_poll_sec(now, previous):
     except Exception as exc:
         return [], "SEC ticker map: "+_scanner_provider_error(exc), 300
     rows, errors = [], [asset_error] if asset_error else []
-    for form in _SEC_SCAN_FORMS:
+    # Rotate the first form after an outage; do not hammer seven endpoints
+    # when the SEC host is repeatedly timing out.
+    forms = list(_SEC_SCAN_FORMS)
+    offset = int(now // 120) % len(forms)
+    forms = forms[offset:] + forms[:offset]
+    consecutive_timeouts = 0
+    for form in forms:
         try:
             response = requests.get(_SEC_SCAN_URL,params=dict(action="getcurrent",type=form,owner="exclude",count=100,output="atom"),headers={"User-Agent":_sec_user_agent(),"Accept":"application/atom+xml"},timeout=(3,10))
             response.raise_for_status()
+            consecutive_timeouts = 0
             batch,count = _scanner_sec_rows(response.content,cik_map)
             rows.extend(batch)
             # A full page may hide intervening filings; flag obvious gaps.
@@ -860,7 +867,16 @@ def _scanner_poll_sec(now, previous):
         except Exception as exc:
             errors.append(form+": "+_scanner_provider_error(exc))
             if getattr(getattr(exc,"response",None),"status_code",None) in (403,429,503):
-                return rows, "; ".join(errors), 300
+                retry = getattr(exc.response, "headers", {}).get("Retry-After", "")
+                retry_at = _wire_time(retry) if not retry.isdigit() else None
+                delay = max(300, int(retry) if retry.isdigit() else int(retry_at.timestamp()-time.time()) if retry_at else 0)
+                return rows, "; ".join(errors), delay
+            if isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
+                consecutive_timeouts += 1
+                if consecutive_timeouts >= 2:
+                    return rows, "; ".join(errors) + "; SEC transport backoff (remaining forms pending)", 120
+            else:
+                consecutive_timeouts = 0
         time.sleep(0.2)
     return rows, "; ".join(errors) if errors else None, 60 if errors else 30
 

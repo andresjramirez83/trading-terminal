@@ -1,9 +1,45 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ScannerCatalystSnapshot } from "../services/api";
 import { useScannerCatalystSnapshot, ageLabel, safeLink } from "./ScannerNewsBadge";
 
 type Props = { onOpenChart: (symbol: string) => void };
 const control = { background: "#071731", color: "#e5e7eb", border: "1px solid #475569", borderRadius: 6, padding: "6px 8px" };
 const categories = ["Reverse split", "Convertible financing", "Offering / financing", "Financing mention", "FDA / clinical setback", "Clinical / FDA event upcoming", "FDA approval headline", "FDA / regulatory news", "Clinical / trial news", "Contract / partnership", "Merger / acquisition", "Patent news", "Earnings / results", "Company news", "Legal notice", "SEC / registration or prospectus", "SEC / current report"];
+
+type AlertArticle = NonNullable<ScannerCatalystSnapshot["articles"]>[number];
+const ALERT_MAX_AGE = 5 * 60 * 1000;
+function alertKeys(row: AlertArticle) {
+  return [`${row.provider || "unknown"}:${row.id}`, `headline:${row.headline.trim().toLowerCase().replace(/\s+/g, " ")}`];
+}
+function collectNewAlerts(rows: AlertArticle[], seen: Set<string>, previous: number, current: number) {
+  const out: AlertArticle[] = [];
+  for (const row of rows) {
+    const keys = alertKeys(row);
+    const known = keys.some(k => seen.has(k));
+    keys.forEach(k => seen.add(k));
+    const published = Date.parse(row.created_at);
+    const detected = Date.parse(row.detected_at || "");
+    if (!previous || known || row.provider === "sec_edgar" || row.tone === "neutral" || row.label === "Legal notice") continue;
+    if (published >= current - ALERT_MAX_AGE && published <= current + 300000 && detected >= previous && detected <= current + 5000) out.push(row);
+  }
+  return out;
+}
+function playNewsChime(context: AudioContext) {
+  if (context.state !== "running") return;
+  const now = context.currentTime;
+  for (const [offset, hz] of [[0, 660], [0.15, 880]]) {
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.frequency.value = hz;
+    osc.type = "sine";
+    gain.gain.setValueAtTime(0.0001, now + offset);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + offset + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.18);
+    osc.connect(gain); gain.connect(context.destination);
+    osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+    osc.start(now + offset); osc.stop(now + offset + 0.2);
+  }
+}
 
 export default function BreakingNewsScanner({ onOpenChart }: Props) {
   const snapshot = useScannerCatalystSnapshot();
@@ -14,6 +50,37 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
   const [riskOnly, setRiskOnly] = useState(false);
   const [includeLegal, setIncludeLegal] = useState(false);
   const data = snapshot.data;
+  const [alerts, setAlerts] = useState<AlertArticle[]>([]);
+  const [sound, setSound] = useState(false);
+  const [soundError, setSoundError] = useState("");
+  const audio = useRef<AudioContext | null>(null);
+  const previous = useRef(0);
+  const seen = useRef(new Set<string>());
+  useEffect(() => () => { const ctx = audio.current; audio.current = null; if (ctx) void ctx.close().catch(() => {}); }, []);
+  useEffect(() => {
+    if (snapshot.error || !data?.articles) return;
+    const stamp = Date.parse(data.as_of);
+    if (!Number.isFinite(stamp) || stamp <= previous.current || Date.now() - stamp > 90000) return;
+    const fresh = collectNewAlerts(data.articles, seen.current, previous.current, stamp);
+    previous.current = stamp;
+    if (!fresh.length) return;
+    setAlerts(old => [...fresh, ...old].slice(0, 5));
+    if (sound && audio.current) {
+      if (audio.current.state === "running") playNewsChime(audio.current);
+      else setSoundError("Audio paused by browser; disable and enable sound again.");
+    }
+  }, [data, snapshot.error, sound]);
+  const toggleSound = async () => {
+    if (sound) { setSound(false); setSoundError(""); return; }
+    try {
+      const ctx = audio.current || new AudioContext();
+      audio.current = ctx;
+      await ctx.resume();
+      if (audio.current !== ctx) return;
+      if (ctx.state !== "running") throw new Error("Audio suspended");
+      setSound(true); setSoundError(""); playNewsChime(ctx);
+    } catch { setSound(false); setSoundError("Audio unavailable in this browser."); }
+  };
   const totalFeeds = Object.keys(data?.feeds || {}).length;
   const online = Object.values(data?.feeds || {}).filter(Boolean).length;
   const stale = snapshot.error || !data || !Number.isFinite(Date.parse(data.as_of)) || Date.now() - Date.parse(data.as_of) > 90000 || online !== totalFeeds || totalFeeds === 0;
@@ -41,6 +108,17 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
         <input style={control} aria-label="Search ticker or headline" placeholder="Ticker / headline" value={query} onChange={e => setQuery(e.target.value)} />
         <label><input type="checkbox" checked={riskOnly} onChange={e => setRiskOnly(e.target.checked)} /> Risk only</label>
         <label><input type="checkbox" checked={includeLegal} onChange={e => setIncludeLegal(e.target.checked)} /> Include legal notices</label>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8, fontSize: 12 }}>
+        <button type="button" style={control} onClick={() => void toggleSound()} aria-pressed={sound}>{sound ? "Disable news sound" : "Enable news sound (test chime)"}</button>
+        <span>New review/risk headlines only · 5-minute publication window · Scanner Center only</span>
+        {soundError && <span style={{ color: "#fbbf24" }}>{soundError}</span>}
+        {!!alerts.length && <button type="button" style={control} onClick={() => setAlerts([])}>Clear alerts</button>}
+      </div>
+      <div aria-live="polite" style={{ marginBottom: 8 }}>
+        {alerts.map(row => <div key={`${row.provider}-${row.id}`} style={{ padding: 8, borderLeft: `3px solid ${row.tone === "risk" ? "#fca5a5" : "#fcd34d"}`, background: "#10284c", marginBottom: 4, fontSize: 12 }}>
+          <button type="button" style={control} onClick={() => onOpenChart(row.symbol)}>{row.symbol}</button> {row.label} · {row.headline}
+        </div>)}
       </div>
       {data && !data.articles && <p style={{ color: "#fbbf24" }}>Breaking news list unavailable: backend update required.</p>}
       {!matches.length && data?.articles && <p style={{ fontSize: 12, color: "#94a3b8" }}>No matching cached headlines in this window. This is not proof of no news.</p>}
