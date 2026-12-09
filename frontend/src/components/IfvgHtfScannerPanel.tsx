@@ -1,3 +1,4 @@
+import ScannerNewsBadge from "./ScannerNewsBadge";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { runIfvgHtfScanner } from "../services/api";
 import type { ScannerV2Response, ScannerV2Row } from "../types/market";
@@ -200,7 +201,7 @@ export default function IfvgHtfScannerPanel({ selectedSymbol, onSelectSymbol, co
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ fontWeight: 900 }}>{row.symbol}</div>
+                  <div style={{ fontWeight: 900 }}>{row.symbol}<span style={{ marginLeft: 6 }}><ScannerNewsBadge symbol={row.symbol} compact /></span></div>
                   <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
                     <div style={{ fontSize: 10, border: `1px solid ${phaseChip.border}`, background: phaseChip.background, color: phaseChip.color, borderRadius: 999, padding: "2px 7px", fontWeight: 900 }}>
                       {phase}

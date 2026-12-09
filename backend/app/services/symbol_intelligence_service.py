@@ -813,6 +813,73 @@ def _merge_wire_news(symbol, company, alpaca, limit):
     return {"items": items[:max(1, min(50, int(limit)))], "wire_sources": statuses}
 
 
+
+# Scanner catalyst index: only local, already collected newswire articles.
+_SCANNER_WIRE_TICKER = re.compile(
+    r"(?:\b(?i:NASDAQ(?: +(?:CAPITAL|GLOBAL(?: +SELECT)?)(?: +MARKET)?)?|NYSE(?: +(?:AMERICAN|ARCA))?|NYSEAMERICAN|AMEX|OTCQB|OTCQX|OTC(?: +PINK)?|OTCMKTS)\s*:\s*|(?<![A-Za-z0-9])\$)"
+    r"([A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4})?)(?=$|[^A-Za-z0-9.\-]|\.(?=$|\s))"
+)
+
+
+def _scanner_wire_symbols(row):
+    # Explicit exchange-qualified symbols or cashtags only; never bare words.
+    return set(_SCANNER_WIRE_TICKER.findall(row.get("_match_text") or row.get("headline") or ""))
+
+
+def _scanner_wire_label(row):
+    text = str(row.get("headline") or "").lower()
+    if re.search(r"class action|law (?:firm|offices)|securities fraud|lead plaintiff|investor (?:alert|notice|action notice)", text):
+        return "Legal notice", "neutral"
+    if re.search(r"reverse (?:stock |share )?split|share consolidation", text):
+        return "Reverse split", "risk"
+    if row.get("category") == "offering" or re.search(r"\b(?:public|registered direct|direct|equity|at.the.market) offering\b|private placement|shelf registration|warrant exercise|convertible debt", text):
+        return "Offering / financing", "risk"
+    if re.search(r"\bfda\b|clinical trial|clinical study|phase [123]|phase (?:i|ii|iii)\b", text):
+        return "FDA / clinical news", "review"
+    if re.search(r"\bcontract\b|partnership|strategic agreement|purchase order", text):
+        return "Contract / partnership", "review"
+    if re.search(r"acquisition|\bmerger\b", text):
+        return "Merger / acquisition", "review"
+    if row.get("category") == "earnings":
+        return "Earnings / results", "review"
+    return "Company news", "neutral"
+
+
+def get_scanner_catalysts():
+    """A single market-wide 24h snapshot; no network requests or trading changes."""
+    now = time.time()
+    with closing(_wire_db()) as db:
+        states = {key: (checked, ok, error) for key, checked, ok, error in db.execute(
+            "SELECT feed,checked,ok,error FROM wire_state"
+        )}
+        records = db.execute(
+            "SELECT id,published,first_seen,payload FROM wire_articles WHERE published>=? AND published<=? ORDER BY published DESC,first_seen ASC",
+            (now-86400, now+300),
+        ).fetchall()
+    health = {key: bool(key in states and states[key][0] is not None and states[key][1] and now-states[key][0] <= 120) for key in _WIRE_FEEDS}
+    items = {}
+    seen = set()
+    for article_id, published, first_seen, payload in records:
+        if article_id in seen:
+            continue
+        seen.add(article_id)
+        row = json.loads(payload)
+        label, tone = _scanner_wire_label(row)
+        for symbol in _scanner_wire_symbols(row):
+            current = items.get(symbol)
+            item = {"headline": row.get("headline"), "source": row.get("source"),
+                    "url": row.get("url"), "created_at": row.get("created_at"),
+                    "detected_at": datetime.fromtimestamp(first_seen, timezone.utc).isoformat(),
+                    "label": label, "tone": tone}
+            if current is None:
+                items[symbol] = item
+            elif tone == "risk" and current["tone"] != "risk" and "recent_risk" not in current:
+                # Keep the newest headline; surface a separate older risk warning.
+                current["recent_risk"] = item
+    return {"as_of": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+            "window_hours": 24, "scope": "public_news_wires", "feeds": health, "items": items}
+
+
 def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: int = 12) -> Dict[str, Any]:
     normalized = _normalize_symbol(symbol)
     alpaca_news = _fetch_alpaca_news(normalized, limit=news_limit)

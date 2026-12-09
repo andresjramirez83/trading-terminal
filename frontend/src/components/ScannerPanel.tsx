@@ -1,3 +1,4 @@
+import ScannerNewsBadge from "./ScannerNewsBadge";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useActiveSymbol } from "./chart/ActiveSymbolContext";
 import { useWatchlists } from "./watchlists/WatchlistContext";
@@ -1971,7 +1972,7 @@ export default function ScannerPanel({
                     style={{ display: "flex", alignItems: "center", gap: 4 }}
                   >
                     {renderAlertArmButton(symbol)}
-                    <span>{symbol}</span>
+                    <span>{symbol}<span style={{ marginLeft: 6 }}><ScannerNewsBadge symbol={symbol} compact /></span></span>
                   </span>
                 </button>
               );
@@ -2045,7 +2046,8 @@ export default function ScannerPanel({
                     {header}
                   </th>
                 ))}
-              </tr>
+              <th style={{ padding: "6px 8px", whiteSpace: "nowrap", textAlign: "left" }}>News / catalyst</th>
+</tr>
             </thead>
             <tbody>
               {vwap3DisplayedRows.map((row, index) => {
@@ -2166,7 +2168,8 @@ export default function ScannerPanel({
                       {formatDelayMinutes(row.detection_delay_minutes)}
                     </td>
                     <td style={cellLeft}>{(row.notes ?? []).join(", ") || "-"}</td>
-                  </tr>
+                  <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}><ScannerNewsBadge symbol={symbol} /></td>
+</tr>
                 );
               })}
               {!loading && vwap3DisplayedRows.length === 0 ? (
@@ -2264,7 +2267,8 @@ export default function ScannerPanel({
                     {header}
                   </th>
                 ))}
-              </tr>
+              <th style={{ padding: "6px 8px", whiteSpace: "nowrap", textAlign: "left" }}>News / catalyst</th>
+</tr>
             </thead>
             <tbody>
               {filteredRows.map((row, index) => {
@@ -2425,7 +2429,8 @@ export default function ScannerPanel({
                     </td>
                       </>
                     )}
-                  </tr>
+                  <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}><ScannerNewsBadge symbol={symbol} /></td>
+</tr>
                 );
               })}
               {!loading && filteredRows.length === 0 ? (

@@ -1,3 +1,4 @@
+import ScannerNewsBadge from "../components/ScannerNewsBadge";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ScannerPanel from "../components/ScannerPanel";
@@ -181,7 +182,8 @@ export default function ScannerPage() {
         {fibError && <p style={{color:"#fbbf24"}}>Signal feed unavailable: {fibError}</p>}
         <table style={{width:"100%",textAlign:"left",fontSize:13}}><thead><tr>
           {["Symbol","TF","Higher Low","Fib %","Sweep Low","Status","Time (ET)"].map(h=><th key={h} style={{padding:8}}>{h}</th>)}
-        </tr></thead><tbody>
+        <th style={{ padding: "6px 8px", whiteSpace: "nowrap", textAlign: "left" }}>News / catalyst</th>
+</tr></thead><tbody>
           {fibSignals.slice(0,60).map(r=><tr key={r.key}>
             <td style={{padding:8}}><button type="button" onClick={()=>{handleSelectSymbol(r.symbol);window.sessionStorage.setItem("fib-hl-chart-request",JSON.stringify(r));window.localStorage.setItem("chartv2.timeframe",r.timeframe);handleBackToChart();}}>{r.symbol}</button></td>
             <td>{r.timeframe}</td>
@@ -190,7 +192,8 @@ export default function ScannerPage() {
             <td>{r.sweep_low == null ? "—" : `$${r.sweep_low.toFixed(4)}`}</td>
             <td>{r.stage === "SWEEP" ? "Sweep watch" : r.stage === "IMMEDIATE" ? "Immediate reclaim" : "Delayed reclaim"}</td>
             <td>{r.signal_time || r.sweep_time ? new Date((r.signal_time || r.sweep_time)!).toLocaleString("en-US",{timeZone:"America/New_York"}) : "—"}</td>
-          </tr>)}
+          <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}><ScannerNewsBadge symbol={r.symbol} /></td>
+</tr>)}
         </tbody></table>
         {!fibError && fibSignals.length===0 && <p>No recent signals recorded yet.</p>}
         <small style={{opacity:0.6}}>Historical signals are not necessarily active trading setups.</small>

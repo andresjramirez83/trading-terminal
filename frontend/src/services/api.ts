@@ -2017,3 +2017,21 @@ export async function fetchSymbolIntelligence(
   if (!options?.signal) symbolIntelligenceInflight.set(normalizedSymbol, request);
   return request;
 }
+
+
+// Market-wide scanner news cache, independent of scanner execution.
+export type ScannerCatalyst = {
+  headline: string; source: string; url?: string | null;
+  created_at: string; detected_at?: string; label: string;
+  tone: "risk" | "review" | "neutral";
+  recent_risk?: ScannerCatalyst;
+};
+export type ScannerCatalystSnapshot = {
+  as_of: string; window_hours: number; scope: string;
+  feeds: Record<string, boolean>; items: Record<string, ScannerCatalyst>;
+};
+export async function fetchScannerCatalysts(): Promise<ScannerCatalystSnapshot> {
+  const response = await fetch(`${API_BASE}/symbol-intelligence/scanner-catalysts`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Scanner news HTTP ${response.status}`);
+  return (await response.json()) as ScannerCatalystSnapshot;
+}

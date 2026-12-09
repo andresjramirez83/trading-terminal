@@ -1,9 +1,17 @@
 from fastapi import APIRouter, HTTPException, Query
 
-from app.services.symbol_intelligence_service import get_symbol_intelligence
+from app.services.symbol_intelligence_service import get_symbol_intelligence, get_scanner_catalysts
 
 
 router = APIRouter(prefix="/symbol-intelligence", tags=["symbol-intelligence"])
+
+
+@router.get("/scanner-catalysts")
+def scanner_catalysts():
+    try:
+        return get_scanner_catalysts()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Scanner news cache unavailable") from exc
 
 
 @router.get("/{symbol}")
