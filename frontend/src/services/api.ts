@@ -2030,7 +2030,7 @@ export type ScannerCatalyst = {
 export type ScannerCatalystSnapshot = {
   as_of: string; window_hours: number; scope: string;
   feeds: Record<string, boolean>; items: Record<string, ScannerCatalyst>;
-  articles?: Array<ScannerCatalyst & { symbol: string; id: string }>;
+  articles?: Array<ScannerCatalyst & { symbol: string; id: string; related_symbols?: string[] }>;
 };
 export async function fetchScannerCatalysts(): Promise<ScannerCatalystSnapshot> {
   const response = await fetch(`${API_BASE}/symbol-intelligence/scanner-catalysts`, { cache: "no-store" });

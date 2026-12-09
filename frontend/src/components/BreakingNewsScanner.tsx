@@ -26,7 +26,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
       && (provider === "all" || row.provider === provider)
       && (includeLegal || category === "Legal notice" || row.label !== "Legal notice")
       && (!riskOnly || row.tone === "risk")
-      && (!search || `${row.symbol} ${row.headline} ${row.source}`.toLowerCase().includes(search));
+      && (!search || `${row.symbol} ${(row.related_symbols || []).join(" ")} ${row.headline} ${row.source}`.toLowerCase().includes(search));
   });
   return (
     <section style={{ padding: 16, marginBottom: 16, borderRadius: 14, background: "#0a1f44", overflowX: "auto" }}>
@@ -49,7 +49,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
         <tbody>{matches.slice(0,200).map(row => {
           const href = safeLink(row.url);
           return <tr key={`${row.symbol}-${row.id}`} style={{ borderTop: "1px solid #ffffff18" }}>
-            <td style={{ padding: 8 }}><button type="button" style={{ ...control, cursor: "pointer", fontWeight: 700 }} onClick={() => onOpenChart(row.symbol)}>{row.symbol}</button></td>
+            <td style={{ padding: 8 }}><button type="button" style={{ ...control, cursor: "pointer", fontWeight: 700 }} onClick={() => onOpenChart(row.symbol)}>{row.symbol}</button>{(row.related_symbols?.length || 0) > 1 && <small title="Other eligible share classes"> {row.related_symbols?.filter(s => s !== row.symbol).join(", ")}</small>}</td>
             <td style={{ padding: 8, color: row.tone === "risk" ? "#fca5a5" : row.tone === "review" ? "#fcd34d" : "#93c5fd", whiteSpace: "nowrap" }}>{row.label}</td>
             <td style={{ padding: 8, whiteSpace: "nowrap" }}>{ageLabel(row.created_at)}</td>
             <td style={{ padding: 8, minWidth: 240 }}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "#e5e7eb" }}>{row.headline}</a> : row.headline}</td>

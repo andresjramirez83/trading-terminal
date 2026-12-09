@@ -667,6 +667,7 @@ def _wire_db():
     db.execute("CREATE TABLE IF NOT EXISTS wire_articles (feed TEXT, id TEXT, published REAL, first_seen REAL, payload TEXT, PRIMARY KEY(feed,id))")
     db.execute("CREATE INDEX IF NOT EXISTS wire_article_time ON wire_articles(feed,published)")
     db.execute("CREATE TABLE IF NOT EXISTS wire_state (feed TEXT PRIMARY KEY, next_poll REAL NOT NULL DEFAULT 0, checked REAL, ok INTEGER, error TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS scanner_sec_assets (symbol TEXT PRIMARY KEY, checked REAL NOT NULL)")
     return db
 
 
@@ -718,29 +719,86 @@ def _scanner_poll_alpaca(now, previous):
     key, secret = _alpaca_credentials()
     if not key or not secret:
         return [], "Alpaca credentials unavailable", 300
-    # Bounded overlap handles retries and late arrivals. First poll seeds 15 minutes.
-    start = max(now-3600, min(now-300, previous-300 if previous else now-900))
-    params = dict(limit=50, sort="desc", include_content="false",
-                  start=datetime.fromtimestamp(start,timezone.utc).isoformat(),
-                  end=datetime.fromtimestamp(now,timezone.utc).isoformat())
+    # The checkpoint is the newest stored publication, not the last HTTP success.
+    start = max(now-86400, min(now-3600, previous-1800 if previous else now-86400))
+    headers = {"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret,"Accept":"application/json"}
+    base = dict(limit=50, sort="desc", include_content="false")
     rows, tokens = [], set()
-    for _ in range(10):
-        try:
-            response = requests.get(f"{ALPACA_DATA_BASE_URL}/v1beta1/news", params=params,
-                       headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret,"Accept":"application/json"}, timeout=(3,6))
-            response.raise_for_status()
-            payload = response.json()
-            rows.extend(_scanner_alpaca_rows(payload))
+    def fetch(params):
+        response = requests.get(f"{ALPACA_DATA_BASE_URL}/v1beta1/news", params=params, headers=headers, timeout=(3,6))
+        response.raise_for_status()
+        payload = response.json()
+        parsed = _scanner_alpaca_rows(payload)
+        if payload["news"] and not parsed:
+            raise ValueError("Alpaca returned news but none passed normalization")
+        return payload, parsed
+    try:
+        # The live diagnostic succeeded without time parameters. Always seed from
+        # that endpoint, even when the bounded endpoint returns an empty page.
+        _, latest = fetch(base)
+        rows.extend(r for r in latest if now-86400 <= _wire_sort_key(r) <= now+300)
+        params = dict(base, start=datetime.fromtimestamp(start,timezone.utc).isoformat().replace("+00:00","Z"),
+                      end=datetime.fromtimestamp(now,timezone.utc).isoformat().replace("+00:00","Z"))
+        for _ in range(10):
+            payload, batch = fetch(params)
+            rows.extend(batch)
             token = payload.get("next_page_token")
             if not token:
-                return rows, None, 15
+                unique = list({r["id"]:r for r in rows}.values())
+                if not batch and not payload["news"] and any(_wire_sort_key(r)>=start for r in latest) and len(tokens)==0:
+                    return unique, "Alpaca bounded query empty; latest-page fallback active", 60
+                return unique, None, 15
             if token in tokens:
                 return rows, "Alpaca repeated pagination token", 60
             tokens.add(token)
             params["page_token"] = token
-        except Exception as exc:
-            return rows, "Alpaca: "+_scanner_provider_error(exc), 300 if getattr(getattr(exc,"response",None),"status_code",None) in (403,429,503) else 60
+    except Exception as exc:
+        return rows, "Alpaca: "+_scanner_provider_error(exc), 300 if getattr(getattr(exc,"response",None),"status_code",None) in (403,429,503) else 60
     return rows, "Alpaca pagination limit reached; coverage partial", 60
+
+
+def _scanner_equity_asset_symbols(payload):
+    if not isinstance(payload, list):
+        raise ValueError("Invalid Alpaca asset response")
+    out = set()
+    for raw in payload:
+        if not isinstance(raw, dict) or raw.get("tradable") is not True or raw.get("status") != "active" or raw.get("class") != "us_equity":
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name or re.search(r"\b(?:preferred (?:stock|shares?|securities)|preference shares?|depositary shares?|depositary receipts? representing (?:preferred|preference)|warrants?|subscription rights|rights to purchase|units consisting|units each|(?:senior|subordinated|convertible) notes?|debentures?|bonds?)\b|\b(?:units|rights|preferred|preference)\s*$", name, re.I):
+            continue
+        # Explicit asset metadata, not a blanket ticker length or suffix rule.
+        out.update(_scanner_valid_symbols([raw.get("symbol") or ""]))
+    if not out:
+        raise ValueError("No eligible equity assets")
+    return out
+
+
+def _scanner_sec_asset_snapshot():
+    now = time.time()
+    with closing(_wire_db()) as db:
+        rows = db.execute("SELECT symbol,checked FROM scanner_sec_assets").fetchall()
+    old = {symbol for symbol, _ in rows}
+    if rows and now-max(checked for _,checked in rows)<21600:
+        return old, None
+    try:
+        key = os.getenv("APCA_API_KEY_ID_LIVE", "").strip()
+        secret = os.getenv("APCA_API_SECRET_KEY_LIVE", "").strip()
+        if not key or not secret:
+            key, secret = _alpaca_credentials()
+        if not key or not secret:
+            raise ValueError("Missing asset credentials")
+        base = os.getenv("ALPACA_LIVE_BASE_URL", "https://api.alpaca.markets").rstrip("/")
+        response = requests.get(base+"/v2/assets", params={"status":"active","asset_class":"us_equity"}, headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret,"Accept":"application/json"}, timeout=(4,12))
+        response.raise_for_status()
+        eligible = _scanner_equity_asset_symbols(response.json())
+        with closing(_wire_db()) as db:
+            with db:
+                db.execute("DELETE FROM scanner_sec_assets")
+                db.executemany("INSERT INTO scanner_sec_assets(symbol,checked) VALUES (?,?)", [(symbol,now) for symbol in eligible])
+        return eligible, None
+    except Exception as exc:
+        return old, "SEC asset mapping: "+_scanner_provider_error(exc)
 
 
 def _scanner_sec_rows(xml, cik_map):
@@ -779,17 +837,20 @@ def _scanner_poll_sec(now, previous):
         ticker_map = _fetch_sec_ticker_map()
         if not ticker_map:
             raise ValueError("SEC ticker map empty")
+        eligible, asset_error = _scanner_sec_asset_snapshot()
+        if not eligible:
+            return [], asset_error or "SEC equity assets unavailable", 300
         cik_map = {}
         for ticker, info in ticker_map.items():
             symbols = _scanner_valid_symbols([ticker])
-            if symbols:
+            if symbols and ticker in eligible:
                 cik_map.setdefault(str(info["cik"]).zfill(10), []).extend(symbols)
     except Exception as exc:
         return [], "SEC ticker map: "+_scanner_provider_error(exc), 300
-    rows, errors = [], []
+    rows, errors = [], [asset_error] if asset_error else []
     for form in _SEC_SCAN_FORMS:
         try:
-            response = requests.get(_SEC_SCAN_URL,params=dict(action="getcurrent",type=form,owner="exclude",count=100,output="atom"),headers={"User-Agent":_sec_user_agent(),"Accept":"application/atom+xml"},timeout=(3,6))
+            response = requests.get(_SEC_SCAN_URL,params=dict(action="getcurrent",type=form,owner="exclude",count=100,output="atom"),headers={"User-Agent":_sec_user_agent(),"Accept":"application/atom+xml"},timeout=(3,10))
             response.raise_for_status()
             batch,count = _scanner_sec_rows(response.content,cik_map)
             rows.extend(batch)
@@ -811,6 +872,8 @@ def _wire_poll(key):
         with db:
             db.execute("INSERT OR IGNORE INTO wire_state(feed) VALUES (?)", (key,))
             previous = db.execute("SELECT checked FROM wire_state WHERE feed=? AND ok=1", (key,)).fetchone()
+            if key == "alpaca_news":
+                previous = db.execute("SELECT MAX(published) FROM wire_articles WHERE feed=?", (key,)).fetchone()
             claimed = db.execute("UPDATE wire_state SET next_poll=? WHERE feed=? AND next_poll<=?", (now+(180 if key in _SCANNER_EXTRA_FEEDS else 90), key, now)).rowcount
     if not claimed:
         return False
@@ -1017,6 +1080,7 @@ def get_scanner_catalysts():
     """A single market-wide 24h snapshot; no network requests or trading changes."""
     now = time.time()
     with closing(_wire_db()) as db:
+        eligible_sec = {r[0] for r in db.execute("SELECT symbol FROM scanner_sec_assets")}
         states = {key: (checked, ok, error) for key, checked, ok, error in db.execute(
             "SELECT feed,checked,ok,error FROM wire_state"
         )}
@@ -1025,6 +1089,8 @@ def get_scanner_catalysts():
             (now-86400, now+300),
         ).fetchall()
     health = {key: bool(key in states and states[key][0] is not None and states[key][1] and now-states[key][0] <= 120) for key in _scanner_provider_keys()}
+    if not eligible_sec:
+        health["sec_edgar"] = False
     items = {}
     articles = []
     article_keys = set()
@@ -1035,16 +1101,21 @@ def get_scanner_catalysts():
         seen.add(article_id)
         row = json.loads(payload)
         label, tone = _scanner_wire_label(row)
-        for symbol in sorted(_scanner_wire_symbols(row)):
+        symbols = _scanner_wire_symbols(row)
+        is_sec = row.get("provider") == "sec_edgar"
+        if is_sec:
+            symbols = symbols & eligible_sec
+        # One filing in the news list, all eligible share classes in ticker badges.
+        for symbol in sorted(symbols, key=lambda v: (len(v),v)):
             current = items.get(symbol)
             item = {"headline": row.get("headline"), "source": row.get("source"),
                     "url": row.get("url"), "created_at": row.get("created_at"),
                     "detected_at": datetime.fromtimestamp(first_seen, timezone.utc).isoformat(),
                     "label": label, "tone": tone, "provider": row.get("provider") or "public_wire"}
-            article_key = (symbol, article_id if row.get("provider") == "sec_edgar" else _wire_name(item["headline"]))
+            article_key = ("SEC", article_id) if is_sec else (symbol, _wire_name(item["headline"]))
             if article_key not in article_keys:
                 article_keys.add(article_key)
-                articles.append(dict(item, symbol=symbol, id=article_id))
+                articles.append(dict(item, symbol=symbol, id=article_id, **({"related_symbols":sorted(symbols)} if is_sec else {})))
             if current is None:
                 items[symbol] = item
             elif tone == "risk" and current["tone"] != "risk" and "recent_risk" not in current:
