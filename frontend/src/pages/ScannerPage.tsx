@@ -1,4 +1,5 @@
 import ScannerNewsBadge from "../components/ScannerNewsBadge";
+import BreakingNewsScanner from "../components/BreakingNewsScanner";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ScannerPanel from "../components/ScannerPanel";
@@ -176,6 +177,7 @@ export default function ScannerPage() {
         </div>
       </div>
 
+      <BreakingNewsScanner onOpenChart={next => { handleSelectSymbol(next); handleBackToChart(); }} />
       <section style={{padding:16,marginBottom:16,borderRadius:14,background:"#0a1f44",overflowX:"auto"}}>
         <h2 style={{marginTop:0}}>Fibonacci HL Liquidity Sweeps</h2>
         <p style={{fontSize:12,opacity:0.7}}>1M / 5M / 15M | Recent signals | Auto-refresh every 30 seconds</p>

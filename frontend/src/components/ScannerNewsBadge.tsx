@@ -18,17 +18,17 @@ async function refresh() {
   catch { publish({ data: state.data, error: true }); }
   finally { inFlight = false; }
 }
-function ageLabel(value: string) {
+export function ageLabel(value: string) {
   const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60000));
   if (!Number.isFinite(minutes)) return "?";
   return minutes < 1 ? "<1m" : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
 }
-function safeLink(url?: string | null) {
+export function safeLink(url?: string | null) {
   try { const link = new URL(url || ""); return ["https:", "http:"].includes(link.protocol) ? link.href : undefined; }
   catch { return undefined; }
 }
 
-export default function ScannerNewsBadge({ symbol, compact = false }: { symbol: unknown; compact?: boolean }) {
+export function useScannerCatalystSnapshot() {
   const [snapshot, setSnapshot] = useState(state);
   useEffect(() => {
     listeners.add(setSnapshot);
@@ -39,6 +39,11 @@ export default function ScannerNewsBadge({ symbol, compact = false }: { symbol: 
       if (!listeners.size && timer) { clearInterval(timer); timer = undefined; }
     };
   }, []);
+  return snapshot;
+}
+
+export default function ScannerNewsBadge({ symbol, compact = false }: { symbol: unknown; compact?: boolean }) {
+  const snapshot = useScannerCatalystSnapshot();
   const data = snapshot.data;
   const partial = snapshot.error || !data || !Object.keys(data.feeds).length || Object.values(data.feeds).some(ok => !ok);
   const item = data?.items[String(symbol || "").trim().toUpperCase()];

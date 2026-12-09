@@ -827,20 +827,35 @@ def _scanner_wire_symbols(row):
 
 
 def _scanner_wire_label(row):
+    # Headline classification is informational, not a prediction of price direction.
     text = str(row.get("headline") or "").lower()
     if re.search(r"class action|law (?:firm|offices)|securities fraud|lead plaintiff|investor (?:alert|notice|action notice)", text):
         return "Legal notice", "neutral"
     if re.search(r"reverse (?:stock |share )?split|share consolidation", text):
         return "Reverse split", "risk"
-    if row.get("category") == "offering" or re.search(r"\b(?:public|registered direct|direct|equity|at.the.market) offering\b|private placement|shelf registration|warrant exercise|convertible debt", text):
+    if re.search(r"\b(?:convertible (?:senior |subordinated )?(?:notes?|debt|bonds?)|exchangeable (?:senior )?notes?)\b", text):
+        return "Convertible financing", "risk"
+    if re.search(r"\b(?:public|registered direct|registered|direct|equity|at.the.market|underwritten) offering\b|private placement|shelf registration|warrant exercise|equity line of credit|securities purchase agreement|stock offering|common stock offering", text):
         return "Offering / financing", "risk"
-    if re.search(r"\bfda\b|clinical trial|clinical study|phase [123]|phase (?:i|ii|iii)\b", text):
-        return "FDA / clinical news", "review"
-    if re.search(r"\bcontract\b|partnership|strategic agreement|purchase order", text):
+    if row.get("category") == "offering":
+        return "Financing mention", "review"
+    if re.search(r"\bfda\b|food and drug administration|clinical trial|clinical study|clinical results|phase [123]|phase (?:i|ii|iii)\b|topline|top-line", text):
+        if re.search(r"reject|deni(?:al|es|ed)|complete response letter|clinical hold|failed|did not meet|misses? (?:the )?(?:primary )?endpoint", text):
+            return "FDA / clinical setback", "risk"
+        if re.search(r"(?:to report|will report|to present|will present|plans to report|upcoming|scheduled|to announce|will announce|to release|will release)", text):
+            return "Clinical / FDA event upcoming", "review"
+        if re.search(r"\bfda\b|food and drug administration", text):
+            if re.search(r"\b(?:approval|approves|approved)\b", text) and not re.search(r"pending|seek|submission|application|potential|expects?|await|approval process|not approved|conditional|trial|study|investigational", text):
+                return "FDA approval headline", "review"
+            return "FDA / regulatory news", "review"
+        return "Clinical / trial news", "review"
+    if re.search(r"\bcontract(?:s)?\b|partnership|strategic agreement|purchase order|supply (?:framework )?agreement|framework agreement|time charter|distribution agreement|licensing agreement|commercial agreement", text):
         return "Contract / partnership", "review"
-    if re.search(r"acquisition|\bmerger\b", text):
+    if re.search(r"acquisition|\bmerger\b|to acquire|acquires?\b", text):
         return "Merger / acquisition", "review"
-    if row.get("category") == "earnings":
+    if re.search(r"patent (?:approval|grant|issuance)|(?:granted|receives?|issued) (?:a |new |u\.s\. )?patent", text):
+        return "Patent news", "review"
+    if row.get("category") == "earnings" or re.search(r"financial results|quarterly results|earnings|revenue guidance", text):
         return "Earnings / results", "review"
     return "Company news", "neutral"
 
@@ -858,6 +873,8 @@ def get_scanner_catalysts():
         ).fetchall()
     health = {key: bool(key in states and states[key][0] is not None and states[key][1] and now-states[key][0] <= 120) for key in _WIRE_FEEDS}
     items = {}
+    articles = []
+    article_keys = set()
     seen = set()
     for article_id, published, first_seen, payload in records:
         if article_id in seen:
@@ -865,19 +882,23 @@ def get_scanner_catalysts():
         seen.add(article_id)
         row = json.loads(payload)
         label, tone = _scanner_wire_label(row)
-        for symbol in _scanner_wire_symbols(row):
+        for symbol in sorted(_scanner_wire_symbols(row)):
             current = items.get(symbol)
             item = {"headline": row.get("headline"), "source": row.get("source"),
                     "url": row.get("url"), "created_at": row.get("created_at"),
                     "detected_at": datetime.fromtimestamp(first_seen, timezone.utc).isoformat(),
                     "label": label, "tone": tone}
+            article_key = (symbol, _wire_name(item["headline"]))
+            if article_key not in article_keys:
+                article_keys.add(article_key)
+                articles.append(dict(item, symbol=symbol, id=article_id))
             if current is None:
                 items[symbol] = item
             elif tone == "risk" and current["tone"] != "risk" and "recent_risk" not in current:
                 # Keep the newest headline; surface a separate older risk warning.
                 current["recent_risk"] = item
     return {"as_of": datetime.fromtimestamp(now, timezone.utc).isoformat(),
-            "window_hours": 24, "scope": "public_news_wires", "feeds": health, "items": items}
+            "window_hours": 24, "scope": "public_news_wires", "feeds": health, "items": items, "articles": articles}
 
 
 def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: int = 12) -> Dict[str, Any]:
