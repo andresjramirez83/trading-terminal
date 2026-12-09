@@ -670,33 +670,175 @@ def _wire_db():
     return db
 
 
+# V6: independent market-wide collectors; only cached records reach scanner requests.
+_SCANNER_EXTRA_FEEDS = ("alpaca_news", "sec_edgar")
+_SEC_SCAN_FORMS = ("8-K", "6-K", "S-1", "S-3", "F-1", "F-3", "424B")
+_SEC_SCAN_URL = "https://www.sec.gov/cgi-bin/browse-edgar"
+
+
+def _scanner_provider_keys():
+    return tuple(_WIRE_FEEDS) + _SCANNER_EXTRA_FEEDS
+
+
+def _scanner_valid_symbols(values):
+    return sorted({str(v).strip().upper() for v in values if re.fullmatch(r"[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4})?", str(v).strip().upper())}) if isinstance(values, (list, tuple, set)) else []
+
+
+def _scanner_alpaca_rows(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("news"), list):
+        raise ValueError("Unexpected Alpaca response")
+    out = []
+    for raw in payload["news"]:
+        if not isinstance(raw, dict):
+            continue
+        headline = str(raw.get("headline") or "").strip()
+        stamp = _wire_time(raw.get("created_at"))
+        symbols = _scanner_valid_symbols(raw.get("symbols"))
+        ident = str(raw.get("id") or "")
+        if not headline or not stamp or not symbols or not ident:
+            continue
+        summary = str(raw.get("summary") or "")[:500]
+        category = _keyword_category(headline, summary)
+        url = str(raw.get("url") or "")
+        out.append(dict(id="alpaca-"+ident, headline=headline, summary=summary,
+                        source=raw.get("source") or "Alpaca News", provider="alpaca_news",
+                        created_at=stamp.isoformat(), updated_at=raw.get("updated_at"),
+                        url=url if urlsplit(url).scheme in {"http","https"} else None,
+                        symbols=symbols, category=category, impact=_impact_for_category(category)))
+    return out
+
+
+def _scanner_provider_error(exc):
+    # Do not log credentials, headers or response bodies.
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"HTTP {status}" if status else type(exc).__name__
+
+
+def _scanner_poll_alpaca(now, previous):
+    key, secret = _alpaca_credentials()
+    if not key or not secret:
+        return [], "Alpaca credentials unavailable", 300
+    # Bounded overlap handles retries and late arrivals. First poll seeds 15 minutes.
+    start = max(now-3600, min(now-300, previous-300 if previous else now-900))
+    params = dict(limit=50, sort="desc", include_content="false",
+                  start=datetime.fromtimestamp(start,timezone.utc).isoformat(),
+                  end=datetime.fromtimestamp(now,timezone.utc).isoformat())
+    rows, tokens = [], set()
+    for _ in range(10):
+        try:
+            response = requests.get(f"{ALPACA_DATA_BASE_URL}/v1beta1/news", params=params,
+                       headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret,"Accept":"application/json"}, timeout=(3,6))
+            response.raise_for_status()
+            payload = response.json()
+            rows.extend(_scanner_alpaca_rows(payload))
+            token = payload.get("next_page_token")
+            if not token:
+                return rows, None, 15
+            if token in tokens:
+                return rows, "Alpaca repeated pagination token", 60
+            tokens.add(token)
+            params["page_token"] = token
+        except Exception as exc:
+            return rows, "Alpaca: "+_scanner_provider_error(exc), 300 if getattr(getattr(exc,"response",None),"status_code",None) in (403,429,503) else 60
+    return rows, "Alpaca pagination limit reached; coverage partial", 60
+
+
+def _scanner_sec_rows(xml, cik_map):
+    root = ET.fromstring(xml)
+    if _xml_local_name(root.tag).lower() != "feed":
+        raise ValueError("SEC response is not Atom")
+    rows, count = [], 0
+    for entry in root.iter():
+        if _xml_local_name(entry.tag).lower() != "entry":
+            continue
+        count += 1
+        title = _wire_text(_wire_field(entry,"title"))
+        match = re.fullmatch(r"([A-Z0-9/-]+)\s+-\s+(.+?)\s+\((\d{10})\)\s+\(Filer\)",title,re.I)
+        if not match:
+            continue
+        form, company, cik = match.groups()
+        form = form.upper()
+        if not (form in OFFERING_FORMS or form.startswith("424B") or form in {"8-K","8-K/A","6-K","6-K/A"}):
+            continue
+        symbols = cik_map.get(cik, [])
+        stamp = _wire_time(_wire_field(entry,"updated"))
+        link = _wire_field(entry,"link")
+        parsed = urlsplit(link)
+        if not symbols or not stamp or parsed.scheme != "https" or parsed.hostname not in {"www.sec.gov","sec.gov"}:
+            continue
+        accession = re.search(r"\d{10}-\d{2}-\d{6}",link) or re.search(r"(?<=/)\d{18}(?=/)",link)
+        ident = accession.group().replace("-","") if accession else sha256(link.encode()).hexdigest()[:24]
+        rows.append(dict(id="sec-"+ident,headline=f"{company} files Form {form}",summary="SEC filing metadata; review the original filing.",source="SEC EDGAR",provider="sec_edgar",created_at=stamp.isoformat(),url=link,symbols=symbols,form=form,category=_sec_filing_category(form),impact="info"))
+    return rows, count
+
+
+def _scanner_poll_sec(now, previous):
+    if not _sec_user_agent():
+        return [], "SEC user agent unavailable", 300
+    try:
+        ticker_map = _fetch_sec_ticker_map()
+        if not ticker_map:
+            raise ValueError("SEC ticker map empty")
+        cik_map = {}
+        for ticker, info in ticker_map.items():
+            symbols = _scanner_valid_symbols([ticker])
+            if symbols:
+                cik_map.setdefault(str(info["cik"]).zfill(10), []).extend(symbols)
+    except Exception as exc:
+        return [], "SEC ticker map: "+_scanner_provider_error(exc), 300
+    rows, errors = [], []
+    for form in _SEC_SCAN_FORMS:
+        try:
+            response = requests.get(_SEC_SCAN_URL,params=dict(action="getcurrent",type=form,owner="exclude",count=100,output="atom"),headers={"User-Agent":_sec_user_agent(),"Accept":"application/atom+xml"},timeout=(3,6))
+            response.raise_for_status()
+            batch,count = _scanner_sec_rows(response.content,cik_map)
+            rows.extend(batch)
+            # A full page may hide intervening filings; flag obvious gaps.
+            if count >= 100 and previous and (not batch or min(_wire_sort_key(r) for r in batch)>previous):
+                errors.append(form+" page may be incomplete")
+        except Exception as exc:
+            errors.append(form+": "+_scanner_provider_error(exc))
+            if getattr(getattr(exc,"response",None),"status_code",None) in (403,429,503):
+                return rows, "; ".join(errors), 300
+        time.sleep(0.2)
+    return rows, "; ".join(errors) if errors else None, 60 if errors else 30
+
+
 def _wire_poll(key):
     # A shared SQLite lease prevents each Gunicorn worker polling the same feed.
     now = time.time()
     with closing(_wire_db()) as db:
         with db:
             db.execute("INSERT OR IGNORE INTO wire_state(feed) VALUES (?)", (key,))
-            claimed = db.execute("UPDATE wire_state SET next_poll=? WHERE feed=? AND next_poll<=?", (now+90, key, now)).rowcount
+            previous = db.execute("SELECT checked FROM wire_state WHERE feed=? AND ok=1", (key,)).fetchone()
+            claimed = db.execute("UPDATE wire_state SET next_poll=? WHERE feed=? AND next_poll<=?", (now+(180 if key in _SCANNER_EXTRA_FEEDS else 90), key, now)).rowcount
     if not claimed:
         return False
-    source, url = _WIRE_FEEDS[key]
-    rows, error, delay = [], None, WIRE_NEWS_TTL_SECONDS
-    try:
-        response = requests.get(url, headers={"Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*", "User-Agent": "TradingTerminal/1.0"}, timeout=(3, 8))
-        if response.status_code in (403, 429, 503):
-            delay = 300
-            retry = response.headers.get("Retry-After", "")
-            if retry.isdigit():
-                delay = max(delay, int(retry))
-            else:
-                retry_at = _wire_time(retry)
-                if retry_at:
-                    delay = max(delay, retry_at.timestamp()-time.time())
-        response.raise_for_status()
-        rows = _wire_parse(response.content, source)
-    except Exception as exc:
-        error = f"{source} unavailable: {exc}"[:500]
-        delay = max(delay, 60)
+    if key in _SCANNER_EXTRA_FEEDS:
+        fn = _scanner_poll_alpaca if key == "alpaca_news" else _scanner_poll_sec
+        try:
+            rows,error,delay = fn(now, previous[0] if previous else None)
+        except Exception as exc:
+            rows,error,delay = [], _scanner_provider_error(exc), 60
+    else:
+        source, url = _WIRE_FEEDS[key]
+        rows, error, delay = [], None, WIRE_NEWS_TTL_SECONDS
+        try:
+            response = requests.get(url, headers={"Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*", "User-Agent": "TradingTerminal/1.0"}, timeout=(3, 8))
+            if response.status_code in (403, 429, 503):
+                delay = 300
+                retry = response.headers.get("Retry-After", "")
+                if retry.isdigit():
+                    delay = max(delay, int(retry))
+                else:
+                    retry_at = _wire_time(retry)
+                    if retry_at:
+                        delay = max(delay, retry_at.timestamp()-time.time())
+            response.raise_for_status()
+            rows = _wire_parse(response.content, source)
+        except Exception as exc:
+            error = f"{source} unavailable: {exc}"[:500]
+            delay = max(delay, 60)
     checked = time.time()
     cutoff = checked - 7*86400
     with closing(_wire_db()) as db:
@@ -707,7 +849,7 @@ def _wire_poll(key):
                     continue
                 db.execute("INSERT INTO wire_articles(feed,id,published,first_seen,payload) VALUES (?,?,?,?,?) ON CONFLICT(feed,id) DO UPDATE SET published=excluded.published,payload=excluded.payload", (key,row["id"],published,checked,json.dumps(row,ensure_ascii=False)))
             db.execute("DELETE FROM wire_articles WHERE feed=? AND published<?", (key,cutoff))
-            db.execute("UPDATE wire_state SET next_poll=?,checked=?,ok=?,error=? WHERE feed=?", (max(now+WIRE_NEWS_TTL_SECONDS,checked+delay if error else now),checked,int(error is None),error,key))
+            db.execute("UPDATE wire_state SET next_poll=?,checked=?,ok=?,error=? WHERE feed=?", (max(now+(15 if key == "alpaca_news" else WIRE_NEWS_TTL_SECONDS),checked+delay if error else now),checked,int(error is None),error,key))
     return True
 
 
@@ -748,14 +890,17 @@ def start_wire_news_collector():
         return
     stop = threading.Event()
     _wire_stop = stop
+    def run_key(key):
+        while not stop.is_set():
+            try:
+                _wire_poll(key)
+            except Exception as exc:
+                print(f"[news-wire] {key} collector error: {type(exc).__name__}",flush=True)
+            stop.wait(5)
     def run():
-        with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as pool:
-            while not stop.is_set():
-                try:
-                    list(pool.map(_wire_poll,_WIRE_FEEDS))
-                except Exception as exc:
-                    print(f"[news-wire] collector error: {exc}",flush=True)
-                stop.wait(5)
+        keys = _scanner_provider_keys()
+        with ThreadPoolExecutor(max_workers=len(keys)) as pool:
+            list(pool.map(run_key,keys))
     _wire_thread = threading.Thread(target=run,name="wire-news-collector",daemon=True)
     _wire_thread.start()
 
@@ -823,10 +968,18 @@ _SCANNER_WIRE_TICKER = re.compile(
 
 def _scanner_wire_symbols(row):
     # Explicit exchange-qualified symbols or cashtags only; never bare words.
+    if row.get("provider") in _SCANNER_EXTRA_FEEDS:
+        return set(_scanner_valid_symbols(row.get("symbols")))
     return set(_SCANNER_WIRE_TICKER.findall(row.get("_match_text") or row.get("headline") or ""))
 
 
 def _scanner_wire_label(row):
+    # Filing existence alone does not confirm an offering, dilution or material event.
+    if row.get("provider") == "sec_edgar":
+        form = str(row.get("form") or "")
+        if form in OFFERING_FORMS or form.startswith("424B"):
+            return "SEC / registration or prospectus", "review"
+        return "SEC / current report", "review"
     # Headline classification is informational, not a prediction of price direction.
     text = str(row.get("headline") or "").lower()
     if re.search(r"class action|law (?:firm|offices)|securities fraud|lead plaintiff|investor (?:alert|notice|action notice)", text):
@@ -871,7 +1024,7 @@ def get_scanner_catalysts():
             "SELECT id,published,first_seen,payload FROM wire_articles WHERE published>=? AND published<=? ORDER BY published DESC,first_seen ASC",
             (now-86400, now+300),
         ).fetchall()
-    health = {key: bool(key in states and states[key][0] is not None and states[key][1] and now-states[key][0] <= 120) for key in _WIRE_FEEDS}
+    health = {key: bool(key in states and states[key][0] is not None and states[key][1] and now-states[key][0] <= 120) for key in _scanner_provider_keys()}
     items = {}
     articles = []
     article_keys = set()
@@ -887,8 +1040,8 @@ def get_scanner_catalysts():
             item = {"headline": row.get("headline"), "source": row.get("source"),
                     "url": row.get("url"), "created_at": row.get("created_at"),
                     "detected_at": datetime.fromtimestamp(first_seen, timezone.utc).isoformat(),
-                    "label": label, "tone": tone}
-            article_key = (symbol, _wire_name(item["headline"]))
+                    "label": label, "tone": tone, "provider": row.get("provider") or "public_wire"}
+            article_key = (symbol, article_id if row.get("provider") == "sec_edgar" else _wire_name(item["headline"]))
             if article_key not in article_keys:
                 article_keys.add(article_key)
                 articles.append(dict(item, symbol=symbol, id=article_id))
@@ -898,7 +1051,7 @@ def get_scanner_catalysts():
                 # Keep the newest headline; surface a separate older risk warning.
                 current["recent_risk"] = item
     return {"as_of": datetime.fromtimestamp(now, timezone.utc).isoformat(),
-            "window_hours": 24, "scope": "public_news_wires", "feeds": health, "items": items, "articles": articles}
+            "window_hours": 24, "scope": "public_wires_alpaca_sec", "feeds": health, "items": items, "articles": articles}
 
 
 def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: int = 12) -> Dict[str, Any]:

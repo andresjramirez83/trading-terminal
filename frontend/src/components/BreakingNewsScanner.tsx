@@ -3,13 +3,14 @@ import { useScannerCatalystSnapshot, ageLabel, safeLink } from "./ScannerNewsBad
 
 type Props = { onOpenChart: (symbol: string) => void };
 const control = { background: "#071731", color: "#e5e7eb", border: "1px solid #475569", borderRadius: 6, padding: "6px 8px" };
-const categories = ["Reverse split", "Convertible financing", "Offering / financing", "Financing mention", "FDA / clinical setback", "Clinical / FDA event upcoming", "FDA approval headline", "FDA / regulatory news", "Clinical / trial news", "Contract / partnership", "Merger / acquisition", "Patent news", "Earnings / results", "Company news", "Legal notice"];
+const categories = ["Reverse split", "Convertible financing", "Offering / financing", "Financing mention", "FDA / clinical setback", "Clinical / FDA event upcoming", "FDA approval headline", "FDA / regulatory news", "Clinical / trial news", "Contract / partnership", "Merger / acquisition", "Patent news", "Earnings / results", "Company news", "Legal notice", "SEC / registration or prospectus", "SEC / current report"];
 
 export default function BreakingNewsScanner({ onOpenChart }: Props) {
   const snapshot = useScannerCatalystSnapshot();
   const [maxAge, setMaxAge] = useState(1440);
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
+  const [provider, setProvider] = useState("all");
   const [riskOnly, setRiskOnly] = useState(false);
   const [includeLegal, setIncludeLegal] = useState(false);
   const data = snapshot.data;
@@ -22,6 +23,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
     const stamp = Date.parse(row.created_at);
     return Number.isFinite(stamp) && stamp >= now - maxAge * 60000 && stamp <= now + 300000
       && (category === "all" || row.label === category)
+      && (provider === "all" || row.provider === provider)
       && (includeLegal || category === "Legal notice" || row.label !== "Legal notice")
       && (!riskOnly || row.tone === "risk")
       && (!search || `${row.symbol} ${row.headline} ${row.source}`.toLowerCase().includes(search));
@@ -29,12 +31,13 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
   return (
     <section style={{ padding: 16, marginBottom: 16, borderRadius: 14, background: "#0a1f44", overflowX: "auto" }}>
       <h2 style={{ margin: "0 0 6px" }}>Breaking News Scanner</h2>
-      <p style={{ fontSize: 12, color: "#cbd5e1", marginTop: 0 }}>Market-wide cached public press releases | Refresh every 30s | Click ticker to open chart</p>
+      <p style={{ fontSize: 12, color: "#cbd5e1", marginTop: 0 }}>Market-wide cached news and SEC filing metadata | Refresh every 30s | Click ticker to open chart</p>
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 12, fontSize: 12 }}>
         <span style={{ color: stale ? "#fbbf24" : "#86efac" }}>{!data && !snapshot.error ? "Loading news..." : `${online}/${totalFeeds} feeds online${stale ? " - partial / stale data" : ""}`}</span>
         <span>{matches.length} matching headlines</span>
         <label>Age <select aria-label="Maximum news age" style={control} value={maxAge} onChange={e => setMaxAge(Number(e.target.value))}>{[[5,"5 min"],[15,"15 min"],[30,"30 min"],[60,"1 hour"],[240,"4 hours"],[1440,"24 hours"]].map(([n, label]) => <option key={n} value={n}>{label}</option>)}</select></label>
         <label>Category <select style={control} value={category} onChange={e => setCategory(e.target.value)}><option value="all">All catalysts</option>{categories.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>Provider <select style={control} value={provider} onChange={e => setProvider(e.target.value)}><option value="all">All providers</option><option value="public_wire">Public wires</option><option value="alpaca_news">Alpaca</option><option value="sec_edgar">SEC EDGAR</option></select></label>
         <input style={control} aria-label="Search ticker or headline" placeholder="Ticker / headline" value={query} onChange={e => setQuery(e.target.value)} />
         <label><input type="checkbox" checked={riskOnly} onChange={e => setRiskOnly(e.target.checked)} /> Risk only</label>
         <label><input type="checkbox" checked={includeLegal} onChange={e => setIncludeLegal(e.target.checked)} /> Include legal notices</label>
@@ -56,7 +59,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
         })}</tbody>
       </table></div>}
       {matches.length > 200 && <p style={{ fontSize: 12 }}>Showing newest 200; narrow filters to see other matches.</p>}
-      <small style={{ color: "#94a3b8" }}>Headline-based classification; verify company, ticker and original release. Public wire coverage only. No price filter or automatic trading.</small>
+      <small style={{ color: "#94a3b8" }}>Headline-based classification; verify company, ticker and original release. Coverage: public wires, Alpaca and selected SEC forms. Filings require review; a registration does not prove dilution. No price filter or automatic trading.</small>
     </section>
   );
 }

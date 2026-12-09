@@ -48,7 +48,7 @@ export default function ScannerNewsBadge({ symbol, compact = false }: { symbol: 
   const partial = snapshot.error || !data || !Object.keys(data.feeds).length || Object.values(data.feeds).some(ok => !ok);
   const item = data?.items[String(symbol || "").trim().toUpperCase()];
   const fresh = item && Date.parse(item.created_at) >= Date.now() - 86400000 ? item : undefined;
-  if (!fresh) return <span title="Public press releases only; absence is not proof of no news. Alpaca and SEC remain in the News panel." style={{ fontSize: 10, color: "#8492a6" }}>{!data && !snapshot.error ? "News…" : partial ? "Wire unavailable / partial" : "No wire match ≤24h"}</span>;
+  if (!fresh) return <span title="Cached wires, Alpaca and selected SEC filings; absence is not proof of no news." style={{ fontSize: 10, color: "#8492a6" }}>{!data && !snapshot.error ? "News…" : partial ? "News unavailable / partial" : "No news match ≤24h"}</span>;
   const risk = fresh.tone === "risk" || Boolean(fresh.recent_risk && Date.parse(fresh.recent_risk.created_at) >= Date.now() - 86400000);
   const color = risk ? "#fca5a5" : fresh.tone === "review" ? "#fcd34d" : "#93c5fd";
   const hint = `${fresh.headline} — ${fresh.source} — ${fresh.created_at}${fresh.recent_risk ? `\nRecent risk: ${fresh.recent_risk.headline}` : ""}${partial ? "\nPartial or cached coverage" : ""}`;

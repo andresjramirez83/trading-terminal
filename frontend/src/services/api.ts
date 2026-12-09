@@ -2025,6 +2025,7 @@ export type ScannerCatalyst = {
   created_at: string; detected_at?: string; label: string;
   tone: "risk" | "review" | "neutral";
   recent_risk?: ScannerCatalyst;
+  provider?: string;
 };
 export type ScannerCatalystSnapshot = {
   as_of: string; window_hours: number; scope: string;
