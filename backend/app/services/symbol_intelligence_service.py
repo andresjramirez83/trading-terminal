@@ -576,6 +576,9 @@ def _fetch_sec_filings(symbol: str, limit: int = 12) -> Dict[str, Any]:
 
 # Unified public newswire feeds, shared across all requested symbols.
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import sqlite3
 from email.utils import parsedate_to_datetime
 from html import unescape
 from hashlib import sha256
@@ -583,11 +586,12 @@ from urllib.parse import urlsplit
 
 WIRE_NEWS_TTL_SECONDS = 30.0
 _WIRE_FEEDS = {
-    "globenewswire": ("GlobeNewswire", "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies"),
+    "globenewswire": ("GlobeNewswire", "https://www.globenewswire.com/AtomFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies"),
+    "globe_contracts": ("GlobeNewswire", "https://www.globenewswire.com/AtomFeed/subjectcode/7-Business%20Contracts/feedTitle/GlobeNewswire%20-%20Business%20Contracts"),
+    "globe_clinical": ("GlobeNewswire", "https://www.globenewswire.com/AtomFeed/subjectcode/90-Clinical%20Study/feedTitle/GlobeNewswire%20-%20Clinical%20Study"),
+    "globe_financing": ("GlobeNewswire", "https://www.globenewswire.com/AtomFeed/subjectcode/17-Financing%20Agreements/feedTitle/GlobeNewswire%20-%20Financing%20Agreements"),
     "pr_newswire": ("PR Newswire", "https://www.prnewswire.com/rss/news-releases-list.rss"),
 }
-_wire_locks = {key: threading.Lock() for key in _WIRE_FEEDS}
-_wire_history = {key: {} for key in _WIRE_FEEDS}
 
 
 def _wire_text(value):
@@ -611,6 +615,8 @@ def _wire_field(node, *names):
     for name in names:
         for child in node:
             if _xml_local_name(child.tag).lower() == name:
+                if name == "link" and child.attrib.get("rel", "alternate") != "alternate":
+                    continue
                 value = child.attrib.get("href") or "".join(child.itertext())
                 if value.strip():
                     return value.strip()
@@ -622,24 +628,29 @@ def _wire_parse(xml, source):
     if _xml_local_name(root.tag).lower() not in {"rss", "feed", "rdf"}:
         raise ValueError("Response is not RSS or Atom")
     items = []
+    entry_count = 0
     for node in root.iter():
         if _xml_local_name(node.tag).lower() not in {"item", "entry"}:
             continue
+        entry_count += 1
         title = _wire_text(_wire_field(node, "title"))
         summary = _wire_text(_wire_field(node, "description", "summary"))
+        content = _wire_text(_wire_field(node, "content", "encoded"))
         stamp = _wire_time(_wire_field(node, "pubdate", "published", "date"))
         link = _wire_field(node, "link")
         if not title or not stamp or urlsplit(link).scheme not in {"https", "http"}:
             continue
-        category = _keyword_category(title, summary)
+        category = _keyword_category(title, summary or content)
         items.append({
             "id": "wire-" + sha256((source + link).encode()).hexdigest()[:24],
-            "headline": title, "summary": summary[:500], "author": None,
+            "headline": title, "summary": (summary or content)[:500], "author": None,
             "source": source, "created_at": stamp.isoformat(), "updated_at": None,
             "url": link, "symbols": [], "category": category,
             "impact": _impact_for_category(category),
-            "_match_text": (title + " " + summary)[:6000],
+            "_match_text": (title + " " + summary + " " + content)[:12000],
         })
+    if entry_count and not items:
+        raise ValueError("Feed contains entries but none have valid publication dates and article links")
     return items
 
 
@@ -648,27 +659,110 @@ def _wire_sort_key(item):
     return stamp.timestamp() if stamp else 0.0
 
 
+def _wire_db():
+    path = Path(os.getenv("NEWS_WIRE_DB_PATH") or (Path(os.getenv("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "trading-terminal" / "news-wire.sqlite3"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(str(path), timeout=3)
+    db.execute("PRAGMA busy_timeout=3000")
+    db.execute("CREATE TABLE IF NOT EXISTS wire_articles (feed TEXT, id TEXT, published REAL, first_seen REAL, payload TEXT, PRIMARY KEY(feed,id))")
+    db.execute("CREATE INDEX IF NOT EXISTS wire_article_time ON wire_articles(feed,published)")
+    db.execute("CREATE TABLE IF NOT EXISTS wire_state (feed TEXT PRIMARY KEY, next_poll REAL NOT NULL DEFAULT 0, checked REAL, ok INTEGER, error TEXT)")
+    return db
+
+
+def _wire_poll(key):
+    # A shared SQLite lease prevents each Gunicorn worker polling the same feed.
+    now = time.time()
+    with closing(_wire_db()) as db:
+        with db:
+            db.execute("INSERT OR IGNORE INTO wire_state(feed) VALUES (?)", (key,))
+            claimed = db.execute("UPDATE wire_state SET next_poll=? WHERE feed=? AND next_poll<=?", (now+90, key, now)).rowcount
+    if not claimed:
+        return False
+    source, url = _WIRE_FEEDS[key]
+    rows, error, delay = [], None, WIRE_NEWS_TTL_SECONDS
+    try:
+        response = requests.get(url, headers={"Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*", "User-Agent": "TradingTerminal/1.0"}, timeout=(3, 8))
+        if response.status_code in (403, 429, 503):
+            delay = 300
+            retry = response.headers.get("Retry-After", "")
+            if retry.isdigit():
+                delay = max(delay, int(retry))
+            else:
+                retry_at = _wire_time(retry)
+                if retry_at:
+                    delay = max(delay, retry_at.timestamp()-time.time())
+        response.raise_for_status()
+        rows = _wire_parse(response.content, source)
+    except Exception as exc:
+        error = f"{source} unavailable: {exc}"[:500]
+        delay = max(delay, 60)
+    checked = time.time()
+    cutoff = checked - 7*86400
+    with closing(_wire_db()) as db:
+        with db:
+            for row in rows:
+                published = _wire_sort_key(row)
+                if not cutoff <= published <= checked+300:
+                    continue
+                db.execute("INSERT INTO wire_articles(feed,id,published,first_seen,payload) VALUES (?,?,?,?,?) ON CONFLICT(feed,id) DO UPDATE SET published=excluded.published,payload=excluded.payload", (key,row["id"],published,checked,json.dumps(row,ensure_ascii=False)))
+            db.execute("DELETE FROM wire_articles WHERE feed=? AND published<?", (key,cutoff))
+            db.execute("UPDATE wire_state SET next_poll=?,checked=?,ok=?,error=? WHERE feed=?", (max(now+WIRE_NEWS_TTL_SECONDS,checked+delay if error else now),checked,int(error is None),error,key))
+    return True
+
+
 def _fetch_wire_feed(key):
-    cache_key = "public_wire:" + key
-    with _wire_locks[key]:
-        cached = _cache.get(cache_key)
-        if cached is not None:
-            return cached
-        source, url = _WIRE_FEEDS[key]
-        history = _wire_history[key]
-        error = None
-        try:
-            # Separate HTTP request: never forward Alpaca credentials to public sites.
-            response = requests.get(url, headers={"Accept": "application/rss+xml, application/xml, text/xml", "User-Agent": "TradingTerminal/1.0"}, timeout=(3, 5))
-            response.raise_for_status()
-            for row in _wire_parse(response.content, source):
-                history[row["id"]] = row
-        except Exception as exc:
-            error = f"{source} unavailable: {exc}"
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
-        rows = sorted((row for row in history.values() if _wire_sort_key(row) >= cutoff), key=_wire_sort_key, reverse=True)[:3000]
-        _wire_history[key] = {row["id"]: row for row in rows}
-        return _cache.put(cache_key, {"ok": error is None, "error": error, "items": rows}, WIRE_NEWS_TTL_SECONDS)
+    # API requests only read the shared cache; external requests run off-thread.
+    cache_key = "persistent_wire:" + key
+    cached = _cache.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        with closing(_wire_db()) as db:
+            state = db.execute("SELECT checked,ok,error FROM wire_state WHERE feed=?",(key,)).fetchone()
+            records = db.execute("SELECT payload,first_seen FROM wire_articles WHERE feed=? AND published>=? ORDER BY published DESC",(key,time.time()-7*86400)).fetchall()
+        rows = []
+        for payload,first_seen in records:
+            row = json.loads(payload)
+            row["detected_at"] = datetime.fromtimestamp(first_seen,timezone.utc).isoformat()
+            rows.append(row)
+        if not state or state[0] is None:
+            ok,error = False,"Waiting for first background poll"
+        elif time.time()-state[0]>120 and state[1]:
+            ok,error = False,"News collector has not refreshed this feed recently"
+        else:
+            ok,error = bool(state[1]),state[2]
+        result = {"ok":ok,"error":error,"items":rows}
+    except Exception as exc:
+        result = {"ok":False,"error":f"News cache unavailable: {exc}","items":[]}
+    return _cache.put(cache_key,result,5.0)
+
+
+_wire_stop = None
+_wire_thread = None
+
+
+def start_wire_news_collector():
+    global _wire_stop,_wire_thread
+    if _wire_thread is not None and _wire_thread.is_alive():
+        return
+    stop = threading.Event()
+    _wire_stop = stop
+    def run():
+        with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as pool:
+            while not stop.is_set():
+                try:
+                    list(pool.map(_wire_poll,_WIRE_FEEDS))
+                except Exception as exc:
+                    print(f"[news-wire] collector error: {exc}",flush=True)
+                stop.wait(5)
+    _wire_thread = threading.Thread(target=run,name="wire-news-collector",daemon=True)
+    _wire_thread.start()
+
+
+def stop_wire_news_collector():
+    if _wire_stop is not None:
+        _wire_stop.set()
 
 
 def _wire_name(value):
@@ -686,12 +780,18 @@ def _wire_matches(row, symbol, company):
         return True
     name = _wire_name(company)
     headline = _wire_name(row.get("headline"))
-    return len(name) >= 8 and len(name.split()) >= 2 and (" " + name + " ") in (" " + headline + " ")
+    if len(name) >= 8 and len(name.split()) >= 2 and (" " + name + " ") in (" " + headline + " "):
+        return True
+    tokens = name.split()
+    while tokens and tokens[-1] in {"inc", "incorporated", "corp", "corporation", "ltd", "limited", "plc", "llc", "ag", "co", "company", "sa", "nv"}:
+        tokens.pop()
+    short = " ".join(tokens)
+    # Do not match a single abbreviated word or a bare ticker.
+    return len(tokens) >= 2 and len(short) >= 10 and (" " + short + " ") in (" " + headline + " ")
 
 
 def _merge_wire_news(symbol, company, alpaca, limit):
-    with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as pool:
-        feeds = dict(zip(_WIRE_FEEDS, pool.map(_fetch_wire_feed, _WIRE_FEEDS)))
+    feeds = {key: _fetch_wire_feed(key) for key in _WIRE_FEEDS}
     candidates = list(alpaca.get("items") or [])
     for result in feeds.values():
         for row in result.get("items") or []:

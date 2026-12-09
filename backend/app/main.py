@@ -4331,6 +4331,8 @@ def scanner_cache_status(scanner_id: Optional[str] = None) -> Dict[str, Any]:
 
 @app.on_event("startup")
 async def on_startup() -> None:
+    from app.services.symbol_intelligence_service import start_wire_news_collector
+    start_wire_news_collector()
     global BACKGROUND_EVENT_LOOP
 
     BACKGROUND_EVENT_LOOP = asyncio.get_running_loop()
@@ -4352,6 +4354,8 @@ async def on_startup() -> None:
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    from app.services.symbol_intelligence_service import stop_wire_news_collector
+    stop_wire_news_collector()
     if BACKGROUND_LOCK_HELD:
         await stop_backend_alert_task()
         await stop_chart_object_alert_task()
