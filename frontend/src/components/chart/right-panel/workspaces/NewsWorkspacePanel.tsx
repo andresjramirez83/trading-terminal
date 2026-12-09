@@ -1,5 +1,5 @@
 import CollapsibleCard from "./CollapsibleCard";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   fetchSymbolIntelligence,
   type SymbolIntelligenceAlert,
@@ -107,6 +107,7 @@ function NewsRow({ item }: { item: SymbolIntelligenceNewsItem }) {
         >
           {(item.category || "news").toUpperCase()}
         </span>
+        {item.source && <span style={{ fontSize: 9, color: "#94a3b8" }}>{item.source}</span>}
         <span style={{ marginLeft: "auto", fontSize: 9, color: "#64748b", whiteSpace: "nowrap" }}>
           {formatTime(item.created_at)}
         </span>
@@ -168,22 +169,28 @@ function FilingRow({ item }: { item: SymbolIntelligenceFiling }) {
 
 export default function NewsWorkspacePanel({ symbol }: Props) {
   const safeSymbol = symbol.trim().toUpperCase();
-  const [data, setData] = useState<SymbolIntelligenceResponse | null>(null);
+  const [rawData, setData] = useState<SymbolIntelligenceResponse | null>(null);
+  const data = rawData?.symbol === safeSymbol ? rawData : null;
+  const requestId = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
     async (forceRefresh = false) => {
       if (!safeSymbol) return;
+      const id = ++requestId.current;
       setLoading(true);
+      setError(null);
       try {
         const next = await fetchSymbolIntelligence(safeSymbol, { forceRefresh });
+        if (id !== requestId.current) return;
         setData(next);
         setError(null);
       } catch (nextError) {
+        if (id !== requestId.current) return;
         setError(nextError instanceof Error ? nextError.message : "Symbol intelligence unavailable");
       } finally {
-        setLoading(false);
+        if (id === requestId.current) setLoading(false);
       }
     },
     [safeSymbol],
@@ -192,7 +199,10 @@ export default function NewsWorkspacePanel({ symbol }: Props) {
   useEffect(() => {
     void load(false);
     const timer = window.setInterval(() => void load(false), 30_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      ++requestId.current;
+      window.clearInterval(timer);
+    };
   }, [load]);
 
   const earningsToday = data?.earnings?.today ?? null;
@@ -204,8 +214,8 @@ export default function NewsWorkspacePanel({ symbol }: Props) {
       [string, { ok: boolean; error?: string | null } | undefined]
     >;
     return entries
-      .filter(([, source]) => source && !source.ok && source.error)
-      .map(([name, source]) => `${name.replace(/_/g, " ")}: ${source?.error}`);
+      .filter(([, source]) => Boolean(source))
+      .map(([name, source]) => `${name.replace(/_/g, " ")}: ${source?.ok ? "OK" : source?.error || "Unavailable"}`);
   }, [data]);
 
   return (
@@ -273,7 +283,7 @@ export default function NewsWorkspacePanel({ symbol }: Props) {
               {data.active_halt.halt_date || ""} {data.active_halt.halt_time || ""} ET
             </div>
           </div>
-        ) : data?.halt_status === "unknown" || data?.sources?.nasdaq_halts?.ok === false ? (
+        ) : !data || data.halt_status === "unknown" || data?.sources?.nasdaq_halts?.ok === false ? (
           <div style={{ color: "#fcd34d", fontSize: 11, fontWeight: 800 }}>Nasdaq halt status UNKNOWN — feed unavailable. Verify with Nasdaq Trader before trading.</div>
         ) : (
           <div style={{ color: "#86efac", fontSize: 11, fontWeight: 800 }}>No active halt in the available Nasdaq feed.</div>
@@ -329,7 +339,7 @@ export default function NewsWorkspacePanel({ symbol }: Props) {
         {data?.news.length ? (
           <div>{data.news.map((item, index) => <NewsRow key={item.id || `${item.created_at}-${index}`} item={item} />)}</div>
         ) : (
-          <div style={{ color: "#64748b", fontSize: 10 }}>{loading ? "Loading headlines…" : "No recent headlines found."}</div>
+          <div style={{ color: "#64748b", fontSize: 10 }}>{loading ? "Loading headlines…" : "No recent headlines found in the available feeds. Check Feed Status."}</div>
         )}
       </Card>
 

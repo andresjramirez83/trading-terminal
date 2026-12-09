@@ -573,12 +573,153 @@ def _fetch_sec_filings(symbol: str, limit: int = 12) -> Dict[str, Any]:
         )
 
 
+
+# Unified public newswire feeds, shared across all requested symbols.
+from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
+from html import unescape
+from hashlib import sha256
+from urllib.parse import urlsplit
+
+WIRE_NEWS_TTL_SECONDS = 30.0
+_WIRE_FEEDS = {
+    "globenewswire": ("GlobeNewswire", "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies"),
+    "pr_newswire": ("PR Newswire", "https://www.prnewswire.com/rss/news-releases-list.rss"),
+}
+_wire_locks = {key: threading.Lock() for key in _WIRE_FEEDS}
+_wire_history = {key: {} for key in _WIRE_FEEDS}
+
+
+def _wire_text(value):
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", unescape(str(value or "")))).split())
+
+
+def _wire_time(value):
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        try:
+            stamp = parsedate_to_datetime(str(value))
+        except (ValueError, TypeError, OverflowError):
+            return None
+    if stamp is None or stamp.tzinfo is None:
+        return None
+    return stamp.astimezone(timezone.utc)
+
+
+def _wire_field(node, *names):
+    for name in names:
+        for child in node:
+            if _xml_local_name(child.tag).lower() == name:
+                value = child.attrib.get("href") or "".join(child.itertext())
+                if value.strip():
+                    return value.strip()
+    return ""
+
+
+def _wire_parse(xml, source):
+    root = ET.fromstring(xml)
+    if _xml_local_name(root.tag).lower() not in {"rss", "feed", "rdf"}:
+        raise ValueError("Response is not RSS or Atom")
+    items = []
+    for node in root.iter():
+        if _xml_local_name(node.tag).lower() not in {"item", "entry"}:
+            continue
+        title = _wire_text(_wire_field(node, "title"))
+        summary = _wire_text(_wire_field(node, "description", "summary"))
+        stamp = _wire_time(_wire_field(node, "pubdate", "published", "date"))
+        link = _wire_field(node, "link")
+        if not title or not stamp or urlsplit(link).scheme not in {"https", "http"}:
+            continue
+        category = _keyword_category(title, summary)
+        items.append({
+            "id": "wire-" + sha256((source + link).encode()).hexdigest()[:24],
+            "headline": title, "summary": summary[:500], "author": None,
+            "source": source, "created_at": stamp.isoformat(), "updated_at": None,
+            "url": link, "symbols": [], "category": category,
+            "impact": _impact_for_category(category),
+            "_match_text": (title + " " + summary)[:6000],
+        })
+    return items
+
+
+def _wire_sort_key(item):
+    stamp = _wire_time(item.get("created_at"))
+    return stamp.timestamp() if stamp else 0.0
+
+
+def _fetch_wire_feed(key):
+    cache_key = "public_wire:" + key
+    with _wire_locks[key]:
+        cached = _cache.get(cache_key)
+        if cached is not None:
+            return cached
+        source, url = _WIRE_FEEDS[key]
+        history = _wire_history[key]
+        error = None
+        try:
+            # Separate HTTP request: never forward Alpaca credentials to public sites.
+            response = requests.get(url, headers={"Accept": "application/rss+xml, application/xml, text/xml", "User-Agent": "TradingTerminal/1.0"}, timeout=(3, 5))
+            response.raise_for_status()
+            for row in _wire_parse(response.content, source):
+                history[row["id"]] = row
+        except Exception as exc:
+            error = f"{source} unavailable: {exc}"
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
+        rows = sorted((row for row in history.values() if _wire_sort_key(row) >= cutoff), key=_wire_sort_key, reverse=True)[:3000]
+        _wire_history[key] = {row["id"]: row for row in rows}
+        return _cache.put(cache_key, {"ok": error is None, "error": error, "items": rows}, WIRE_NEWS_TTL_SECONDS)
+
+
+def _wire_name(value):
+    return " ".join(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
+
+
+def _wire_matches(row, symbol, company):
+    # Never treat a bare ticker (e.g. AI, ON, A) as a company mention.
+    ticker = re.escape(symbol)
+    text = row.get("_match_text") or row.get("headline") or ""
+    exchange = r"(?:NASDAQ(?: +(?:CAPITAL|GLOBAL(?: +SELECT)?)(?: +MARKET)?)?|NYSE(?: +(?:AMERICAN|ARCA))?|NYSEAMERICAN|AMEX|OTCQB|OTCQX|OTC(?: +PINK)?|OTCMKTS)"
+    if re.search(r"\b" + exchange + r"\s*:\s*" + ticker + r"(?![A-Z0-9.\-])", text, re.IGNORECASE):
+        return True
+    if re.search(r"(?<![A-Za-z0-9])\$" + ticker + r"(?![A-Za-z0-9.\-])", text):
+        return True
+    name = _wire_name(company)
+    headline = _wire_name(row.get("headline"))
+    return len(name) >= 8 and len(name.split()) >= 2 and (" " + name + " ") in (" " + headline + " ")
+
+
+def _merge_wire_news(symbol, company, alpaca, limit):
+    with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as pool:
+        feeds = dict(zip(_WIRE_FEEDS, pool.map(_fetch_wire_feed, _WIRE_FEEDS)))
+    candidates = list(alpaca.get("items") or [])
+    for result in feeds.values():
+        for row in result.get("items") or []:
+            if _wire_matches(row, symbol, company):
+                item = {key: value for key, value in row.items() if key != "_match_text"}
+                item["symbols"] = [symbol]
+                candidates.append(item)
+    items, seen_titles, seen_urls = [], set(), set()
+    for item in sorted(candidates, key=_wire_sort_key, reverse=True):
+        title = _wire_name(item.get("headline"))
+        url = str(item.get("url") or "").split("#", 1)[0].split("?", 1)[0].rstrip("/")
+        if not title or title in seen_titles or (url and url in seen_urls):
+            continue
+        seen_titles.add(title)
+        if url:
+            seen_urls.add(url)
+        items.append(item)
+    statuses = {key: {"ok": bool(result.get("ok")), "error": result.get("error")} for key, result in feeds.items()}
+    return {"items": items[:max(1, min(50, int(limit)))], "wire_sources": statuses}
+
+
 def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: int = 12) -> Dict[str, Any]:
     normalized = _normalize_symbol(symbol)
-    news = _fetch_alpaca_news(normalized, limit=news_limit)
+    alpaca_news = _fetch_alpaca_news(normalized, limit=news_limit)
     halts_feed = _fetch_nasdaq_halts()
     earnings_feed = _fetch_nasdaq_earnings_today()
     filings = _fetch_sec_filings(normalized, limit=filings_limit)
+    news = _merge_wire_news(normalized, filings.get("company"), alpaca_news, news_limit)
 
     halts = [
         row for row in halts_feed.get("items", [])
@@ -654,7 +795,8 @@ def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: in
             "latest_periodic_filing": earnings_filings[0] if earnings_filings else None,
         },
         "sources": {
-            "alpaca_news": {"ok": bool(news.get("ok")), "error": news.get("error")},
+            "alpaca_news": {"ok": bool(alpaca_news.get("ok")), "error": alpaca_news.get("error")},
+            **news["wire_sources"],
             "nasdaq_halts": {"ok": bool(halts_feed.get("ok")), "error": halts_feed.get("error")},
             "nasdaq_earnings": {"ok": bool(earnings_feed.get("ok")), "error": earnings_feed.get("error")},
             "sec_filings": {"ok": bool(filings.get("ok")), "error": filings.get("error")},
