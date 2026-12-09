@@ -345,7 +345,7 @@ def _fetch_nasdaq_halts() -> Dict[str, Any]:
                 timeout=(4, 10),
             )
             response.raise_for_status()
-            rows = _parse_nasdaq_halts(response.text)
+            rows = _parse_nasdaq_halts(response.content.decode("utf-8-sig"))
             return _cache.put(cache_key, {"ok": True, "error": None, "items": rows,
                                           "feed_url": url, "checked_at": datetime.now(timezone.utc).isoformat()},
                               HALTS_TTL_SECONDS)
