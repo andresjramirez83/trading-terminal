@@ -390,13 +390,13 @@ export default function CurrentPositionWidget({
               ...disabledStyle(
                 !canConvertToExtendedProtection ||
                   extendedProtectionLoading ||
-                  !fullyProtected,
+                  !(position.stop > 0 && position.stop < position.entry && position.entry < position.target),
               ),
             }}
             disabled={
               !canConvertToExtendedProtection ||
               extendedProtectionLoading ||
-              !fullyProtected
+              !(position.stop > 0 && position.stop < position.entry && position.entry < position.target)
             }
             onClick={() => {
               const confirmed = window.confirm(
@@ -404,7 +404,7 @@ export default function CurrentPositionWidget({
                   `Shares: ${position.shares}\n` +
                   `Stop: ${price(position.stop)}\n` +
                   `Target: ${price(position.target)}\n\n` +
-                  "This will cancel the existing Alpaca closing/bracket orders for this symbol and transfer the same stop and target to the server-managed extended-hours protection worker.",
+                  "This will cancel any existing Alpaca closing/bracket orders for this symbol and transfer the same stop and target to the server-managed extended-hours protection worker.",
               );
               if (!confirmed) return;
               void onConvertToExtendedProtection?.();
@@ -412,10 +412,10 @@ export default function CurrentPositionWidget({
             title={
               fullyProtected
                 ? "Cancel the regular-hours Alpaca bracket exits and transfer these levels to server-managed extended-hours protection."
-                : "A live stop and target are required before converting to EXT protection."
+                : "Valid stop and target prices are required."
             }
           >
-            {extendedProtectionLoading ? "Converting…" : "Convert to EXT"}
+            {extendedProtectionLoading ? "Converting…" : (fullyProtected ? "Convert to EXT" : "Activate EXT Protection")}
           </button>
         </div>
       )}
