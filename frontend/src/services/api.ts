@@ -2037,3 +2037,12 @@ export async function fetchScannerCatalysts(): Promise<ScannerCatalystSnapshot> 
   if (!response.ok) throw new Error(`Scanner news HTTP ${response.status}`);
   return (await response.json()) as ScannerCatalystSnapshot;
 }
+
+
+export type ScannerMarketRow = { price: number | null; volume: number | null; price_time: string | null; volume_time: string | null };
+export type ScannerMarketSnapshot = { as_of: string; feed: string; items: Record<string, ScannerMarketRow>; requested: number; partial: boolean; error: string | null };
+export async function fetchScannerMarket(signal?: AbortSignal): Promise<ScannerMarketSnapshot> {
+  const response = await fetch(`${API_BASE}/symbol-intelligence/scanner-market`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`Scanner market HTTP ${response.status}`);
+  return (await response.json()) as ScannerMarketSnapshot;
+}

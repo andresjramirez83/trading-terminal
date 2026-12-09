@@ -1,3 +1,4 @@
+import { useScannerCatalystSnapshot } from "../ScannerNewsBadge";
 import {detectHistoricalBattleZones} from "./studies/BattleZonesStudy";
 // src/components/chart/ChartPanel.tsx
 
@@ -437,6 +438,22 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   const symbolRef = useRef(symbol);
   const timeframeRef = useRef(timeframe);
   useEffect(() => { engineRef.current?.setFibHlSweepOverlay(readFibSweep(symbol,timeframe)); }, [symbol,timeframe]);
+  const chartNews = useScannerCatalystSnapshot();
+  const syncChartNews = (engine: ChartEngine) => {
+    const ticker = String(symbol || "").trim().toUpperCase();
+    const seen = new Set<string>();
+    const events = (chartNews.data?.articles || []).filter(row => {
+      if (row.symbol !== ticker && !row.related_symbols?.includes(ticker)) return false;
+      if (row.provider === "sec_edgar" || row.label === "Legal notice") return false;
+      const key = row.headline.trim().toLowerCase().replace(/\s+/g, " ");
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map(row => ({at: Date.parse(row.created_at) / 1000, tone: row.tone}));
+    engine.setChartNews(`${ticker}:${timeframe}`, String(timeframe), events, () => replayIndexRef.current >= 0);
+  };
+  useEffect(() => { if (engineRef.current) syncChartNews(engineRef.current); }, [symbol, timeframe, chartNews.data]);
+
   const [liveStatus, setLiveStatus] = useState<LiveStatus>("connecting");
   const [crosshairInfo, setCrosshairInfo] = useState<CrosshairInfo | null>(
     null,
@@ -1063,6 +1080,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
 
     engineRef.current = engine;
     engine.setFibHlSweepOverlay(readFibSweep(symbolRef.current,timeframeRef.current));
+    syncChartNews(engine);
     drawingEngineRef.current = drawingEngine;
     marketObjectDrawingBridgeRef.current = marketObjectDrawingBridge;
     tradeEngineRef.current = tradeEngine;

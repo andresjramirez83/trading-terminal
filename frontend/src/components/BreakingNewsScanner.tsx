@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ScannerCatalystSnapshot } from "../services/api";
+import { fetchScannerMarket, type ScannerMarketSnapshot, type ScannerCatalystSnapshot } from "../services/api";
 import { useScannerCatalystSnapshot, ageLabel, safeLink } from "./ScannerNewsBadge";
 
 type Props = { onOpenChart: (symbol: string) => void };
@@ -44,6 +44,40 @@ function playNewsChime(context: AudioContext) {
 export default function BreakingNewsScanner({ onOpenChart }: Props) {
   const snapshot = useScannerCatalystSnapshot();
   const [maxAge, setMaxAge] = useState(1440);
+  const [market, setMarket] = useState<ScannerMarketSnapshot | null>(null);
+  const [marketError, setMarketError] = useState(false);
+  const [filtersOn, setFiltersOn] = useState(false);
+  const [minPrice, setMinPrice] = useState("0.50");
+  const [maxPrice, setMaxPrice] = useState("20");
+  const [minVolume, setMinVolume] = useState("500000");
+  useEffect(() => {
+    let active = true;
+    let running = false;
+    const abort = new AbortController();
+    const refresh = async () => {
+      if (running) return;
+      running = true;
+      try { const next = await fetchScannerMarket(abort.signal); if (active) { setMarket(next); setMarketError(false); } }
+      catch { if (active) setMarketError(true); }
+      finally { running = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 45000);
+    return () => { active = false; abort.abort(); window.clearInterval(timer); };
+  }, []);
+  const filterValid = minPrice.trim() !== "" && maxPrice.trim() !== "" && minVolume.trim() !== "" && [minPrice,maxPrice,minVolume].every(v => Number.isFinite(Number(v)) && Number(v) >= 0) && Number(minPrice) <= Number(maxPrice);
+  const marketUsable = !!market && !marketError && Date.now() - Date.parse(market.as_of) <= 120000;
+  const sessionDate = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString("en-CA", {timeZone:"America/New_York"}) : "";
+  const marketPasses = (symbol: string) => {
+    if (!filtersOn) return true;
+    if (!filterValid || !marketUsable) return false;
+    const row = market?.items[symbol];
+    if (!row || row.price === null || row.volume === null || !row.price_time || !row.volume_time) return false;
+    // Do not use yesterday's daily volume with today's trade price.
+    if (sessionDate(row.price_time) !== sessionDate(row.volume_time)) return false;
+    return row.price >= Number(minPrice) && row.price <= Number(maxPrice) && row.volume >= Number(minVolume);
+  };
+
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("all");
@@ -93,6 +127,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
       && (provider === "all" || row.provider === provider)
       && (includeLegal || category === "Legal notice" || row.label !== "Legal notice")
       && (!riskOnly || row.tone === "risk")
+      && marketPasses(row.symbol)
       && (!search || `${row.symbol} ${(row.related_symbols || []).join(" ")} ${row.headline} ${row.source}`.toLowerCase().includes(search));
   });
   return (
@@ -108,6 +143,13 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
         <input style={control} aria-label="Search ticker or headline" placeholder="Ticker / headline" value={query} onChange={e => setQuery(e.target.value)} />
         <label><input type="checkbox" checked={riskOnly} onChange={e => setRiskOnly(e.target.checked)} /> Risk only</label>
         <label><input type="checkbox" checked={includeLegal} onChange={e => setIncludeLegal(e.target.checked)} /> Include legal notices</label>
+        <label><input type="checkbox" checked={filtersOn} onChange={e => setFiltersOn(e.target.checked)} /> Price / volume filter</label>
+        <label>Min $ <input type="number" min="0" step="0.01" style={{...control,width:70}} value={minPrice} onChange={e => setMinPrice(e.target.value)} /></label>
+        <label>Max $ <input type="number" min="0" step="0.01" style={{...control,width:70}} value={maxPrice} onChange={e => setMaxPrice(e.target.value)} /></label>
+        <label>Min daily volume <input type="number" min="0" step="1000" style={{...control,width:100}} value={minVolume} onChange={e => setMinVolume(e.target.value)} /></label>
+        <span style={{color:marketUsable && !market?.partial ? "#86efac" : "#fbbf24"}}>{marketUsable ? `SIP snapshots: ${Object.keys(market?.items || {}).length}/${market?.requested}${market?.partial ? " (partial)" : ""}` : "Market snapshots loading / unavailable"}</span>
+        {filtersOn && (!filterValid || !marketUsable) && <span style={{color:"#fbbf24"}}>Filter waiting for valid inputs and market snapshots; disable to see all news.</span>}
+
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8, fontSize: 12 }}>
         <button type="button" style={control} onClick={() => void toggleSound()} aria-pressed={sound}>{sound ? "Disable news sound" : "Enable news sound (test chime)"}</button>
@@ -123,11 +165,13 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
       {data && !data.articles && <p style={{ color: "#fbbf24" }}>Breaking news list unavailable: backend update required.</p>}
       {!matches.length && data?.articles && <p style={{ fontSize: 12, color: "#94a3b8" }}>No matching cached headlines in this window. This is not proof of no news.</p>}
       {!!matches.length && <div style={{ maxHeight: 480, overflow: "auto" }}><table style={{ width: "100%", textAlign: "left", borderCollapse: "collapse", fontSize: 12 }}>
-        <thead style={{ position: "sticky", top: 0, background: "#10284c" }}><tr>{["Symbol", "Catalyst", "Age", "Headline", "Source", "Published (PT)"].map(h => <th key={h} style={{ padding: 8 }}>{h}</th>)}</tr></thead>
+        <thead style={{ position: "sticky", top: 0, background: "#10284c" }}><tr>{["Symbol", "Last trade $", "Daily bar volume", "Catalyst", "Age", "Headline", "Source", "Published (PT)"].map(h => <th key={h} style={{ padding: 8 }}>{h}</th>)}</tr></thead>
         <tbody>{matches.slice(0,200).map(row => {
           const href = safeLink(row.url);
           return <tr key={`${row.symbol}-${row.id}`} style={{ borderTop: "1px solid #ffffff18" }}>
             <td style={{ padding: 8 }}><button type="button" style={{ ...control, cursor: "pointer", fontWeight: 700 }} onClick={() => onOpenChart(row.symbol)}>{row.symbol}</button>{(row.related_symbols?.length || 0) > 1 && <small title="Other eligible share classes"> {row.related_symbols?.filter(s => s !== row.symbol).join(", ")}</small>}</td>
+            <td style={{ padding: 8, whiteSpace: "nowrap" }} title={market?.items[row.symbol]?.price_time || "No trade timestamp"}>{marketUsable && market?.items[row.symbol]?.price != null ? `$${market.items[row.symbol].price!.toFixed(2)}` : "--"}</td>
+            <td style={{ padding: 8, whiteSpace: "nowrap" }} title={market?.items[row.symbol]?.volume_time || "No daily bar timestamp"}>{marketUsable && market?.items[row.symbol]?.volume != null ? market.items[row.symbol].volume!.toLocaleString() : "--"}</td>
             <td style={{ padding: 8, color: row.tone === "risk" ? "#fca5a5" : row.tone === "review" ? "#fcd34d" : "#93c5fd", whiteSpace: "nowrap" }}>{row.label}</td>
             <td style={{ padding: 8, whiteSpace: "nowrap" }}>{ageLabel(row.created_at)}</td>
             <td style={{ padding: 8, minWidth: 240 }}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "#e5e7eb" }}>{row.headline}</a> : row.headline}</td>
@@ -137,7 +181,7 @@ export default function BreakingNewsScanner({ onOpenChart }: Props) {
         })}</tbody>
       </table></div>}
       {matches.length > 200 && <p style={{ fontSize: 12 }}>Showing newest 200; narrow filters to see other matches.</p>}
-      <small style={{ color: "#94a3b8" }}>Headline-based classification; verify company, ticker and original release. Coverage: public wires, Alpaca and selected SEC forms. Filings require review; a registration does not prove dilution. No price filter or automatic trading.</small>
+      <small style={{ color: "#94a3b8" }}>Headline-based classification; verify company, ticker and original release. Coverage: public wires, Alpaca and selected SEC forms. Filings require review; a registration does not prove dilution. Market values are latest available SIP trade and daily bar (timestamps on hover), not guaranteed live. Active filters exclude missing or mismatched-date values. No automatic trading.</small>
     </section>
   );
 }

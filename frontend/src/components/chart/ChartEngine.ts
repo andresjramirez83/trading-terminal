@@ -1679,6 +1679,44 @@ export class ChartEngine {
     this.scheduleVwap3OverlayRender();
   }
 
+  private newsEvents: { at: number; tone: "risk" | "review" | "neutral" }[] = [];
+  private newsContext = "";
+  private newsInterval = 0;
+  private newsBarsReady = false;
+  private newsMarkersEnabled = false;
+  private newsToggle: HTMLButtonElement | null = null;
+  private newsReplayCheck: () => boolean = () => false;
+
+  setChartNews(context: string, timeframe: string, events: { at: number; tone: "risk" | "review" | "neutral" }[], replayCheck: () => boolean): void {
+    if (context !== this.newsContext) {
+      this.newsContext = context;
+      this.newsBarsReady = false;
+    }
+    const match = /^([1-9][0-9]*)\s*(m|min|minute|h|hour)s?$/i.exec(timeframe.trim());
+    this.newsInterval = match ? Number(match[1]) * (/^h/i.test(match[2]) ? 3600 : 60) : 0;
+    this.newsEvents = events.filter(e => Number.isFinite(e.at));
+    this.newsReplayCheck = replayCheck;
+    if (!this.newsToggle) {
+      const button = document.createElement("button");
+      button.type = "button";
+      Object.assign(button.style, { position: "absolute", right: "78px", top: "8px", zIndex: "8", padding: "3px 7px", border: "1px solid #64748b", borderRadius: "5px", background: "#102238", color: "#e2e8f0", fontSize: "11px", cursor: "pointer" });
+      button.title = "Toggle cached 24h news publication markers on intraday candles; disabled in replay. Red: risk, yellow: review, blue: general.";
+      button.addEventListener("pointerdown", e => e.stopPropagation());
+      button.addEventListener("pointerup", e => e.stopPropagation());
+      button.addEventListener("click", e => { e.stopPropagation(); this.newsMarkersEnabled = !this.newsMarkersEnabled; this.updateNewsToggle(); this.refreshFibMarker(); });
+      this.container.appendChild(button);
+      this.newsToggle = button;
+    }
+    this.updateNewsToggle();
+    this.refreshFibMarker();
+  }
+
+  private updateNewsToggle(): void {
+    if (!this.newsToggle) return;
+    this.newsToggle.textContent = this.newsMarkersEnabled ? "News: ON" : "News: OFF";
+    this.newsToggle.setAttribute("aria-pressed", String(this.newsMarkersEnabled));
+  }
+
   private fibLines: IPriceLine[] = [];
   private fibSweepAt: number | null = null;
   private fibMarkers: ISeriesMarkersPluginApi<Time> | null = null;
@@ -1693,7 +1731,26 @@ export class ChartEngine {
   private refreshFibMarker(): void {
     const t = this.fibSweepAt;
     const candle = t === null ? undefined : this.bars.find(b => Math.abs(Number(b.time) - t) < 2);
-    this.fibMarkers?.setMarkers(candle ? [{time:candle.time,position:"belowBar",shape:"arrowUp",color:"#fb7185",text:"HL SWEEP"}] : []);
+    const markers: {time: Time; position: "aboveBar" | "belowBar"; shape: "arrowUp" | "circle"; color: string; text: string}[] = [];
+    if (candle) markers.push({time:candle.time,position:"belowBar",shape:"arrowUp",color:"#fb7185",text:"HL SWEEP"});
+    if (this.newsMarkersEnabled && this.newsBarsReady && this.newsInterval > 0 && !this.newsReplayCheck()) {
+      // Only the actual publication interval is eligible, never a nearest candle across a session gap.
+      const rank = { neutral: 0, review: 1, risk: 2 };
+      const group = new Map<number, {time: Time; tone: "risk" | "review" | "neutral"; count: number}>();
+      for (const event of this.newsEvents) {
+        const bar = this.bars.find(b => Number(b.time) <= event.at && event.at < Number(b.time) + this.newsInterval);
+        if (!bar) continue;
+        const key = Number(bar.time);
+        const old = group.get(key);
+        group.set(key, {time: bar.time, tone: old && rank[old.tone] > rank[event.tone] ? old.tone : event.tone, count: (old?.count || 0) + 1});
+      }
+      for (const row of Array.from(group.values()).sort((a,b) => Number(a.time)-Number(b.time)).slice(-20)) {
+        markers.push({time:row.time, position:"aboveBar", shape:"circle", color:row.tone === "risk" ? "#f87171" : row.tone === "review" ? "#facc15" : "#60a5fa", text:row.count > 1 ? `N${row.count}` : "N"});
+      }
+    }
+    markers.sort((a,b) => Number(a.time)-Number(b.time));
+    if (markers.length && !this.fibMarkers) this.fibMarkers = createSeriesMarkers(this.series.candles, []);
+    this.fibMarkers?.setMarkers(markers);
   }
   setBars(bars: CleanBar[]): void {
     this.bars = trimBarsForTimeframe(bars, this.timeframe);
@@ -1715,6 +1772,7 @@ export class ChartEngine {
     }));
 
     this.series.candles.setData(candleBars);
+    this.newsBarsReady = true;
     this.refreshFibMarker();
     this.series.volume.setData(volumeBars);
     this.series.vwap.setData(buildVwapBars(this.bars));
@@ -1791,6 +1849,7 @@ export class ChartEngine {
       close: nextBar.close,
     });
 
+    if (!isSameBar && this.newsMarkersEnabled) this.refreshFibMarker();
     this.series.volume.update({
       time: nextBar.time,
       value: nextBar.volume,
@@ -2850,6 +2909,8 @@ setMarketContext(symbol?: string, timeframe?: string): void {
   }
 
   destroy(): void {
+    this.newsToggle?.remove();
+    this.newsToggle = null;
     this.container.removeEventListener("pointerup", this.handleMobilePointerUp);
     this.container.removeEventListener("pointerdown", this.handleMobilePricePanPointerDown);
     this.container.removeEventListener("pointermove", this.handleMobilePricePanPointerMove);

@@ -1141,6 +1141,82 @@ def get_scanner_catalysts():
             "window_hours": 24, "scope": "public_wires_alpaca_sec", "feeds": health, "items": items, "articles": articles}
 
 
+# V8: read-only market snapshots, independent of news collection and trading.
+_scanner_market_lock = threading.Lock()
+
+
+def _scanner_market_row(raw):
+    if not isinstance(raw, dict):
+        return None
+    trade = raw.get("latestTrade") or {}
+    day = raw.get("dailyBar") or {}
+    if not isinstance(trade, dict) or not isinstance(day, dict):
+        return None
+    try:
+        price = float(trade.get("p"))
+        if not 0 < price < float("inf"):
+            price = None
+    except (ValueError, TypeError, OverflowError):
+        price = None
+    try:
+        volume = float(day.get("v"))
+        if not 0 <= volume < float("inf"):
+            volume = None
+    except (ValueError, TypeError, OverflowError):
+        volume = None
+    trade_at = _wire_time(trade.get("t"))
+    day_at = _wire_time(day.get("t"))
+    return {"price": price if trade_at else None,
+            "volume": volume if day_at else None,
+            "price_time": trade_at.isoformat() if trade_at else None,
+            "volume_time": day_at.isoformat() if day_at else None}
+
+
+def get_scanner_market():
+    # One bounded, cached batch request sequence for current news tickers only.
+    # This endpoint is separate from the news snapshot, so failures cannot hide news.
+    with _scanner_market_lock:
+        hit = _cache.get("scanner:market:v8")
+        if hit is not None:
+            return hit
+        news = get_scanner_catalysts()
+        symbols = list(dict.fromkeys(s for r in news.get("articles", [])
+                       for s in _scanner_valid_symbols([r.get("symbol")])))
+        capped = len(symbols) > 1000
+        symbols = symbols[:1000]
+        key = os.getenv("APCA_API_KEY_ID_LIVE", "").strip()
+        secret = os.getenv("APCA_API_SECRET_KEY_LIVE", "").strip()
+        if not key or not secret:
+            key, secret = _alpaca_credentials()
+        rows, errors = {}, []
+        feed = "sip"
+        if not key or not secret:
+            errors.append("Market data credentials unavailable")
+        else:
+            headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret, "Accept": "application/json"}
+            for i in range(0, len(symbols), 200):
+                chunk = symbols[i:i+200]
+                try:
+                    response = requests.get(f"{ALPACA_DATA_BASE_URL}/v2/stocks/snapshots",
+                        params={"symbols": ",".join(chunk), "feed": feed}, headers=headers, timeout=(3, 6))
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        raise ValueError("Invalid market snapshot")
+                    for symbol in chunk:
+                        item = _scanner_market_row(payload.get(symbol))
+                        if item is not None:
+                            rows[symbol] = item
+                except Exception as exc:
+                    errors.append(_scanner_provider_error(exc))
+                    # Stop on entitlement errors, outages or rate limiting; do not hammer the provider.
+                    break
+        result = {"as_of": datetime.now(timezone.utc).isoformat(), "feed": feed,
+                  "items": rows, "requested": len(symbols), "partial": capped or bool(errors) or len(rows)<len(symbols),
+                  "error": "; ".join(errors) if errors else None}
+        return _cache.put("scanner:market:v8", result, 90 if errors else 45)
+
+
 def get_symbol_intelligence(symbol: str, news_limit: int = 20, filings_limit: int = 12) -> Dict[str, Any]:
     normalized = _normalize_symbol(symbol)
     alpaca_news = _fetch_alpaca_news(normalized, limit=news_limit)
