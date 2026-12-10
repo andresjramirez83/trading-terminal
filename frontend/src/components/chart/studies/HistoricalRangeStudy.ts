@@ -9,7 +9,7 @@ export function detectHistoricalRanges(hourly:readonly CleanBar[],fifteen:readon
  const h=clean(hourly,3600,asOf),q=clean(fifteen,900,asOf),out:HistoricalRange[]=[];
  const days=[...new Set(q.map(b=>b.day))];
  for(const day of days){
-  const a=q.filter(b=>b.day===day);if(a.length<5)continue;
+  const a=q.filter(b=>b.day===day);if(a.length<3)continue;
   const start=a[0].t;const history=h.filter(b=>b.day!==day&&b.t+3600<=start&&b.t>=start-864000);
   const candidates:{low:number;high:number;poc:number;sourceTime:number;dv:number;profileTF:string}[]=[];
   for(const n of [4,8,12,16])for(let i=n;i<=history.length;i++){
@@ -27,8 +27,8 @@ export function detectHistoricalRanges(hourly:readonly CleanBar[],fifteen:readon
   let daylow=Infinity,highest=0,active:HistoricalRange|undefined;
   for(let i=0;i<a.length;i++){const b=a[i];daylow=Math.min(daylow,b.low);
    if(active&&active.brokenTime===undefined&&b.close<active.low)active.brokenTime=b.t+900;
-   if(i<4||b.close/daylow<1.30)continue;
-   let rv=0;for(let k=Math.max(4,i-2);k<=i;k++){if(a[k].close*a[k].volume<50000)continue;rv=Math.max(rv,a[k].volume/Math.max(100,median(a.slice(Math.max(0,k-10),k).map(x=>x.volume))));}
+   if(i<2||b.close/daylow<1.30)continue;
+   let rv=0;for(let k=Math.max(i<4?2:4,i-2);k<=i;k++){if(a[k].close*a[k].volume<50000)continue;rv=Math.max(rv,a[k].volume/Math.max(100,median(a.slice(Math.max(0,k-10),k).map(x=>x.volume))));}
    if(rv<3)continue;
    const crossed=candidates.filter(r=>a[i-1].close<=r.high&&b.close>r.high&&r.high>highest*1.01).sort((x,y)=>y.high-x.high||y.dv-x.dv);
    const r=crossed[0];if(!r)continue;highest=r.high;
