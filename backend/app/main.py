@@ -2471,7 +2471,7 @@ SCANNER_MIN_CHANGE_PCT = float(os.getenv("SCANNER_MIN_CHANGE_PCT", "3.0") or "3.
 # deployments do not suddenly multiply their market-data/API workload.
 SCANNER_ID = "vwap3_target"
 SCANNER_BACKGROUND_IDS = tuple(dict.fromkeys(
-    [SCANNER_ID, "momentum_volume_runner"] + [
+    [SCANNER_ID, "momentum_volume_runner", "historical_range_rebound"] + [
         value.strip() for value in os.getenv("SCANNER_BACKGROUND_IDS", "").split(",")
         if value.strip() and value.strip() != SCANNER_ID
     ]
@@ -2485,6 +2485,7 @@ SCANNER_SECONDARY_INTERVALS = {
     "hourly_sweep_runner": 300,
     "liquidity_reclaim": 300,
     "momentum_volume_runner": 120,
+    "historical_range_rebound": 90,
 }
 SCANNER_SECONDARY_INTERVALS = {
     scanner_id: max(
@@ -4172,9 +4173,13 @@ async def run_background_scanner_loop() -> None:
             }
             background_definitions = [definitions_by_id[SCANNER_ID]]
             now_monotonic = time.monotonic()
+            hr_now = datetime.now(ET)
+            hr_last = scanner_cache_last_runs.get("historical_range_rebound")
+            hr_due = hr_now.weekday() < 5 and (4 <= hr_now.hour < 20 or (hr_now.hour >= 20 and (hr_last is None or hr_last.astimezone(ET).date() != hr_now.date() or hr_last.astimezone(ET).hour < 20)))
             due_secondary = [
                 scanner_id for scanner_id in SCANNER_BACKGROUND_IDS
                 if scanner_id != SCANNER_ID
+                and (scanner_id != "historical_range_rebound" or hr_due)
                 and scanner_id in SCANNER_SECONDARY_INTERVALS
                 and scanner_id in definitions_by_id
                 and scanner_next_run_monotonic.get(scanner_id, 0) <= now_monotonic
