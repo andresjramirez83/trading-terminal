@@ -1907,26 +1907,32 @@ export class StudyRenderer {
       }
     }
     if(this.historicalRangeVisible&&this.latestContext){
-      const chartBars=this.latestContext.bars;const last=Number(chartBars.at(-1)?.time??0);
-      const z=(this.latestContext.historicalRanges??[]).filter(r=>r.breakTime<=last).at(-1);
-      if(z){
+      const chartBars=this.latestContext.bars,last=Number(chartBars.at(-1)?.time??0);
+      const all=(this.latestContext.historicalRanges??[]).filter(r=>r.breakTime<=last);
+      const primary=all.filter(r=>!r.reactivated).at(-1);
+      const selected=primary?[primary]:[];
+      const day=(t:number)=>new Date(t*1000).toLocaleDateString("en-US",{timeZone:"America/New_York"});
+      if(primary){for(const z of all.filter(r=>r!==primary&&day(r.breakTime)===day(primary.breakTime)).sort((a,b)=>Number(!!b.reactivated)-Number(!!a.reactivated)||b.breakTime-a.breakTime)){if(selected.length>=3)break;if(selected.some(r=>Math.min(r.high,z.high)>Math.max(r.low,z.low)))continue;selected.push(z);}}
+      const occupied:number[]=[];
+      for(const z of selected){
         const anchor=chartBars.find(b=>Number(b.time)>=z.breakTime);
         const broken=z.brokenTime!==undefined&&z.brokenTime<=last;
         const finish=broken?chartBars.find(b=>Number(b.time)>=z.brokenTime!):undefined;
         const x=anchor?timeScale.timeToCoordinate(anchor.time):null;
-        const endX=finish?timeScale.timeToCoordinate(finish.time):viewportWidth-6;
+        const bx=finish?timeScale.timeToCoordinate(finish.time):null;
         const y1=this.series.priceToCoordinate(z.high),y2=this.series.priceToCoordinate(z.low);
-        if(x!==null&&endX!==null&&y1!==null&&y2!==null&&[x,endX,y1,y2].every(Number.isFinite)){
-          const left=Math.max(0,x),right=Math.min(viewportWidth-6,endX),height=this.overlay.clientHeight;
-          const top=Math.max(0,Math.min(y1,y2)),bottom=Math.min(height,Math.max(y1,y2));
-          if(right>left&&bottom>top){
-            const color=broken?"#ef4444":"#eab308",area=document.createElement("div");
-            Object.assign(area.style,{position:"absolute",left:left+"px",top:top+"px",width:(right-left)+"px",height:(bottom-top)+"px",background:broken?"rgba(239,68,68,.07)":"rgba(234,179,8,.09)",border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});fragment.appendChild(area);
-            const occupied:number[]=[];
-            const line=(price:number,name:string,c:string,style:string)=>{const y=this.series.priceToCoordinate(price);if(y===null||!Number.isFinite(y)||y<0||y>height)return;const e=document.createElement("div");Object.assign(e.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",borderTop:(name.startsWith("POC")?"2px ":"1px ")+style+" "+c,pointerEvents:"none"});fragment.appendChild(e);if(occupied.some(v=>Math.abs(v-y)<12))return;occupied.push(y);const label=document.createElement("span");label.textContent=name+" "+Number(price.toFixed(4));Object.assign(label.style,{position:"absolute",left:right+"px",top:Math.max(0,y-14)+"px",transform:"translateX(-100%)",color:c,fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none"});fragment.appendChild(label);};
-            line(z.poc,"POC ~"+z.profileTF,"#22c55e","dotted");line(z.high,broken?"HR BROKEN":"HR HIGH",color,"solid");line(z.midpoint,"HR MID","#e5e7eb","dashed");line(z.lower25,"HR 25%","#eab308","dotted");line(z.low,"HR LOW",color,"solid");
-          }
-        }
+        if(x===null||y1===null||y2===null||![x,y1,y2].every(Number.isFinite))continue;
+        const left=Math.max(0,x),right=viewportWidth-6,height=this.overlay.clientHeight;
+        const top=Math.max(0,Math.min(y1,y2)),bottom=Math.min(height,Math.max(y1,y2));
+        if(right<=left||bottom<=top)continue;
+        const split=broken&&bx!==null?Math.max(left,Math.min(right,bx)):right;
+        const draw=(l:number,r:number,failed:boolean,labels:boolean)=>{
+          if(r<=l)return;const color=failed?"#ef4444":"#eab308",area=document.createElement("div");
+          Object.assign(area.style,{position:"absolute",left:l+"px",top:top+"px",width:(r-l)+"px",height:(bottom-top)+"px",background:failed?"rgba(239,68,68,.06)":"rgba(234,179,8,.09)",border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});fragment.appendChild(area);
+          const line=(price:number,name:string,c:string,style:string)=>{const y=this.series.priceToCoordinate(price);if(y===null||!Number.isFinite(y)||y<0||y>height)return;const e=document.createElement("div");Object.assign(e.style,{position:"absolute",left:l+"px",top:y+"px",width:(r-l)+"px",borderTop:(name.startsWith("POC")?"2px ":"1px ")+style+" "+c,pointerEvents:"none"});fragment.appendChild(e);if(!labels||occupied.some(v=>Math.abs(v-y)<12))return;occupied.push(y);const label=document.createElement("span");label.textContent=name+" "+Number(price.toFixed(4));Object.assign(label.style,{position:"absolute",left:r+"px",top:Math.max(0,y-14)+"px",transform:"translateX(-100%)",color:c,fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none"});fragment.appendChild(label);};
+          line(z.poc,"POC ~"+z.profileTF,failed?color:"#22c55e","dotted");line(z.high,failed?"HR BROKEN":z.reactivated?"HR RECLAIM":"HR HIGH",color,"solid");line(z.midpoint,"HR MID",failed?color:"#e5e7eb","dashed");line(z.lower25,"HR 25%",color,"dotted");line(z.low,"HR LOW",color,"solid");
+        };
+        draw(left,split,false,split>=right);if(split<right)draw(split,right,true,true);
       }
     }
     this.overlay.replaceChildren(fragment);
