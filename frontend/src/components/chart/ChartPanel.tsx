@@ -1,3 +1,4 @@
+import { detectHistoricalRanges } from "./studies/HistoricalRangeStudy";
 import { useScannerCatalystSnapshot } from "../ScannerNewsBadge";
 import {detectHistoricalBattleZones} from "./studies/BattleZonesStudy";
 // src/components/chart/ChartPanel.tsx
@@ -179,6 +180,7 @@ const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
   liquiditySweeps: true,
   liquidityTargets: true,
   liquidityBlocks: true,
+  historicalRange: false,
   battleZones: false,
   flankDefense: false,
   battleFlags: false,
@@ -2536,7 +2538,9 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
                 }
                 const hourly=histories.find(h=>h.timeframe==="1h"&&!h.error);
                 const historicalBattleZones=hourly?detectHistoricalBattleZones(hourly.bars.map(item=>item.bar)):[];
-                engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones);
+                const fifteen=histories.find(h=>h.timeframe==="15m"&&!h.error);
+                const historicalRanges=hourly&&fifteen?detectHistoricalRanges(hourly.bars.map(x=>x.bar),fifteen.bars.map(x=>x.bar),asOf):[];
+                engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones,historicalRanges);
                 commitChartState(engine,"liquidity-context-refreshed");
               }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
             };

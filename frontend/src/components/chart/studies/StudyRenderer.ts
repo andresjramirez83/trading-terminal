@@ -589,6 +589,9 @@ export class StudyRenderer {
     this.flankBattles=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure):[];
     this.scheduleOverlayRender();
   }
+  private historicalRangeVisible=false;
+  setHistoricalRangeVisible(visible:boolean):void {if(this.historicalRangeVisible===visible)return;this.historicalRangeVisible=visible;this.scheduleOverlayRender();}
+  resetHistoricalRangeContext():void {if(this.latestContext)this.latestContext={...this.latestContext,historicalRanges:[]};this.scheduleOverlayRender();}
   private battleZonesVisible = false;
   private battleZones: BattleZone[] = [];
   setBattleZonesVisible(visible:boolean):void {
@@ -1901,6 +1904,29 @@ export class StudyRenderer {
         const crossTile=encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6" viewBox="0 0 8 6"><path d="M2 1 L6 5 M2 5 L6 1" fill="none" stroke="#3b82f6" stroke-width="1.2"/></svg>`);
         Object.assign(line.style,{position:"absolute",left:left+"px",top:(y-3)+"px",width:(right-left)+"px",height:"6px",backgroundImage:"url(data:image/svg+xml,"+crossTile+")",backgroundRepeat:"repeat-x",backgroundPosition:(x1-left)+"px center",pointerEvents:"none"});
         fragment.appendChild(line);
+      }
+    }
+    if(this.historicalRangeVisible&&this.latestContext){
+      const chartBars=this.latestContext.bars;const last=Number(chartBars.at(-1)?.time??0);
+      const z=(this.latestContext.historicalRanges??[]).filter(r=>r.breakTime<=last).at(-1);
+      if(z){
+        const anchor=chartBars.find(b=>Number(b.time)>=z.breakTime);
+        const broken=z.brokenTime!==undefined&&z.brokenTime<=last;
+        const finish=broken?chartBars.find(b=>Number(b.time)>=z.brokenTime!):undefined;
+        const x=anchor?timeScale.timeToCoordinate(anchor.time):null;
+        const endX=finish?timeScale.timeToCoordinate(finish.time):viewportWidth-6;
+        const y1=this.series.priceToCoordinate(z.high),y2=this.series.priceToCoordinate(z.low);
+        if(x!==null&&endX!==null&&y1!==null&&y2!==null&&[x,endX,y1,y2].every(Number.isFinite)){
+          const left=Math.max(0,x),right=Math.min(viewportWidth-6,endX),height=this.overlay.clientHeight;
+          const top=Math.max(0,Math.min(y1,y2)),bottom=Math.min(height,Math.max(y1,y2));
+          if(right>left&&bottom>top){
+            const color=broken?"#ef4444":"#eab308",area=document.createElement("div");
+            Object.assign(area.style,{position:"absolute",left:left+"px",top:top+"px",width:(right-left)+"px",height:(bottom-top)+"px",background:broken?"rgba(239,68,68,.07)":"rgba(234,179,8,.09)",border:"1px solid "+color,boxSizing:"border-box",pointerEvents:"none"});fragment.appendChild(area);
+            const occupied:number[]=[];
+            const line=(price:number,name:string,c:string,style:string)=>{const y=this.series.priceToCoordinate(price);if(y===null||!Number.isFinite(y)||y<0||y>height)return;const e=document.createElement("div");Object.assign(e.style,{position:"absolute",left:left+"px",top:y+"px",width:(right-left)+"px",borderTop:(name.startsWith("POC")?"2px ":"1px ")+style+" "+c,pointerEvents:"none"});fragment.appendChild(e);if(occupied.some(v=>Math.abs(v-y)<12))return;occupied.push(y);const label=document.createElement("span");label.textContent=name+" "+Number(price.toFixed(4));Object.assign(label.style,{position:"absolute",left:right+"px",top:Math.max(0,y-14)+"px",transform:"translateX(-100%)",color:c,fontSize:"10px",fontWeight:"600",whiteSpace:"nowrap",textShadow:"0 1px 3px #000",pointerEvents:"none"});fragment.appendChild(label);};
+            line(z.poc,"POC ~"+z.profileTF,"#22c55e","dotted");line(z.high,broken?"HR BROKEN":"HR HIGH",color,"solid");line(z.midpoint,"HR MID","#e5e7eb","dashed");line(z.lower25,"HR 25%","#eab308","dotted");line(z.low,"HR LOW",color,"solid");
+          }
+        }
       }
     }
     this.overlay.replaceChildren(fragment);

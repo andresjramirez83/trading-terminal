@@ -1508,10 +1508,12 @@ export class ChartEngine {
   }
 
   private historicalBattleZones:import("./studies/BattleZonesStudy").HistoricalBattleZone[]=[];
-  setLiquidityContextLevels(symbol:string,timeframe:string,levels:ExternalLiquidityLevel[],redraw=true,historicalBattleZones:import("./studies/BattleZonesStudy").HistoricalBattleZone[]=[]):void {
+  private historicalRanges:import("./studies/HistoricalRangeStudy").HistoricalRange[]=[];
+  setLiquidityContextLevels(symbol:string,timeframe:string,levels:ExternalLiquidityLevel[],redraw=true,historicalBattleZones:import("./studies/BattleZonesStudy").HistoricalBattleZone[]=[],historicalRanges:import("./studies/HistoricalRangeStudy").HistoricalRange[]=[]):void {
     if(String(this.symbol??"").toUpperCase()!==symbol.toUpperCase() || String(this.timeframe??"").toLowerCase()!==timeframe.toLowerCase()) return;
     this.externalLiquidityLevels=levels.slice();
     this.historicalBattleZones=historicalBattleZones.slice();
+    this.historicalRanges=historicalRanges.slice();
     if(redraw && this.bars.length) this.renderStudies();
   }
 
@@ -1540,6 +1542,7 @@ export class ChartEngine {
       premarketTimeframe:String(this.timeframe??""),
       premarketLevels:this.externalLiquidityLevels,
       historicalBattleZones:this.historicalBattleZones,
+      historicalRanges:this.historicalRanges,
       bars:this.bars,
       settings:this.chartSettings,
     });
@@ -1901,6 +1904,7 @@ export class ChartEngine {
     this.studyRenderer.setSwingFailureVisible(visibility.swingFailurePatterns);
     this.studyRenderer.setLiquidityVisibility(visibility.liquiditySweeps !== false, visibility.liquidityTargets !== false, visibility.liquidityTrapSetup !== false, visibility.liquidityBlocks !== false);
     this.studyRenderer.setBattleZonesVisible(visibility.battleZones === true);
+    this.studyRenderer.setHistoricalRangeVisible(visibility.historicalRange === true);
     this.studyRenderer.setFlankDefenseVisible(visibility.flankDefense === true);
     this.studyRenderer.setBattleFlagsVisible(visibility.battleFlags === true);
     this.studyRenderer.setDemandZonesVisible(visibility.demandZones);
@@ -2090,6 +2094,8 @@ setMarketContext(symbol?: string, timeframe?: string): void {
   this.symbol = nextSymbol;
   this.timeframe = nextTimeframe;
   this.studyRenderer.resetBattlefieldContext();
+  this.historicalRanges=[];
+  this.studyRenderer.resetHistoricalRangeContext();
   this.externalLiquidityLevels=[];
   this.invalidateDerivedStateCache();
   this.mobileViewNeedsReset = true;

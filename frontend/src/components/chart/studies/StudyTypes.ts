@@ -20,6 +20,7 @@ export type StudyMarkerPoint = {
 
 export type StudyRenderContext = {
   historicalBattleZones?:readonly import("./BattleZonesStudy").HistoricalBattleZone[];
+  historicalRanges?:readonly import("./HistoricalRangeStudy").HistoricalRange[];
   classifiedLiquidity?:ClassifiedLiquidityAnalysis|null;
   premarketTimeframe?:string;
   premarketLevels?:import("../analysis/LiquiditySweepEngine").ExternalLiquidityLevel[];

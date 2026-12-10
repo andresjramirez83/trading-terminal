@@ -56,6 +56,7 @@ export interface StudyVisibility {
   liquiditySweeps: boolean;
   liquidityTargets: boolean;
   liquidityBlocks: boolean;
+  historicalRange?: boolean;
   battleZones?: boolean;
   flankDefense?: boolean;
   battleFlags?: boolean;
