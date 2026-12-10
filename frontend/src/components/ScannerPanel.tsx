@@ -58,6 +58,16 @@ type ScannerMeta = {
 };
 
 type ScannerRow = {
+  expansion_pct?: number;
+  major_runner?: boolean;
+  poc?: number;
+  midpoint?: number;
+  range_high?: number;
+  range_low?: number;
+  poc_distance_pct?: number;
+  poc_mid_separation_pct?: number;
+  pullback_volume_ratio?: number | null;
+  stale?: boolean;
   symbol: string;
   runner_type?: string;
   price?: number;
@@ -1058,7 +1068,7 @@ export default function ScannerPanel({
     const cachedScannerEntries = Object.entries(
       (cacheStatus?.all_data ?? {}) as Record<string, ScannerResponse>,
     );
-    const combinedWatchlistRows = cachedScannerEntries.flatMap(
+    const combinedWatchlistRows = cachedScannerEntries.filter(([id]) => id !== "historical_range_rebound").flatMap(
       ([, response]) =>
         dedupeScannerRows(response?.rows ?? [])
           .map((row) => buildWatchlistSymbol(row))
@@ -1073,7 +1083,7 @@ export default function ScannerPanel({
       replaceSymbols("scanner", combinedWatchlistRows, {
         name: "Scanner Watchlist",
         type: "scanner",
-        description: "Combined matches from every automatic scanner.",
+        description: "Combined matches from automatic scanners, excluding monitoring-only Historical Range Rebound.",
         allowEmpty: true,
       });
       onWatchlistChange?.(combinedSymbols);
@@ -2211,7 +2221,21 @@ export default function ScannerPanel({
               }}
             >
               <tr>
-                {(isUnifiedLiquidityPreview ? [
+                {(selectedScannerId === "historical_range_rebound" ? [
+                  ["alert", "Alert"],
+                  ["symbol", "Symbol"],
+                  ["last_price", "Last"],
+                  ["expansion_pct", "Expansion %"],
+                  ["poc", "POC"],
+                  ["midpoint", "Midpoint"],
+                  ["poc_mid_separation_pct", "Confluence %"],
+                  ["poc_distance_pct", "POC Distance %"],
+                  ["pullback_volume_ratio", "Pullback Vol"],
+                  ["range_high", "HR High"],
+                  ["range_low", "HR Low"],
+                  ["setup_stage", "Status"],
+                  ["signal_time", "Breakout (PT)"],
+                ] : isUnifiedLiquidityPreview ? [
                   ["alert", "Alert"],
                   ["symbol", "Symbol"],
                   ["setup_stage", "Signal"],
@@ -2310,7 +2334,21 @@ export default function ScannerPanel({
                     >
                       <strong>{symbol}</strong>
                     </td>
-                    {isUnifiedLiquidityPreview ? (
+                    {selectedScannerId === "historical_range_rebound" ? (
+                      <>
+                        <td style={cellRight}>{formatMaybe(row.last_price ?? row.price, 4)}</td>
+                        <td style={{...cellRight, color: row.major_runner ? "#66d17a" : "#e5e7eb", fontWeight: row.major_runner ? 800 : 400}}>{formatMaybe(row.expansion_pct)}%</td>
+                        <td style={{...cellRight, color:"#22c55e", fontWeight:800}}>{formatMaybe(row.poc,4)}</td>
+                        <td style={cellRight}>{formatMaybe(row.midpoint,4)}</td>
+                        <td style={cellRight}>{formatMaybe(row.poc_mid_separation_pct)}%</td>
+                        <td style={cellRight}>{formatMaybe(row.poc_distance_pct)}%</td>
+                        <td style={cellRight}>{row.pullback_volume_ratio == null ? "-" : `${row.pullback_volume_ratio.toFixed(2)}x`}</td>
+                        <td style={cellRight}>{formatMaybe(row.range_high,4)}</td>
+                        <td style={cellRight}>{formatMaybe(row.range_low,4)}</td>
+                        <td style={{...cellLeft, color:row.stale ? "#94a3b8" : row.setup_stage === "HR BROKEN" ? "#ff7b7b" : row.setup_stage === "NEAR POC" ? "#fbbf24" : "#e5e7eb"}}>{row.stale ? "STALE / " : ""}{row.setup_stage ?? "-"}</td>
+                        <td style={cellRight}>{row.signal_time ? new Date(row.signal_time*1000).toLocaleTimeString("en-US",{timeZone:"America/Los_Angeles",hour:"2-digit",minute:"2-digit"}) : "-"}</td>
+                      </>
+                    ) : isUnifiedLiquidityPreview ? (
                       <>
                         <td style={{ ...cellLeft, fontWeight: 800,
                           color: row.signal === "LS" ? "#66d17a" : "#fbbf24" }}>

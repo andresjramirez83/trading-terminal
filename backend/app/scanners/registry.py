@@ -3,6 +3,7 @@ from app.scanners.ifvg_htf_scanner import IFVGHTFScanner
 from app.scanners.gap_atr_runner import GapAtrRunnerScanner
 from app.scanners.hourly_sweep_runner import HourlySweepRunnerScanner
 from app.scanners.liquidity_reclaim_scanner import LiquidityReclaimScanner
+from app.scanners.historical_range_rebound_scanner import HistoricalRangeReboundScanner
 from app.scanners.vwap3_target_scanner import VWAP3TargetScanner
 from app.scanners.momentum_volume_runner import MomentumVolumeRunnerScanner
 
@@ -42,6 +43,7 @@ class ScannerRegistry:
             GapAtrRunnerScanner(),
             HourlySweepRunnerScanner(),
             LiquidityReclaimScanner(),
+            HistoricalRangeReboundScanner(),
             VWAP3TargetScanner(),
             MomentumVolumeRunnerScanner(),
             FibHLScanner(),

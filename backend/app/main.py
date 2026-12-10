@@ -3484,7 +3484,9 @@ def _save_demand_zone_alert_state() -> None:
 
 def _scanner_watchlist_symbols() -> List[str]:
     symbols: List[str] = []
-    for payload in scanner_caches.values():
+    for scanner_id, payload in scanner_caches.items():
+        if scanner_id == "historical_range_rebound":
+            continue
         if not isinstance(payload, dict):
             continue
         rows = payload.get("rows") or []
