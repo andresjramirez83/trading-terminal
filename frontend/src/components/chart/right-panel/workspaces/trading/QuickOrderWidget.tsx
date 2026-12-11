@@ -55,24 +55,25 @@ export default function QuickOrderWidget({
 
   return (
     <section
-      style={styles.card}
+      className="vr-quick" style={styles.card}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <div style={styles.top}>
+      <div className="vr-quick-heading" style={styles.top}>
         <div>
-          <div style={styles.kicker}>Execution</div>
-          <div style={styles.title}>Quick Order</div>
+          <div className="vr-kicker" style={styles.kicker}>Execution</div>
+          <div className="vr-status-title" style={styles.title}>Quick Order</div>
         </div>
 
         <div style={styles.symbol}>{order.symbol}</div>
       </div>
 
-      <div style={styles.buySellGrid}>
+      <div className="vr-side-grid" style={styles.buySellGrid}>
         <button
           type="button"
           onPointerDown={(event) => event.stopPropagation()}
+          className="vr-side" data-side="buy" aria-pressed={isBuy}
           onClick={() => onChange({ side: "buy" })}
           style={{
             ...styles.bigSideButton,
@@ -90,6 +91,7 @@ export default function QuickOrderWidget({
         <button
           type="button"
           onPointerDown={(event) => event.stopPropagation()}
+          className="vr-side" data-side="sell" aria-pressed={!isBuy}
           onClick={() => onChange({ side: "sell" })}
           style={{
             ...styles.bigSideButton,
@@ -105,12 +107,12 @@ export default function QuickOrderWidget({
         </button>
       </div>
 
-      <div style={styles.priceStrip}>
+      <div className="vr-price-strip" style={styles.priceStrip}>
         <span>Last Price</span>
         <strong>{currentPrice > 0 ? money(currentPrice) : "—"}</strong>
       </div>
 
-      <div style={styles.tabs}>
+      <div className="vr-segments" style={styles.tabs}>
         <Tab
           active={order.sizingMode === "shares"}
           label="Shares"
@@ -124,7 +126,7 @@ export default function QuickOrderWidget({
         />
       </div>
 
-      <div style={styles.inputGrid}>
+      <div className="vr-input-grid" style={styles.inputGrid}>
         {order.sizingMode === "shares" ? (
           <NumberField
             label="Share Qty"
@@ -147,7 +149,7 @@ export default function QuickOrderWidget({
         />
       </div>
 
-      <div style={styles.tabs}>
+      <div className="vr-segments" style={styles.tabs}>
         {(["market", "limit", "stop"] as OrderType[]).map((type) => (
           <Tab
             key={type}
@@ -158,7 +160,7 @@ export default function QuickOrderWidget({
         ))}
       </div>
 
-      <div style={styles.inputGrid}>
+      <div className="vr-input-grid" style={styles.inputGrid}>
         <NumberField
           label="Limit"
           value={order.limitPrice}
@@ -205,7 +207,7 @@ export default function QuickOrderWidget({
         </label>
       </div>
 
-      <div style={styles.inputGrid}>
+      <div className="vr-input-grid" style={styles.inputGrid}>
         <NumberField
           label="Target"
           value={order.bracketTarget}
@@ -221,7 +223,7 @@ export default function QuickOrderWidget({
         />
       </div>
 
-      <div style={styles.statsGrid}>
+      <div className="vr-metric-grid" style={styles.statsGrid}>
         <Stat label="Position" value={money(estimate.estimatedCost)} />
         <Stat label="Risk" value={money(estimate.totalRisk)} danger />
         <Stat label="Reward" value={money(estimate.totalReward)} good />
@@ -239,6 +241,7 @@ export default function QuickOrderWidget({
           event.stopPropagation();
           void handleSubmit();
         }}
+        className="vr-submit" data-side={isBuy ? "buy" : "sell"}
         style={{
           ...styles.submit,
           opacity: canSubmit ? 1 : 0.65,
@@ -275,6 +278,7 @@ function Tab({
         event.stopPropagation();
         onClick();
       }}
+      className="vr-segment" aria-pressed={active}
       style={{
         ...styles.tab,
         background: active ? "rgba(37, 99, 235, 0.28)" : "rgba(15,23,42,.8)",
@@ -320,7 +324,7 @@ function Stat({
   danger?: boolean;
 }) {
   return (
-    <div style={styles.stat}>
+    <div className="vr-metric" style={styles.stat}>
       <span>{label}</span>
       <strong
         style={{

@@ -263,7 +263,6 @@ export default function WatchlistsWorkspacePanel() {
   } = useWatchlists();
 
   const [addText, setAddText] = useState("");
-  const [hoveredSymbol, setHoveredSymbol] = useState<string | null>(null);
 
   const selectedWatchlist = activeWatchlist ?? watchlists[0];
   const selectedIsManual = isManualWatchlist(selectedWatchlist);
@@ -277,6 +276,7 @@ export default function WatchlistsWorkspacePanel() {
     return [...displaySymbols].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   }, [displaySymbols, selectedCanEditSymbols]);
 
+  const showRanking = !selectedCanEditSymbols || displaySymbols.some((item) => (item.score ?? 0) !== 0 || item.tone === "ready" || item.tone === "weak");
   const readyCount = displaySymbols.filter((item) => item.tone === "ready").length;
   const weakCount = displaySymbols.filter((item) => item.tone === "weak").length;
 
@@ -356,7 +356,7 @@ export default function WatchlistsWorkspacePanel() {
   }
 
   return (
-    <div style={styles.panel}>
+    <div className="vr-workspace vr-watchlists" style={styles.panel}>
       <Card
         title="Watchlist"
         right={
@@ -425,7 +425,7 @@ export default function WatchlistsWorkspacePanel() {
       </Card>
 
       <Card title="Opportunity Summary">
-        <div style={styles.statGrid}>
+        <div className="vr-list-stats" style={styles.statGrid}>
           <Stat label="Symbols" value={displaySymbols.length} />
           <Stat label="Ready" value={readyCount} good />
           <Stat label="Avg" value={averageScore} />
@@ -477,178 +477,28 @@ export default function WatchlistsWorkspacePanel() {
               : "This watchlist is empty. Scanner-generated lists will populate here automatically."}
           </div>
         ) : (
-          <div style={styles.table}>
-            <div style={styles.tableHeader}>
-              <div>#</div>
-              <div>Symbol</div>
-              <div>Score</div>
-              <div>Status</div>
-              <div />
+          <div className="vr-symbol-table" data-ranked={showRanking} data-editable={selectedCanEditSymbols}>
+            <div className="vr-symbol-table-heading">
+              <span>#</span><span>Symbol</span>
+              {showRanking && <><span>Score</span><span>Status</span></>}
+              {selectedCanEditSymbols && <span />}
             </div>
-
             {sortedSymbols.map((item, index) => {
-              const selected =
-                activeSymbol.toUpperCase() === item.symbol.toUpperCase();
+              const selected = activeSymbol.toUpperCase() === item.symbol.toUpperCase();
               const tone = getToneColors(item.tone ?? "watch");
-              const hovered = hoveredSymbol === item.symbol;
-
+              const note = [item.setup && item.setup !== "Watchlist" ? item.setup : "", item.note].filter(Boolean).join(" · ");
               return (
-                <div
-                  key={item.symbol}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => handleSymbolSelect(item.symbol)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      handleSymbolSelect(item.symbol);
-                    }
-                  }}
-                  onMouseEnter={() => setHoveredSymbol(item.symbol)}
-                  onMouseLeave={() => setHoveredSymbol(null)}
-                  style={{
-                    ...styles.row,
-                    border: selected ? "1px solid #22d3ee" : styles.row.border,
-                    background: selected
-                      ? "rgba(8,47,73,.55)"
-                      : hovered
-                        ? "#0b111a"
-                        : styles.row.background,
-                    boxShadow: selected
-                      ? "0 0 0 1px rgba(34,211,238,.12) inset"
-                      : "none",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: 999,
-                      border: "1px solid #27313d",
-                      background: selected ? "#083344" : "#111827",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: 10,
-                      fontWeight: 950,
-                      color: selected ? "#67e8f9" : "#9ca3af",
-                    }}
-                  >
-                    {index + 1}
-                  </div>
-
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span
-                        style={{
-                          fontSize: 14,
-                          fontWeight: 950,
-                          color: "#fff",
-                          letterSpacing: 0.2,
-                        }}
-                      >
-                        {item.symbol}
-                      </span>
-
-                      {selected ? (
-                        <span style={{ fontSize: 9, fontWeight: 900, color: "#67e8f9" }}>
-                          ACTIVE
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div
-                      style={{
-                        marginTop: 2,
-                        fontSize: 10,
-                        color: "#8b949e",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {item.setup ?? "Watchlist"} · {item.note ?? ""}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div
-                      style={{
-                        fontSize: 15,
-                        fontWeight: 950,
-                        textAlign: "right",
-                        color:
-                          (item.score ?? 0) >= 70
-                            ? "#6ee7b7"
-                            : (item.score ?? 0) <= 45
-                              ? "#fca5a5"
-                              : "#e5e7eb",
-                      }}
-                    >
-                      {item.score ?? 0}
-                    </div>
-
-                    <div
-                      style={{
-                        marginTop: 3,
-                        height: 4,
-                        borderRadius: 999,
-                        overflow: "hidden",
-                        background: "#252a32",
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: "100%",
-                          width: `${Math.max(0, Math.min(100, item.score ?? 0))}%`,
-                          borderRadius: 999,
-                          background:
-                            (item.score ?? 0) >= 70
-                              ? "#22c55e"
-                              : (item.score ?? 0) <= 45
-                                ? "#ef4444"
-                                : "#22d3ee",
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <Badge color={tone.color} background={tone.background} border={tone.border}>
-                    {item.tone ?? "watch"}
-                  </Badge>
-
-                  {selectedCanEditSymbols ? (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        handleRemoveSymbol(item.symbol);
-                      }}
-                      title={`Remove ${item.symbol}`}
-                      style={{
-                        width: 22,
-                        height: 22,
-                        borderRadius: 999,
-                        border: "1px solid rgba(248,113,113,.35)",
-                        background: hovered
-                          ? "rgba(127,29,29,.52)"
-                          : "rgba(15,23,42,.1)",
-                        color: hovered ? "#fecaca" : "rgba(248,113,113,.38)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 14,
-                        fontWeight: 950,
-                        cursor: "pointer",
-                        padding: 0,
-                      }}
-                    >
-                      ×
-                    </button>
-                  ) : (
-                    <div />
-                  )}
+                <div className="vr-symbol-row" key={item.symbol} data-active={selected}>
+                  <span className="vr-symbol-rank">{index + 1}</span>
+                  <button className="vr-symbol-name" type="button" aria-pressed={selected}
+                    onClick={() => handleSymbolSelect(item.symbol)} title={note || `Open ${item.symbol}`}>
+                    <span>{item.symbol}</span>{note && <small>{note}</small>}
+                  </button>
+                  {showRanking && <>
+                    <span className="vr-symbol-score" style={{ color: (item.score ?? 0) >= 70 ? "#46c5a6" : (item.score ?? 0) <= 45 ? "#ef8b93" : "#cdd2da" }}>{item.score ?? 0}</span>
+                    <span className="vr-symbol-status" style={{ color: tone.color }}>{item.tone ?? "watch"}</span>
+                  </>}
+                  {selectedCanEditSymbols && <button type="button" className="vr-symbol-remove" title={`Remove ${item.symbol}`} aria-label={`Remove ${item.symbol}`} onClick={() => handleRemoveSymbol(item.symbol)}>×</button>}
                 </div>
               );
             })}
@@ -656,7 +506,7 @@ export default function WatchlistsWorkspacePanel() {
         )}
 
         {selectedCanEditSymbols ? (
-          <div style={styles.addRow}>
+          <div className="vr-symbol-add" style={styles.addRow}>
             <input
               value={addText}
               onChange={(event) => setAddText(event.target.value.toUpperCase())}
@@ -711,13 +561,13 @@ function Card({
 }) {
   return (
     <CollapsibleCard workspace="watchlists" id={title.toLowerCase().replace(/[^a-z]+/g, "-")} title={title}>
-    <section style={styles.card}>
-      <div style={styles.cardHeader}>
-        <div style={styles.cardTitle}>{title}</div>
+    <section className="vr-list-card" style={styles.card}>
+      <div className="vr-list-header" data-has-action={Boolean(right)} style={styles.cardHeader}>
+        <div className="vr-list-title" style={styles.cardTitle}>{title}</div>
         {right}
       </div>
 
-      <div style={styles.cardBody}>{children}</div>
+      <div className="vr-list-body" style={styles.cardBody}>{children}</div>
     </section>
     </CollapsibleCard>
   );
@@ -733,7 +583,7 @@ function Stat({
   good?: boolean;
 }) {
   return (
-    <div style={styles.statBox}>
+    <div className="vr-list-stat" style={styles.statBox}>
       <div
         style={{
           ...styles.statValue,
@@ -742,7 +592,7 @@ function Stat({
       >
         {value}
       </div>
-      <div style={styles.statLabel}>{label}</div>
+      <div className="vr-kicker" style={styles.statLabel}>{label}</div>
     </div>
   );
 }

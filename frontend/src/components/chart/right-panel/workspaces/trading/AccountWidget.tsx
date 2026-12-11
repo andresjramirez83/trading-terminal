@@ -16,11 +16,12 @@ export default function AccountWidget({ account }: AccountWidgetProps) {
   const dayPositive = account.dayPnl >= 0;
 
   return (
-    <section style={styles.card}>
-      <div style={styles.header}>
+    <section className="vr-account" style={styles.card}>
+      <div className="vr-account-header" style={styles.header}>
         <div>
-          <div style={styles.kicker}>Account</div>
-          <div style={styles.title}>Overview</div>
+          <div className="vr-account-old-heading" style={styles.kicker}>Account</div>
+          <div className="vr-account-old-heading" style={styles.title}>Overview</div>
+          <span className="vr-day-pnl-label" style={{ display: "none" }}>Day P/L</span>
         </div>
 
         <div
@@ -40,7 +41,7 @@ export default function AccountWidget({ account }: AccountWidgetProps) {
         </div>
       </div>
 
-      <div style={styles.grid}>
+      <div className="vr-account-grid" style={styles.grid}>
         <Metric label="Buying Power" value={money(account.buyingPower)} />
         <Metric label="Cash" value={money(account.cash)} />
         <Metric label="Portfolio" value={money(account.portfolioValue)} />
@@ -51,9 +52,9 @@ export default function AccountWidget({ account }: AccountWidgetProps) {
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div style={styles.metric}>
-      <div style={styles.metricLabel}>{label}</div>
-      <div style={styles.metricValue}>{value}</div>
+    <div className="vr-account-row" style={styles.metric}>
+      <div className="vr-account-label" style={styles.metricLabel}>{label}</div>
+      <div className="vr-account-value" style={styles.metricValue}>{value}</div>
     </div>
   );
 }

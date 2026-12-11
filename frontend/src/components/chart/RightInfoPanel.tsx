@@ -1,3 +1,4 @@
+import "./right-panel/vela-rail.css";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import type { RightPanelWorkspace } from "./right-panel/RightPanelTypes";
 import type { ChartState } from "./ChartState";
@@ -122,7 +123,7 @@ export default function RightInfoPanel({
 
   if (collapsed) {
     return (
-      <aside
+      <aside className="adaline-vela-rail"
         style={{
           width: 38,
           flexShrink: 0,
@@ -159,7 +160,7 @@ export default function RightInfoPanel({
   }
 
   return (
-    <aside
+    <aside className="adaline-vela-rail"
       style={{
         // RIGHT_PANEL_SCROLL_LOCK_20260904
         width: panelWidth,
@@ -186,7 +187,7 @@ export default function RightInfoPanel({
         title="Drag to resize right panel"
         style={{ position: "absolute", width: 7, height: "100%", marginLeft: -4, cursor: "col-resize", zIndex: 30 }}
       />
-      <div
+      <div className="vr-header"
         style={{
           flexShrink: 0,
           padding: "8px 10px 0",
@@ -223,7 +224,7 @@ export default function RightInfoPanel({
             ›
           </button>
 
-          <div
+          <div className="vr-tabs"
             style={{
               display: "flex",
               alignItems: "center",
@@ -242,6 +243,8 @@ export default function RightInfoPanel({
               return (
                 <button
                   key={item.id}
+                  className="vr-workspace-tab"
+                  aria-pressed={active}
                   type="button"
                   onClick={() => setWorkspace(item.id)}
                   style={{
@@ -271,6 +274,7 @@ export default function RightInfoPanel({
           type="button"
           onClick={() => setWorkspace("trade")}
           title="Open global Orders Center"
+          className="vr-order-summary"
           style={{
             width: "100%",
             margin: "4px 0 7px",
@@ -311,7 +315,7 @@ export default function RightInfoPanel({
           </button>
         </div>
       )}
-      <div
+      <div className="vr-scroll"
         style={{
           flex: 1,
           minHeight: 0,

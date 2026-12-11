@@ -33,6 +33,7 @@ import {
   normalizeTimeframeId,
 } from "./TimeframeRegistry";
 import { useWatchlists } from "../watchlists/WatchlistContext";
+import "./right-panel/vela-rail.css";
 
 const REPLAY_SPEEDS: ReplaySpeed[] = [
   0.25,
@@ -159,7 +160,7 @@ export default function ChartToolbarV2({
 
     // Match the Lists workspace: manual symbols keep their saved order, while
     // scanner lists browse from highest score to lowest score.
-    if (navigatorWatchlist?.type !== "manual") {
+    if (navigatorWatchlist && !["manual", "custom", "favorites"].includes(navigatorWatchlist.type) && !/manual/i.test(`${navigatorWatchlist.id} ${navigatorWatchlist.name}`)) {
       rows.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     }
 
@@ -281,35 +282,57 @@ export default function ChartToolbarV2({
     };
   }, [favorites, onTimeframeChange]);
 
+  // Vela's WebGL surface may live in a shadow root. Use the composed event
+  // path and capture shortcuts before the renderer's own keyboard handlers.
+  const chartBrowseArmed = useRef(false);
   useEffect(() => {
-    function isTypingTarget(target: EventTarget | null): boolean {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName.toLowerCase();
-      return (
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        target.isContentEditable
-      );
-    }
-
-    function handleWatchlistShortcut(event: KeyboardEvent) {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-        return;
+    const velaSelector = '[data-adaline-vela="true"]';
+    const interactiveSelector = 'input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="dialog"],[role="menu"],[role="listbox"],[role="combobox"],[role="textbox"],[role="slider"]';
+    const pathElements = (event: Event) => event.composedPath().filter((node): node is Element => node instanceof Element);
+    const isInteractive = (nodes: Element[]) => nodes.some(node => Boolean(node.closest(interactiveSelector)));
+    const inChart = (nodes: Element[]) => nodes.some(node => Boolean(node.closest(velaSelector)));
+    const navButton = (nodes: Element[]) => nodes.some(node => Boolean(node.closest('[data-adaline-stock-nav="true"]')));
+    const handlePointer = (event: PointerEvent) => {
+      const nodes = pathElements(event);
+      chartBrowseArmed.current = (inChart(nodes) && !isInteractive(nodes)) || navButton(nodes);
+      if (chartBrowseArmed.current && inChart(nodes)) {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && !focused.closest(velaSelector)) focused.blur();
       }
-      if (isTypingTarget(event.target)) return;
-      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      navigateWatchlist(event.key === "ArrowUp" ? -1 : 1);
-    }
-
-    window.addEventListener("keydown", handleWatchlistShortcut);
-    return () => {
-      window.removeEventListener("keydown", handleWatchlistShortcut);
     };
-  }, [navigateWatchlist]);
+    const handleFocus = (event: FocusEvent) => {
+      const nodes = pathElements(event);
+      if (!navButton(nodes) && (isInteractive(nodes) || !inChart(nodes))) chartBrowseArmed.current = false;
+    };
+    const handleWatchlistShortcut = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { chartBrowseArmed.current = false; return; }
+      const nodes = pathElements(event);
+      const onNav = navButton(nodes);
+      if (onScanner || event.defaultPrevented || event.repeat || event.isComposing ||
+          event.ctrlKey || event.metaKey || (!onNav && isInteractive(nodes)) ||
+          document.querySelector('[role="dialog"][aria-modal="true"]') ||
+          navigatorSymbols.length < 2) return;
+      const chartAvailable = Boolean(document.querySelector(velaSelector));
+      const browsing = chartBrowseArmed.current && (onNav || chartAvailable);
+      const altArrow = event.altKey && !event.shiftKey &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown");
+      const plotTab = browsing && event.key === "Tab" && !event.altKey;
+      const pageKey = browsing && !event.altKey && !event.shiftKey &&
+        (event.key === "PageUp" || event.key === "PageDown");
+      if (!plotTab && !pageKey && !(browsing && altArrow)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      navigateWatchlist(event.key === "ArrowUp" || event.key === "PageUp" || (plotTab && event.shiftKey) ? -1 : 1);
+    };
+    document.addEventListener("pointerdown", handlePointer, true);
+    document.addEventListener("focusin", handleFocus, true);
+    window.addEventListener("keydown", handleWatchlistShortcut, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointer, true);
+      document.removeEventListener("focusin", handleFocus, true);
+      window.removeEventListener("keydown", handleWatchlistShortcut, true);
+    };
+  }, [navigateWatchlist, navigatorSymbols.length, onScanner]);
 
   const favoriteOptions = useMemo(
     () =>
@@ -359,27 +382,28 @@ export default function ChartToolbarV2({
           border: "1px solid rgba(56,189,248,.18)",
           background: "rgba(2,6,23,.72)",
         }}
-        title="Watchlist navigator · Alt+↑ previous · Alt+↓ next"
+        title="Watchlist navigator: Prev / Next; click chart for Tab, Shift+Tab, PageDown or PageUp"
       >
         <button
           className="mobile-watchlist-arrow mobile-watchlist-arrow--prev"
           type="button"
+          data-adaline-stock-nav="true"
           onClick={() => navigateWatchlist(-1)}
-          disabled={navigatorSymbols.length === 0}
+          disabled={navigatorSymbols.length === 0 || (navigatorSymbols.length === 1 && navigatorIndex >= 0)}
           title={`Previous ${navigatorWatchlist?.name ?? "watchlist"} symbol (Alt+↑)`}
           aria-label="Previous watchlist symbol"
           style={{
             ...compactButton,
-            width: 26,
-            minWidth: 26,
+            width: 54,
+            minWidth: 54,
             height: 24,
-            padding: 0,
-            fontSize: 18,
+            padding: "0 4px",
+            fontSize: 12,
             color: navigatorSymbols.length ? "#67e8f9" : "#475569",
             opacity: navigatorSymbols.length ? 1 : 0.5,
           }}
         >
-          ‹
+          ‹ Prev
         </button>
 
         <input
@@ -407,22 +431,23 @@ export default function ChartToolbarV2({
         <button
           className="mobile-watchlist-arrow mobile-watchlist-arrow--next"
           type="button"
+          data-adaline-stock-nav="true"
           onClick={() => navigateWatchlist(1)}
-          disabled={navigatorSymbols.length === 0}
-          title={`Next ${navigatorWatchlist?.name ?? "watchlist"} symbol (Alt+↓)`}
+          disabled={navigatorSymbols.length === 0 || (navigatorSymbols.length === 1 && navigatorIndex >= 0)}
+          title={`Next ${navigatorWatchlist?.name ?? "watchlist"} symbol (Tab on Vela plot or Alt+↓)`}
           aria-label="Next watchlist symbol"
           style={{
             ...compactButton,
-            width: 26,
-            minWidth: 26,
+            width: 54,
+            minWidth: 54,
             height: 24,
-            padding: 0,
-            fontSize: 18,
+            padding: "0 4px",
+            fontSize: 12,
             color: navigatorSymbols.length ? "#67e8f9" : "#475569",
             opacity: navigatorSymbols.length ? 1 : 0.5,
           }}
         >
-          ›
+          Next ›
         </button>
 
         <span
@@ -449,7 +474,7 @@ export default function ChartToolbarV2({
           className="mobile-watchlist-selector"
           value={navigatorWatchlist?.id ?? activeWatchlistId}
           onChange={(event) => setActiveWatchlist(event.target.value)}
-          aria-label="Watchlist used for symbol navigation"
+          aria-label="Choose watchlist"
           title="Choose the watchlist used by the previous/next symbol buttons"
           style={{
             height: 24,
@@ -472,6 +497,20 @@ export default function ChartToolbarV2({
               {navigatorWatchlistLabel(watchlist.name)}
             </option>
           ))}
+        </select>
+        <select
+          className="vr-symbol-picker"
+          aria-label="Choose stock from selected watchlist"
+          title="Jump to a stock in this watchlist. Click the Vela plot to browse with Tab / Shift+Tab."
+          value={navigatorIndex >= 0 ? normalizedNavigatorSymbol : ""}
+          disabled={navigatorSymbols.length === 0}
+          onChange={(event) => {
+            const next = event.target.value;
+            if (navigatorSymbols.includes(next) && next !== normalizedNavigatorSymbol) onSymbolChange(next);
+          }}
+        >
+          <option value="" disabled>{navigatorSymbols.length ? "Pick stock" : "Empty list"}</option>
+          {navigatorSymbols.map((ticker) => <option key={ticker} value={ticker}>{ticker}</option>)}
         </select>
       </div>
 

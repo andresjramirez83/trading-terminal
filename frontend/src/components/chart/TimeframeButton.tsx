@@ -25,7 +25,7 @@ export default function TimeframeButton({ label, active = false, title, onClick 
   };
 
   return (
-    <button type="button" title={title} onClick={onClick} style={style}>
+    <button className="vr-timeframe" aria-pressed={active} type="button" title={title} onClick={onClick} style={style}>
       {label}
     </button>
   );

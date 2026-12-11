@@ -6,7 +6,7 @@ export default function PanelCard({
   children: React.ReactNode;
 }) {
   return (
-    <section
+    <section className="vr-analysis-card"
       style={{
         position: "relative",
         overflow: "hidden",
@@ -23,7 +23,7 @@ export default function PanelCard({
       }}
     >
       {/* Top Accent */}
-      <div
+      <div className="vr-analysis-accent"
         style={{
           position: "absolute",
           top: 0,
@@ -37,7 +37,7 @@ export default function PanelCard({
       />
 
       {/* Header */}
-      <div
+      <div className="vr-analysis-heading"
         style={{
           display: "flex",
           alignItems: "center",

@@ -231,24 +231,24 @@ export default function TradingWorkspacePanel({
   };
 
   return (
-    <div style={styles.panel}>
-      <div style={styles.header}>
+    <div className="vr-workspace" style={styles.panel}>
+      <div className="vr-trading-heading" style={styles.header}>
         <div>
-          <div style={styles.kicker}>Trading Module</div>
-          <div style={styles.title}>{safeSymbol}</div>
+          <div className="vr-kicker" style={styles.kicker}>Trading Module</div>
+          <div className="vr-symbol-title" style={styles.title}>{safeSymbol}</div>
         </div>
 
-        <div style={styles.priceBox}>
-          <div style={styles.priceLabel}>Last</div>
-          <div style={styles.price}>
+        <div className="vr-price-box" style={styles.priceBox}>
+          <div className="vr-kicker" style={styles.priceLabel}>Last</div>
+          <div className="vr-price" style={styles.price}>
             {safePrice > 0 ? `$${safePrice.toFixed(2)}` : "—"}
           </div>
         </div>
       </div>
 
       <CollapsibleCard workspace="trade" id="execution" title="Execution Hub">
-<section style={styles.statusCard}>
-        <div style={styles.modeSelector}>
+<section className="vr-execution" style={styles.statusCard}>
+        <div className="vr-segments" style={styles.modeSelector}>
           {(["paper", "live"] as const).map((mode) => {
             const active = store.executionMode === mode;
             const live = mode === "live";
@@ -256,6 +256,9 @@ export default function TradingWorkspacePanel({
             return (
               <button
                 key={mode}
+                className="vr-segment vr-mode"
+                aria-pressed={active}
+                data-mode={mode}
                 type="button"
                 onClick={() => void handleModeChange(mode)}
                 disabled={busy}
@@ -285,10 +288,10 @@ export default function TradingWorkspacePanel({
           })}
         </div>
 
-        <div style={styles.statusTop}>
+        <div className="vr-status-top" style={styles.statusTop}>
           <div>
-            <div style={styles.statusLabel}>Execution Hub</div>
-            <div style={styles.statusTitle}>
+            <div className="vr-kicker" style={styles.statusLabel}>Execution Hub</div>
+            <div className="vr-status-title" style={styles.statusTitle}>
               {busy
                 ? actionLabel
                 : hasError
@@ -337,7 +340,7 @@ export default function TradingWorkspacePanel({
           </div>
         </div>
 
-        <div style={styles.statusGrid}>
+        <div className="vr-metric-grid" style={styles.statusGrid}>
           <StatusMetric label="Connection" value={connectionLabel} />
           <StatusMetric label="Action" value={actionLabel} />
           <StatusMetric
@@ -351,15 +354,16 @@ export default function TradingWorkspacePanel({
         </div>
 
         {store.executionMessage && !store.executionError && (
-          <div style={styles.messageGood}>{store.executionMessage}</div>
+          <div className="vr-info-message" style={styles.messageGood}>{store.executionMessage}</div>
         )}
 
         {store.executionError && (
-          <div style={styles.messageBad}>{store.executionError}</div>
+          <div className="vr-error-message" style={styles.messageBad}>{store.executionError}</div>
         )}
 
         <button
           type="button"
+          className="vr-refresh"
           onClick={store.refreshTradingData}
           disabled={busy}
           style={{
@@ -376,14 +380,16 @@ export default function TradingWorkspacePanel({
       <CollapsibleCard workspace="trade" id="account" title="Account"><AccountWidget account={store.account} /></CollapsibleCard>
 
       <CollapsibleCard workspace="trade" id="orderEntry" title="Order Entry">
-<section style={styles.moduleCard}>
-        <div style={styles.tabRow}>
+<section className="vr-module" style={styles.moduleCard}>
+        <div className="vr-segments" style={styles.tabRow}>
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
 
             return (
               <button
                 key={tab.id}
+                className="vr-segment"
+                aria-pressed={active}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 style={{
@@ -487,9 +493,9 @@ export default function TradingWorkspacePanel({
 
       <CollapsibleCard workspace="trade" id="fills" title="Order Fills"><FilledOrdersWidget orders={historyStore.filledOrders} /></CollapsibleCard>
 
-      <section style={styles.practiceToggleCard}>
+      <section className="vr-practice-card" style={styles.practiceToggleCard}>
         <div>
-          <div style={styles.statusLabel}>Practice Center</div>
+          <div className="vr-kicker" style={styles.statusLabel}>Practice Center</div>
           <div style={styles.practiceToggleText}>
             {practiceCenterOpen
               ? "Practice tools are loaded."
@@ -547,7 +553,7 @@ function ModuleLoading({ label }: { label: string }) {
 
 function StatusMetric({ label, value }: { label: string; value: string }) {
   return (
-    <div style={styles.statusMetric}>
+    <div className="vr-metric" style={styles.statusMetric}>
       <span>{label}</span>
       <strong>{value}</strong>
     </div>
