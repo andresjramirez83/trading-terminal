@@ -331,7 +331,7 @@ function cleanSymbolForTradeOverlay(value: unknown): string {
 }
 
 function formatTradeOverlayPrice(value: number): string {
-  if (!Number.isFinite(value)) return "—";
+  if (!Number.isFinite(value)) return "ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â";
   return value >= 1 ? `$${value.toFixed(2)}` : `$${value.toFixed(4)}`;
 }
 
@@ -666,7 +666,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
-      title: "POC +1σ",
+      title: "POC +1ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     const pocLower1 = this.chart.addSeries(LineSeries, {
@@ -675,7 +675,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
-      title: "POC -1σ",
+      title: "POC -1ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     const pocUpper2 = this.chart.addSeries(LineSeries, {
@@ -684,7 +684,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
-      title: "POC +2σ",
+      title: "POC +2ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     const pocLower2 = this.chart.addSeries(LineSeries, {
@@ -693,7 +693,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
-      title: "POC -2σ",
+      title: "POC -2ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     const pocUpper3 = this.chart.addSeries(LineSeries, {
@@ -702,7 +702,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: true,
-      title: "P+3σ",
+      title: "P+3ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     const pocLower3 = this.chart.addSeries(LineSeries, {
@@ -711,7 +711,7 @@ export class ChartEngine {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: true,
-      title: "P-3σ",
+      title: "P-3ÃƒÆ’Ã‚ÂÃƒâ€ Ã¢â‚¬â„¢",
     });
 
     this.series = {
@@ -879,7 +879,7 @@ export class ChartEngine {
     resetButton.className = "mobile-chart-reset";
     resetButton.setAttribute("aria-label", "Reset chart view");
     resetButton.title = "Reset chart view";
-    resetButton.textContent = "↺";
+    resetButton.textContent = "ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â Ãƒâ€šÃ‚Âº";
     resetButton.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -898,7 +898,7 @@ export class ChartEngine {
         const hint = document.createElement("div");
         hint.className = "mobile-chart-gesture-hint";
         hint.textContent =
-          "Drag to pan · Pinch to zoom · Double-tap to reset · Hold for crosshair";
+          "Drag to pan ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Pinch to zoom ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Double-tap to reset ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Hold for crosshair";
         this.container.appendChild(hint);
         this.mobileGestureHint = hint;
 
@@ -1533,17 +1533,25 @@ export class ChartEngine {
     return result;
   }
 
+  private visualStudiesSuspended = false;
+  setVisualStudiesSuspended(suspended: boolean): void {
+    if (this.visualStudiesSuspended === suspended) return;
+    this.visualStudiesSuspended = suspended;
+    this.studyRenderer.setSuspended(suspended);
+    if (!suspended) { this.resize(); this.renderStudies(); }
+  }
   private renderStudies(): void {
     this.lastLiveStudyRenderAt = performance.now();
+    if (this.visualStudiesSuspended) return;
     const canonicalStructure = this.getDerivedStateAnalysis().canonicalStructure;
     this.studyRenderer.render({
       canonicalStructure,
-      classifiedLiquidity:this.getClassifiedLiquidity(canonicalStructure),
+      classifiedLiquidity: this.getClassifiedLiquidity(canonicalStructure),
       premarketTimeframe:String(this.timeframe??""),
       premarketLevels:this.externalLiquidityLevels,
       historicalBattleZones:this.historicalBattleZones,
       historicalRanges:this.historicalRanges,
-      bars:this.bars,
+      bars: this.bars,
       settings:this.chartSettings,
     });
     this.renderPocStdDevBands();
@@ -2254,7 +2262,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
       String(setup.outcome ?? "") === "target_hit_after_invalidation";
     const expPrefix = normalizedTimeframe === "5m" ? "EXP" : "5m EXP";
     badge.textContent = invalid
-      ? `${expPrefix} ${setup.grade ?? ""} · INVALID`
+      ? `${expPrefix} ${setup.grade ?? ""} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· INVALID`
       : `${expPrefix} ${setup.grade ?? ""}`;
     badge.style.position = "absolute";
     badge.style.left = `${Math.round(x)}px`;
@@ -2450,7 +2458,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
     if (entryY == null) return;
 
     makeBadge(
-      `ACTUAL ${trade.side.toUpperCase()} · ${entry.timeLabel} · ${formatTradeOverlayPrice(trade.entryPrice)}`,
+      `ACTUAL ${trade.side.toUpperCase()} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${entry.timeLabel} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${formatTradeOverlayPrice(trade.entryPrice)}`,
       entry.x,
       Number(entryY),
       "entry",
@@ -2492,7 +2500,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
       "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif";
 
     const title = document.createElement("div");
-    title.textContent = `ACTUAL TRADE ENTRY · ${entry.timeLabel}`;
+    title.textContent = `ACTUAL TRADE ENTRY ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${entry.timeLabel}`;
     title.style.color = "#fde047";
     title.style.fontSize = "11px";
     title.style.fontWeight = "900";
@@ -2528,7 +2536,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
         ? `Grade ${trade.entrySnapshot.grade}`
         : "Decision snapshot";
       const score = Number.isFinite(trade.entrySnapshot?.score)
-        ? ` · Score ${Math.round(Number(trade.entrySnapshot?.score))}/100`
+        ? ` ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Score ${Math.round(Number(trade.entrySnapshot?.score))}/100`
         : "";
       snapshot.textContent = `${grade}${score}`;
       infoCard.appendChild(snapshot);
@@ -2558,7 +2566,7 @@ setMarketContext(symbol?: string, timeframe?: string): void {
         this.series.candles.priceToCoordinate(Number(trade.exitPrice));
       if (exitY != null) {
         makeBadge(
-          `ACTUAL EXIT · ${exit.timeLabel} · ${formatTradeOverlayPrice(Number(trade.exitPrice))}`,
+          `ACTUAL EXIT ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${exit.timeLabel} ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ${formatTradeOverlayPrice(Number(trade.exitPrice))}`,
           exit.x,
           Number(exitY),
           "exit",

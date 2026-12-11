@@ -32,6 +32,8 @@ import { switchExecutionMode } from "../../trading/execution/router/ExecutionPro
 import { useActiveSymbol } from "./ActiveSymbolContext";
 import ChartToolbarV2 from "./ChartToolbarV2";
 import ChartViewport from "./ChartViewport";
+import VelaViewport from "./vela/VelaViewport";
+import { VelaFeed } from "./vela/VelaFeed";
 import LeftDrawingBar from "./LeftDrawingBar";
 import RightInfoPanel from "./RightInfoPanel";
 import MobileChartWorkspace from "../mobile/MobileChartWorkspace";
@@ -406,6 +408,13 @@ function getHistoricalRequest(timeframe: string): {
 
 function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const velaFeedRef = useRef<VelaFeed | null>(null);
+  if (!velaFeedRef.current) velaFeedRef.current = new VelaFeed();
+  const velaFeed = velaFeedRef.current;
+  const [velaSelected, setVelaSelected] = useState(() => {
+    try { return localStorage.getItem("adaline.vela.renderer") === "1" || (import.meta.env.DEV && localStorage.getItem("adaline.vela.renderer") !== "0"); } catch { return false; }
+  });
+  const [velaFailure, setVelaFailure] = useState("");
   const engineRef = useRef<ChartEngine | null>(null);
   // Remember which symbol currently owns the chart's visible time window.
   // Do not carry the viewport across symbols or between replay and live mode.
@@ -2380,6 +2389,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         const engine = engineRef.current;
         if (!engine) return;
 
+        velaFeed.reset(symbol,timeframe);
         setCrosshairInfo(null);
         setChartState(null);
         chartIntelligenceBridgeRef.current?.reset();
@@ -2476,6 +2486,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           if (latest && latest.symbol === symbol && latest.timeframe === timeframe) {
             engine.updateBar(latest.bar);
           }
+          velaFeed.history(symbol,timeframe,engine.getBars());
           drawingEngineRef.current?.setWorkspace(symbol, timeframe);
           marketObjectDrawingBridgeRef.current?.setWorkspace({ symbol, timeframe });
           tradeEngineRef.current?.setWorkspace({ symbol, timeframe });
@@ -2541,6 +2552,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
                 const fifteen=histories.find(h=>h.timeframe==="15m"&&!h.error);
                 const historicalRanges=hourly&&fifteen?detectHistoricalRanges(hourly.bars.map(x=>x.bar),fifteen.bars.map(x=>x.bar),asOf):[];
                 engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones,historicalRanges);
+                velaFeed.updateContext(symbol,timeframe,{levels,historicalBattleZones,historicalRanges});
                 commitChartState(engine,"liquidity-context-refreshed");
               }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
             };
@@ -2609,6 +2621,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
 
       if (marketDataMode !== "live") {
         engine.setVwap3SetupOverlay(null);
+        velaFeed.updateContext(symbol,timeframe,{vwap3:null});
         return;
       }
 
@@ -2640,10 +2653,11 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
 
         if (!setup) {
           engine.setVwap3SetupOverlay(null);
+          velaFeed.updateContext(symbol,timeframe,{vwap3:null});
           return;
         }
 
-        engine.setVwap3SetupOverlay({
+        const vwap3Overlay={
           symbol: String(setup.symbol ?? symbol).toUpperCase(),
           setupKey: String(setup.setup_key ?? ""),
           grade: String(setup.grade ?? ""),
@@ -2657,7 +2671,9 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           targetPrice: Number(setup.target_price ?? setup.frozen_target ?? setup.freeze_upper_3std ?? 0) || undefined,
           currentScore: Number(setup.current_score ?? setup.score ?? 0),
           scoreAtFreeze: Number(setup.score_at_freeze ?? setup.original_score ?? 0),
-        });
+        };
+        engine.setVwap3SetupOverlay(vwap3Overlay);
+        velaFeed.updateContext(symbol,timeframe,{vwap3:vwap3Overlay});
       } catch (error) {
         if (!cancelled) {
           console.warn("[vwap3-chart-overlay] refresh failed", error);
@@ -2695,6 +2711,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         latestLiveBarRef.current = { symbol, timeframe, bar };
         engine.setMarketContext(symbol, timeframe);
         engine.updateBar(bar);
+        velaFeed.tick(symbol,timeframe,bar);
         commitLiveChartState(engine);
 
         setCrosshairInfo((current) => current ?? engine.getLastBarInfo());
@@ -2726,7 +2743,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (isTypingTarget(event.target)) return;
+      if (isTypingTarget(event.target) || document.querySelector('[data-adaline-vela="true"]')) return;
 
       if (event.key === "Escape") {
         positionOverlayRef.current?.cancelDrag();
@@ -2772,6 +2789,16 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   function handleFxAnalysisToolChange(tool: FxAnalysisToolId) {
     setFxAnalysisTool((current) => (current === tool ? "none" : tool));
     setDrawingTool("cursor");
+  }
+
+  const velaActive = velaSelected && marketDataMode === "live" && !mobileChartTradeActive;
+  useEffect(() => {
+    if (velaActive) positionOverlayRef.current?.cancelDrag();
+    engineRef.current?.setVisualStudiesSuspended(velaActive);
+  }, [velaActive]);
+  function chooseVela(enabled:boolean) {
+    setVelaFailure("");setVelaSelected(enabled);
+    try { localStorage.setItem("adaline.vela.renderer", enabled ? "1" : "0"); } catch {}
   }
 
   const settingsMode: SettingsMode =
@@ -2855,7 +2882,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           overflow: "hidden",
         }}
       >
-        <LeftDrawingBar
+        {!velaActive && <LeftDrawingBar
           activeTool={drawingTool}
           activeAnalysisTool={fxAnalysisTool}
           settingsOpen={settingsOpen}
@@ -2866,9 +2893,21 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
           onAnalysisToolChange={handleFxAnalysisToolChange}
           onClear={handleClearDrawings}
           onToggleSettings={() => setSettingsOpen((open) => !open)}
-        />
+        />}
 
-        <ChartViewport ref={containerRef} liveStatus={liveStatus} />
+        <div style={{flex:1,minWidth:0,minHeight:0,display:"flex",flexDirection:"column",position:"relative",overflow:"hidden"}}>
+          <div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
+            <button type="button" onClick={()=>chooseVela(!velaActive)} disabled={marketDataMode!=="live"||mobileChartTradeActive} title={velaActive?"Use existing verified chart order, stop and target controls":"Return to Vela chart"} style={{color:velaActive?"#e2e8f0":"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>{velaActive?"Order controls":"Return to Vela"}</button>
+            {!velaActive&&<span style={{color:"#94a3b8"}}>Existing order tools / fallback</span>}
+            {velaFailure&&<span role="alert" style={{color:"#fbbf24"}}>{velaFailure}</span>}
+          </div>
+          <div style={{flex:1,minWidth:0,minHeight:0,position:"relative"}}>
+            <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
+              <ChartViewport ref={containerRef} liveStatus={liveStatus} />
+            </div>
+            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} feed={velaFeed} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
+          </div>
+        </div>
 
         <RightInfoPanel
           symbol={symbol}

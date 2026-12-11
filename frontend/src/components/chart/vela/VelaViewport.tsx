@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from "react";
+import type { StudyVisibility, CleanBar } from "../ChartTypes";
+import type { PaintItem } from "./VelaStudyModel";
+import { VelaFeed, type VelaBar } from "./VelaFeed";
+import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
+
+type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;onFailure:(message:string)=>void};
+const OVERLAY="adaline.studies.v1";
+// Automatic analysis drawings (and any future order overlay) are not user drawings.
+const isProtectedDrawing=(d:any)=>d?.type===OVERLAY||String(d?.type??"").startsWith("adaline.orders.");
+const repeatTool=(id:unknown)=>ADALINE_TOOLS.some(t=>t.id===id&&t.fx!==null);
+const isFiniteId=(id:unknown):id is string=>typeof id==="string"&&id.length>0;
+// Keep Vela in charge of actual navigation, including the native price scale.
+const freePanGesture=(e:MouseEvent)=>!e.shiftKey&&(e.button===0||e.button===1);
+let registered=false;
+function setupOverlay(defineDrawing: (definition:any)=>unknown){
+ if(registered)return;
+ registerAdalineTools(defineDrawing);
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[]},shapes:(c:any)=>{
+   const out:any[]=[];
+   const items=c.props.items as PaintItem[]|undefined;
+   if(!items)return out;
+   for(const item of items){
+     if(item.kind==="path"){const pts=(item.points??[]).map(([t,p])=>[c.x(t),c.y(p)]).filter(p=>p.every(Number.isFinite));if(pts.length<2)continue;out.push({kind:"path",points:pts,closed:!!item.fill,fill:item.fill,stroke:{color:item.color,width:1},hit:false});if(item.label)out.push({kind:"text",at:pts[0],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});continue;}
+     const x=c.x(item.t),y=c.y(item.p);if(!Number.isFinite(x)||!Number.isFinite(y))continue;
+     const x2=item.extend&&item.kind==="box"?c.width:item.t2==null?x:c.x(item.t2),y2=item.p2==null?y:c.y(item.p2);
+     if(item.kind==="text") {out.push({kind:"text",at:[x,y],text:item.label??"",color:item.color,size:10,align:"center",baseline:"bottom",hit:false,front:true});continue;}
+     if(!Number.isFinite(x2)||!Number.isFinite(y2))continue;
+     const stroke={color:item.color,width:1,dash:item.dashed?"dashed":"solid"};
+     if(item.kind==="box")out.push({kind:"rect",from:[x,y],to:[Math.max(x+1,x2),y2],fill:item.fill,stroke,hit:false});
+     else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
+     if(item.label)out.push({kind:"text",at:[x+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
+   }
+   return out;
+ }});
+ registered=true;
+}
+export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure}:Props){
+ const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
+ const [status,setStatus]=useState("Loading Vela…");
+ const [toolsOpen,setToolsOpen]=useState(false);
+ const [toolReady,setToolReady]=useState(false);
+ const toolRef=useRef<((id:string)=>void)|null>(null);
+ const [activeTool,setActiveTool]=useState<string|null>(null);
+ const [selectedCount,setSelectedCount]=useState(0);
+ const [freePan,setFreePan]=useState(true);
+ const freePanRef=useRef(true);
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{visibilityRef.current=visibility;refreshRef.current?.();},[visibility]);
+ useEffect(()=>{failureRef.current=onFailure;},[onFailure]);
+ useEffect(()=>{
+   let dead=false, ready=false, workspace:any=null, chart:any=null, worker:Worker|null=null, offFeed:(()=>void)|null=null, resize:ResizeObserver|null=null, saveTimer:number|undefined, timer:number|undefined, workTimer:number|undefined;
+   let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
+   let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
+   setToolReady(false);setActiveTool(null);setSelectedCount(0);
+   const savedKey=`adaline.vela.drawings.v1.${symbol}`;
+   const disposers:(()=>void)[]=[];
+   const report=(message:string)=>{if(!dead)setStatus(message);};
+   const fail=(message:string)=>{if(!dead){report(message);failureRef.current(message);}};
+   const persist=()=>{if(!chart||!ready)return;try{const doc=chart.drawings.toJSON();if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d)&&d.id!==overlayId);localStorage.setItem(savedKey,JSON.stringify(doc));}}catch(e){console.warn("[Vela drawing save]",e);}};
+   const scheduleSave=()=>{window.clearTimeout(saveTimer);saveTimer=window.setTimeout(persist,300);};
+   const paint=()=>{
+     if(!ready||dead||!chart||overlayPainting)return false;
+     overlayPainting=true;
+     try {
+       const bars=feed.snapshot(symbol,timeframe), first=bars[0];if(!first)return false;
+       const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
+       overlayId=existing?.id;
+       if(!overlayId){
+         const d=chart.drawings.add(OVERLAY,{paneId:"price",anchors:[{time:first.time,price:first.close}],props:{items:latest}});
+         if(!d)throw Error("Adaline overlay could not mount");overlayId=d.id;chart.drawings.lock(d.id);
+       }else chart.drawings.update(overlayId,{props:{items:latest}});
+     return true;
+     }catch(e){report(`Vela chart ready • custom overlay unavailable: ${String(e)}`);return false;}
+     finally{overlayPainting=false;}
+   };
+   // Native "remove all drawings" also removes locked objects. Repair only the
+   // automatic overlay, once after the synchronous drawing transaction ends.
+   const repairOverlay=()=>{
+     if(repairQueued||dead||!ready||overlayPainting)return;
+     repairQueued=true;
+     queueMicrotask(()=>{repairQueued=false;if(dead||!ready||!chart)return;
+       const found=chart.drawings.all().find((d:any)=>d.type===OVERLAY);
+       if(!found)paint();else if(found.id!==overlayId){overlayId=found.id;paint();}
+     });
+   };
+   const updateSelection=(ids:unknown[])=>{
+     const allowed=new Set(chart.drawings.all().filter((d:any)=>!isProtectedDrawing(d)).map((d:any)=>d.id));
+     selectedIds=ids.filter(isFiniteId).filter(id=>allowed.has(id));
+     if(!dead)setSelectedCount(selectedIds.length);
+   };
+   const syncTool=()=>{
+     const id=chart.drawings.getTool?.()??null;
+     if(!dead)setActiveTool(typeof id==="string"?id:null);
+     if(repeatTool(id)&&chart.drawings.getStayMode?.()!==true)chart.drawings.setStayMode?.(true);
+   };
+   const rendererSet=(key:string,value:unknown)=>{
+     const renderer=chart?.renderer;
+     if(typeof renderer?.set!=="function"||(typeof renderer.supports==="function"&&!renderer.supports(key)))return false;
+     renderer.set(key,value);return true;
+   };
+   const action=(id:string)=>{
+     if(dead||!ready||!chart)return;
+     try{
+       const drawings=chart.drawings;
+       if(id==="clear-all"||id==="clear-selected"){
+         const selected=new Set(selectedIds);
+         const ids:string[]=drawings.all().filter((d:any)=>!isProtectedDrawing(d)&&(id==="clear-all"||selected.has(d.id))).map((d:any)=>d.id).filter(isFiniteId);
+         if(ids.length){
+           if(typeof drawings.removeMany==="function")drawings.removeMany(ids);
+           else for(const item of ids)drawings.remove(item);
+           updateSelection([]);persist();repairOverlay();
+         }
+         return;
+       }
+       if(id==="cursor"){drawings.setTool(null);drawings.setStayMode?.(false);syncTool();return;}
+       if(id==="undo"){drawings.undo?.();repairOverlay();return;}
+       if(id==="reset-view"){
+         rendererSet("autoScale",true);
+         if(typeof chart.setVisibleRangePreset==="function")chart.setVisibleRangePreset("ALL");
+         else{const bars=feed.snapshot(symbol,timeframe);if(bars.length>1)chart.setVisibleRange?.({from:bars[0].time,to:bars.at(-1)!.time});}
+         return;
+       }
+       if(id==="auto-scale"){rendererSet("autoScale",true);return;}
+       if(id==="free-pan"){
+         const next=!freePanRef.current;
+         if(rendererSet("freePan",next?freePanGesture:false)){freePanRef.current=next;setFreePan(next);}
+         else report("Free pan unavailable in this Vela renderer");
+         return;
+       }
+       if(!ADALINE_TOOLS.some(t=>t.id===id))return;
+       if(repeatTool(id))drawings.setStayMode?.(true);
+       else drawings.setStayMode?.(false);
+       drawings.setTool(id);syncTool();
+     }catch(e){report(`Vela tool error: ${String(e)}`);}
+   };
+   const run=()=>{
+     if(dead||!ready||!worker)return;
+     const data=feed.snapshot(symbol,timeframe).slice(-1000);if(data.length<3)return;
+     const v=visibilityRef.current;
+     const context=feed.context(symbol,timeframe);
+     const key=JSON.stringify([data[0].time,data.at(-2)?.time,data.length,v,context.version]);
+     if(key===lastKey)return;
+     if(running){queued=true;return;}
+     running=true;lastKey=key;const id=++job;
+     const bars=data.map(b=>({...b,time:b.time/1000 as CleanBar["time"]}));
+     worker.postMessage({id,bars,visibility:v,timeframe,context:context.data});
+     workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
+   };
+   const handles=new Map<string,any>();
+   const syncIndicators=()=>{
+     if(!chart||!ready||dead)return;
+     const v=visibilityRef.current;
+     for(const [key,enabled,type,inputs] of [["ema9",v.ema9,"moving-average",{maType:"EMA",length:9}],["ema20",v.ema20,"moving-average",{maType:"EMA",length:20}],["ema50",v.ema50,"moving-average",{maType:"EMA",length:50}],["vwap",v.vwap,"vwap",{}],["volume",v.volume,"volume",{}]] as const){
+       try{let h=handles.get(key);if(h&&!chart.indicators().some((i:any)=>i.id===h.id)){handles.delete(key);h=undefined;}if(enabled&&!h){h=chart.addNativeIndicator(type,{id:`adaline.${key}`,inputs});handles.set(key,h);}if(h&&h.visible!==enabled)h.setVisible(enabled);}catch(e){console.warn("[Vela indicator]",key,e);}
+     }
+   };
+   refreshRef.current=()=>{syncIndicators();run();};
+   const boot=async()=>{
+     try{
+       const [{VelaWorkspace},{defineDrawing}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
+       if(dead||!host.current)return;setupOverlay(defineDrawing as unknown as (definition:any)=>unknown);
+       const normalize=(tf:string)=>{const raw=String(tf);const lower=raw.toLowerCase();if(raw==="1M"||lower==="1mo")return "1mo";const m=lower.match(/^(\d+)([mhdw]?)$/);if(!m)return lower;return String(Number(m[1])*(({m:1,h:60,d:1440,w:10080} as Record<string,number>)[m[2]||"m"]??1));};
+       const matches=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)===symbol.toUpperCase()&&normalize(tf)===normalize(timeframe);
+       const provider={getBars(ticker:string,tf:string,range:{from?:number;to?:number;limit?:number}={}){
+         if(!matches(ticker,tf))return Promise.resolve([]);
+         const get=()=>feed.snapshot(symbol,timeframe).filter(b=>b.time>=(range.from??0)&&b.time<=(range.to??Infinity)).slice(-Math.max(1,range.limit??1500));
+         const existing=feed.snapshot(symbol,timeframe);if(existing.length)return Promise.resolve(get());
+         return new Promise<VelaBar[]>(resolve=>{let done=false;let stop:()=>void=()=>{};const finish=()=>{if(done)return;done=true;stop();window.clearTimeout(wait);resolve(dead?[]:get());};const wait=window.setTimeout(finish,12000);stop=feed.subscribe(symbol,timeframe,(kind)=>{if(kind==="history")finish();});disposers.push(finish);});
+       },subscribe(ticker:string,tf:string,onBar:(bar:VelaBar)=>void){if(!matches(ticker,tf))return ()=>{};return feed.subscribe(symbol,timeframe,(kind,b)=>{if(!dead&&kind==="bar"&&b)onBar(b);});}};
+       workspace=new VelaWorkspace(host.current,{layout:false,symbol:`ALPACA:${symbol}`,timeframe,theme:"dark",bars:1000,live:true,session:"extended",volume:false,nativeBackend:"auto",freePan:freePanRef.current?freePanGesture:false,drawings:true,providers:{alpaca:()=>provider},timezone:"America/Los_Angeles",persist:false,topbar:{left:["style","indicators","undo-redo"],right:["panels","screenshot"]}} as any);
+       chart=workspace.chart;
+       if(!chart)throw Error("Vela workspace has no active chart");
+       // A market change from Vela must never desynchronize the right-hand trading cards.
+       disposers.push(chart.on("market:changed",(e:any)=>{if(e.symbol&&!matches(String(e.symbol),String(e.timeframe)))fail("Select symbol/timeframe using Adaline's top toolbar");}));
+       disposers.push(chart.on("load:end",(e:any)=>{if(e.bars===0&&!dead)fail("Vela did not receive matching market data");}));
+       timer=window.setTimeout(()=>{if(!ready)fail("Vela startup timed out");},18000);
+       await chart.ready();if(dead)return;window.clearTimeout(timer);
+       if(!feed.snapshot(symbol,timeframe).length)throw Error("No matching Alpaca history");
+       if(!chart.drawings.supported)throw Error("Vela drawing tools unavailable");
+       ready=true;
+       toolRef.current=action;
+       rendererSet("freePan",freePanRef.current?freePanGesture:false);
+       rendererSet("zoomAnchor","cursor");
+       setToolReady(true);
+       try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
+       for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
+         disposers.push(chart.on(event,(e:any)=>{
+           if(overlayPainting)return;
+           if(e?.id===overlayId&&event!=="drawing:removed")return;
+           scheduleSave();repairOverlay();
+           if(event==="drawing:removed"||event==="drawing:history"||event==="drawing:replaced")updateSelection(selectedIds);
+         }));
+       }
+       disposers.push(chart.on("drawing:selected",(e:any)=>updateSelection(Array.isArray(e?.ids)?e.ids:[e?.id])));
+       disposers.push(chart.on("drawing:tool",syncTool));
+       syncTool();
+       resize=new ResizeObserver(()=>{if(!dead)chart?.resize();});if(host.current)resize.observe(host.current);
+       offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;if(kind==="history"){persist();setRevision(x=>x+1);}else run();});
+       worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
+       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
+       worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
+       report(`Vela • ${symbol} ${timeframe}`);syncIndicators();run();
+     }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
+   };
+   void boot();
+   return()=>{persist();dead=true;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+ },[symbol,timeframe,feed,revision]);
+ const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
+ const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
+ return <div data-adaline-vela="true" style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",background:"#101318",minHeight:0}}>
+   <div style={{position:"absolute",top:8,left:240,zIndex:20}}>
+     <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>setToolsOpen(x=>!x)} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
+     {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
+       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>DRAWING TOOLS</div>
+       {ADALINE_TOOLS.map(tool=><button type="button" key={tool.id} onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction(tool.id)} style={{...buttonStyle,color:activeTool===tool.id?"#5eead4":"#e2e8f0"}}>{tool.label}{tool.fx!==null?" · repeat":""}</button>)}
+       <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("cursor")} style={buttonStyle}>Cursor / stop drawing</button>
+       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>MANAGE DRAWINGS</div>
+       <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("clear-selected")} disabled={!selectedCount} style={{...buttonStyle,opacity:selectedCount?1:0.45}}>Delete selected{selectedCount?` (${selectedCount})`:""}</button>
+       <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("clear-all")} style={{...buttonStyle,color:"#fca5a5"}}>Clear all manual drawings</button>
+       <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("undo")} style={buttonStyle}>Undo drawing change</button>
+       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>NAVIGATION</div>
+       <button type="button" onClick={()=>menuAction("free-pan")} style={buttonStyle}>Free pan: {freePan?"ON":"OFF"}</button>
+       <button type="button" onClick={()=>menuAction("auto-scale")} style={buttonStyle}>Auto-scale price</button>
+       <button type="button" onClick={()=>menuAction("reset-view")} style={buttonStyle}>Fit all loaded candles</button>
+     </div>}
+   </div>
+   <div ref={host} style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}/>
+   <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Order controls for live chart orders</div>
+ </div>;
+}

@@ -1,7 +1,7 @@
 import type {CleanBar} from "../ChartTypes";
 import type {buildCanonicalStructureSnapshot} from "./StructureStudy";
 export interface BattleFlag {index:number;confirmationIndex:number;side:"bull"|"bear";referencePrice:number;wickPrice:number;kind:"capture"|"sweep"|"developing-sweep";}
-export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):BattleFlag[]{
+export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,structuralTakeovers=false):BattleFlag[]{
  const eps=1e-9,last=Math.min(bars.length-1,snapshot.asOfIndex);
  const flags=new Map<number,BattleFlag>();
  const add=(f:BattleFlag)=>{const anchor=points.find(p=>p.index===f.index);if(!anchor)return;f={...f,confirmationIndex:Math.max(f.confirmationIndex,anchor.confirmationIndex)};if(f.confirmationIndex>last)return;const old=flags.get(f.index);if(!old||(old.side==="bull"&&f.side==="bear")||(old.side===f.side&&f.referencePrice>old.referencePrice))flags.set(f.index,f);};
@@ -26,12 +26,12 @@ export function detectBattleFlags(bars:readonly CleanBar[],snapshot:ReturnType<t
   if(prev.close<=prev.open||prev.close<=bars[k].high+eps||b.high<=prev.high+eps||b.close>=prev.high-eps)continue;
   add({index:i,confirmationIndex:p.confirmationIndex,side:"bear",referencePrice:prev.high,wickPrice:b.high,kind:"developing-sweep"});
  }
- return [...flags.values()].sort((a,b)=>a.index-b.index);
+ if(structuralTakeovers){const turns=snapshot.breaks.filter(e=>e.layer==="major"&&e.label==="mCHoCH"&&e.index<=last).sort((a,b)=>a.index-b.index);for(const e of turns.filter(e=>e.side==="low")){const start=turns.filter(x=>x.side==="high"&&x.index<e.index).at(-1)?.index??-1;const p=points.filter(x=>x.index>=start&&x.index<e.index&&x.confirmationIndex<=e.index).sort((a,b)=>b.wickPrice-a.wickPrice||b.index-a.index)[0];if(p&&flags.get(p.index)?.side!=="bear")add({index:p.index,confirmationIndex:e.index,side:"bear",referencePrice:p.wickPrice,wickPrice:p.wickPrice,kind:"capture"});}}return [...flags.values()].sort((a,b)=>a.index-b.index);
 }
 
-export function detectBattleOwnershipFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):BattleFlag[]{
+export function detectBattleOwnershipFlags(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,structuralTakeovers=false):BattleFlag[]{
  const last=Math.min(bars.length-1,snapshot.asOfIndex),eps=1e-9;
- const events=detectBattleFlags(bars,snapshot);
+ const events=detectBattleFlags(bars,snapshot,structuralTakeovers);
  const result=new Map<number,BattleFlag>();
  for(const p of snapshot.confirmedPoints){
   if(p.layer!=="major"||p.side!=="high"||!["TH","mH","mHH","mLH"].includes(p.label)||p.confirmationIndex>last||!bars[p.index])continue;

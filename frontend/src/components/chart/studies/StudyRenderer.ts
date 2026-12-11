@@ -468,7 +468,7 @@ function createDemandZoneElement(
     !zone.active || zone.status === "invalidated";
   /**
    * Keep historical zones visibly shaded after invalidation. The dashed
-   * border and DZ× label show that the zone failed, while the original demand
+   * border and DZÃ— label show that the zone failed, while the original demand
    * color preserves where the setup existed.
    */
   // Keep automatic demand zones visually distinct from bullish FVGs.
@@ -485,8 +485,8 @@ function createDemandZoneElement(
   const height = Math.max(2, bottomY - topY);
   const label = invalidated
     ? continuation
-      ? "DZ×"
-      : "R-DZ×"
+      ? "DZÃ—"
+      : "R-DZÃ—"
     : continuation
       ? "DZ"
       : "R-DZ";
@@ -578,7 +578,7 @@ export class StudyRenderer {
     if(this.battleFlagsVisible===visible)return;
     this.battleFlagsVisible=visible;
     this.battleFlags=visible&&this.battlefieldStudiesActive&&this.latestContext&&this.canonicalStructure
-      ?detectBattleOwnershipFlags(this.latestContext.bars,this.canonicalStructure):[];
+      ?detectBattleOwnershipFlags(this.latestContext.bars,this.canonicalStructure,Boolean(this.latestContext.experimentalLiquidityProvider)):[];
     this.scheduleOverlayRender();
   }
   private flankDefenseVisible=false;
@@ -586,7 +586,7 @@ export class StudyRenderer {
   setFlankDefenseVisible(visible:boolean):void {
     if(this.flankDefenseVisible===visible)return;
     this.flankDefenseVisible=visible;
-    this.flankBattles=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure):[];
+    this.flankBattles=visible&&this.battlefieldContextActive&&this.latestContext&&this.canonicalStructure?detectFlankDefenses(this.latestContext.bars,this.canonicalStructure,Boolean(this.latestContext.experimentalLiquidityProvider),this.latestContext.experimentalLiquidityProvider):[];
     this.scheduleOverlayRender();
   }
   private historicalRangeVisible=false;
@@ -643,8 +643,8 @@ export class StudyRenderer {
     this.battlefieldContextActive=["1m","1min"].includes(String(context.premarketTimeframe??"").trim().toLowerCase());
     this.battleZones=this.battleZonesVisible&&this.battlefieldStudiesActive?detectBattleZones(context.bars):[];
     this.canonicalStructure = context.canonicalStructure ?? buildCanonicalStructureSnapshot(context.bars);
-    this.flankBattles=this.flankDefenseVisible&&this.battlefieldContextActive?detectFlankDefenses(context.bars,this.canonicalStructure):[];
-    this.battleFlags=this.battleFlagsVisible&&this.battlefieldStudiesActive?detectBattleOwnershipFlags(context.bars,this.canonicalStructure):[];
+    this.flankBattles=this.flankDefenseVisible&&this.battlefieldContextActive?detectFlankDefenses(context.bars,this.canonicalStructure,Boolean(context.experimentalLiquidityProvider),context.experimentalLiquidityProvider):[];
+    this.battleFlags=this.battleFlagsVisible&&this.battlefieldStudiesActive?detectBattleOwnershipFlags(context.bars,this.canonicalStructure,Boolean(context.experimentalLiquidityProvider)):[];
     this.roundedPatterns = new URLSearchParams(window.location.search).get("roundedPatterns")==="off" ? [] : detectRoundedPatterns(context.bars,true);
     this.reversalPatterns = new URLSearchParams(window.location.search).get("reversalPatterns") === "off" ? [] : detectReversalPatterns(context.bars);
 
@@ -770,7 +770,18 @@ export class StudyRenderer {
     this.scheduleOverlayRender();
   }
 
+  private suspended = false;
+  setSuspended(value: boolean): void {
+    this.suspended = value;
+    if (value && this.renderFrame != null) {
+      window.cancelAnimationFrame(this.renderFrame);
+      this.renderFrame = null;
+    }
+    if (value) this.clear();
+  }
+
   scheduleOverlayRender(): void {
+    if (this.suspended) return;
     if (this.renderFrame != null) return;
 
     this.renderFrame = window.requestAnimationFrame(() => {

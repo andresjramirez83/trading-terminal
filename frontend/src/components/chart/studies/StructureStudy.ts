@@ -1146,9 +1146,9 @@ export function buildStructureStudyLines(bars: CleanBar[], settingsInput?: Parti
   }));
 }
 
-export function buildCanonicalStructureSnapshot(bars:CleanBar[],settingsInput?:Partial<StructureStudySettings>){
+export function buildCanonicalStructureSnapshot(bars:CleanBar[],settingsInput?:Partial<StructureStudySettings>,canonicalLines?:readonly StructureStudyLine[]){
   const settings=normalizeStructureStudySettings(settingsInput);
-  const lines=buildCanonicalStructureLines(bars,settings);
+  const lines=canonicalLines?[...canonicalLines]:buildCanonicalStructureLines(bars,settings);
   const indices=new Map(bars.map((bar,index)=>[Number(bar.time),index] as const));
   const isBreak=(line:StructureStudyLine)=>line.label.endsWith("BOS")||line.label.endsWith("CHoCH")||line.label.endsWith(" Break");
   const points=lines.filter(line=>!isBreak(line)).flatMap(line=>{
@@ -1166,6 +1166,8 @@ export function buildCanonicalStructureSnapshot(bars:CleanBar[],settingsInput?:P
   });
   return {lines,points,confirmedPoints:points.filter(p=>!p.pending),pendingPoints:points.filter(p=>p.pending),breaks,asOfIndex:bars.length-2};
 }
+
+export function sliceCanonicalStructureSnapshot(bars:CleanBar[],full:ReturnType<typeof buildCanonicalStructureSnapshot>){if(bars.length-2>full.asOfIndex)throw Error("Snapshot cutoff exceeds source");const cutoff=Number(bars[bars.length-2]?.time??0);return buildCanonicalStructureSnapshot(bars,undefined,full.lines.filter(l=>!l.pending&&Number(l.confirmationTime)<=cutoff));}
 
 export function summarizeCanonicalMarketStructure(snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>){
   const points=snapshot.confirmedPoints.filter(p=>p.layer==="external" && p.confirmationIndex<=snapshot.asOfIndex).sort((a,b)=>a.index-b.index);

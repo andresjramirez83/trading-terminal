@@ -18,7 +18,7 @@ export type StudyMarkerPoint = {
   dotSize?: number;
 };
 
-export type StudyRenderContext = {
+export type StudyRenderContext = { experimentalLiquidityProvider?:typeof import("../analysis/LiquiditySweepEngine").buildChartLiquidityBlocks;
   historicalBattleZones?:readonly import("./BattleZonesStudy").HistoricalBattleZone[];
   historicalRanges?:readonly import("./HistoricalRangeStudy").HistoricalRange[];
   classifiedLiquidity?:ClassifiedLiquidityAnalysis|null;

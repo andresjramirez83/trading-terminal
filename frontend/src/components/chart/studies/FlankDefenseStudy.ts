@@ -1,6 +1,6 @@
 import {detectBattleZones} from "./BattleZonesStudy";
 import type {CleanBar} from "../ChartTypes";
-import {buildCanonicalStructureSnapshot} from "./StructureStudy";
+import {buildCanonicalStructureSnapshot,sliceCanonicalStructureSnapshot} from "./StructureStudy";
 import {buildChartLiquidityBlocks} from "../analysis/LiquiditySweepEngine";
 import {detectBattleFlags} from "./BattleFlagsStudy";
 export interface DefenseBoundary {price:number;sourceTime:number;knownIndex:number;breachIndex?:number;}
@@ -14,9 +14,9 @@ export type BattlefieldState="standby"|"defending"|"awaiting-response"|"weak-res
 export interface BattlefieldDecision {nextAlamoPrice?:number;flankAlamoPrice?:number;index:number;state:BattlefieldState;flankNumber?:number;strikeIndex?:number;objectivePrice?:number;alamoLost:boolean;recaptured:number;}
 export interface FlankSweepReclaim {battleKnownIndex?:number;flankNumber:number;sweepIndex:number;sweepLow:number;battlePrice?:number;confirmationIndex?:number;target?:number;endIndex?:number;status:"waiting"|"confirmed"|"dead"|"target-reached"|"no-battle-zone"|"no-red-target"|"outside-flank";}
 export interface FlankBattle {alamos:DefenseBoundary[];sweepReclaims:FlankSweepReclaim[];decisions:BattlefieldDecision[];territory:FlankTerritory[];responses:StrikeResponse[];alamo?:DefenseBoundary;events:FlankEvent[];flagIndex:number;confirmationIndex:number;wickPrice:number;baseline:number;endIndex?:number;flanks:FlankDefense[];}
-export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):FlankBattle[]{
+export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,useProvidedHistory=false,liquidityProvider:typeof buildChartLiquidityBlocks=buildChartLiquidityBlocks):FlankBattle[]{
  const eps=1e-9,last=Math.min(bars.length-2,snapshot.asOfIndex),battles:FlankBattle[]=[];
- const flags=detectBattleFlags(bars,snapshot).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
+ const flags=detectBattleFlags(bars,snapshot,useProvidedHistory).filter(f=>f.side==="bear"&&f.confirmationIndex<=last).sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
  for(const flag of flags){
   const previous=battles[battles.length-1];if(previous&&(previous.endIndex===undefined||flag.confirmationIndex<=previous.endIndex))continue;
   const prior=bars.slice(0,flag.index).filter(b=>b.volume>0).slice(-20);if(prior.length<20)continue;
@@ -24,9 +24,9 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   const prefix=bars.slice(0,flag.confirmationIndex+1),tail=prefix[prefix.length-1];
   const interval=Math.max(1,Number(tail.time)-Number(prefix[prefix.length-2].time));
   prefix.push({...tail,time:(Number(tail.time)+interval) as CleanBar["time"],open:tail.close,high:tail.close,low:tail.close,volume:0});
-  const ps=buildCanonicalStructureSnapshot(prefix);
-  if(!detectBattleFlags(prefix,ps).some(f=>f.side==="bear"&&f.index===flag.index&&f.confirmationIndex<=flag.confirmationIndex))continue;
-  const blocks=buildChartLiquidityBlocks(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
+  const ps=useProvidedHistory?sliceCanonicalStructureSnapshot(prefix,snapshot):buildCanonicalStructureSnapshot(prefix);
+  if(!detectBattleFlags(prefix,ps,useProvidedHistory).some(f=>f.side==="bear"&&f.index===flag.index&&f.confirmationIndex<=flag.confirmationIndex))continue;
+  const blocks=liquidityProvider(prefix,ps).filter(b=>b.side==="sell-side"&&b.legRole==="origin"&&b.zoneLow!==undefined&&b.zoneHigh!==undefined&&b.zoneHigh<flag.wickPrice&&Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex)<=flag.confirmationIndex&&(b.zoneEndIndex==null||b.zoneEndIndex>flag.confirmationIndex)).sort((a,b)=>b.zoneHigh!-a.zoneHigh!);
   const flanks:FlankDefense[]=[];
   for(const b of blocks){const low=b.zoneLow!,high=b.zoneHigh!;if(flanks.some(f=>low>=f.low-eps&&high<=f.high+eps))continue;if(bars[flag.confirmationIndex].close<low-eps)continue;flanks.push({number:flanks.length+1,sweepIndex:b.sweepIndex,low,high,status:"standby",bullVolume:0,bearVolume:0,neutralVolume:0,bullTroops:0,bearTroops:0});}
   const battle:FlankBattle={flagIndex:flag.index,confirmationIndex:flag.confirmationIndex,wickPrice:flag.wickPrice,baseline,flanks,events:[],responses:[],territory:[],decisions:[],sweepReclaims:[],alamos:[]};
@@ -48,9 +48,9 @@ export function detectFlankDefenses(bars:readonly CleanBar[],snapshot:ReturnType
   battle.alamo=battle.alamos[0];
   for(const f of battle.flanks)f.alamo=assignFlankAlamo(battle,f);
   battle.responses=detectStrikeResponses(bars,battle,last);
-  battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last);
+  battle.territory=trackFlankTerritory(bars,battle,prefix,ps,last,useProvidedHistory?snapshot:undefined,liquidityProvider);
   battle.decisions=buildBattlefieldDecisions(bars,battle,last);
-  battle.sweepReclaims=trackFlankSweepReclaims(bars,battle,last);
+  battle.sweepReclaims=trackFlankSweepReclaims(bars,battle,last,getFlankBattleLine,(bs,i)=>getFirstRedObjective(bs,i,useProvidedHistory?snapshot:undefined,liquidityProvider));
   battles.push(battle);
  }
  return battles;
@@ -128,14 +128,14 @@ export function detectStrikeResponses(bars:readonly CleanBar[],battle:FlankBattl
  return result;
 }
 
-export function trackFlankTerritory(bars:readonly CleanBar[],battle:FlankBattle,flagBars:readonly CleanBar[],flagSnapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,last:number):FlankTerritory[]{
- const result:FlankTerritory[]=[],eps=1e-9,original=buildChartLiquidityBlocks(flagBars,flagSnapshot);
+export function trackFlankTerritory(bars:readonly CleanBar[],battle:FlankBattle,flagBars:readonly CleanBar[],flagSnapshot:ReturnType<typeof buildCanonicalStructureSnapshot>,last:number,fullSnapshot?:ReturnType<typeof buildCanonicalStructureSnapshot>,liquidityProvider:typeof buildChartLiquidityBlocks=buildChartLiquidityBlocks):FlankTerritory[]{
+ const result:FlankTerritory[]=[],eps=1e-9,original=liquidityProvider(flagBars,flagSnapshot);
  for(const f of battle.flanks){
   if(f.firstTouchIndex===undefined)continue;
   const touch=f.firstTouchIndex,history=bars.slice(0,touch);if(history.length<2)continue;
   const tail=history[history.length-1],interval=Math.max(1,Number(tail.time)-Number(history[history.length-2].time));
   const prefix=[...history,{...tail,time:(Number(tail.time)+interval) as CleanBar["time"],open:tail.close,high:tail.close,low:tail.close,volume:0}];
-  const snapshot=buildCanonicalStructureSnapshot(prefix),knownBlocks=buildChartLiquidityBlocks(prefix,snapshot),levels:TerritoryLevel[]=[];
+  const snapshot=fullSnapshot?sliceCanonicalStructureSnapshot(prefix,fullSnapshot):buildCanonicalStructureSnapshot(prefix),knownBlocks=liquidityProvider(prefix,snapshot),levels:TerritoryLevel[]=[];
   const add=(level:TerritoryLevel)=>{if(!levels.some(x=>x.kind===level.kind&&Math.abs(x.low-level.low)<eps&&Math.abs(x.high-level.high)<eps))levels.push(level);};
   for(const z of original){if(z.side!=="sell-side"||z.legRole!=="continuation"||z.zoneLow===undefined||z.zoneHigh===undefined||z.zoneLow<=Math.max(f.high,bars[touch].close)+eps||z.zoneHigh>battle.wickPrice||Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)>battle.confirmationIndex||(z.zoneEndIndex!=null&&z.zoneEndIndex<=battle.confirmationIndex))continue;add({kind:"blue",low:z.zoneLow,high:z.zoneHigh,sourceTime:Number(bars[z.sweepIndex].time),events:[]});}
   for(const z of knownBlocks){if(z.side!=="buy-side"||z.zoneLow===undefined||z.zoneHigh===undefined||z.zoneLow<=Math.max(f.high,bars[touch].close)+eps||z.zoneLow>battle.wickPrice||Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)>snapshot.asOfIndex||(z.zoneEndIndex!=null&&z.zoneEndIndex<=snapshot.asOfIndex))continue;add({kind:z.legRole==="continuation"?"yellow":"red",low:z.zoneLow,high:z.zoneHigh,sourceTime:Number(bars[z.sweepIndex].time),events:[]});}
@@ -246,11 +246,11 @@ export function getFlankBattleLine(bars:readonly CleanBar[],f:FlankDefense,i:num
  const touch=f.firstTouchIndex;if(touch===undefined||!bars[touch]||!bars[i])return;
  return detectBattleZones(bars.slice(0,i+1)).filter(z=>z.price>f.low&&z.price<f.high&&z.startTime>=Number(bars[touch].time)&&z.endTime<=Number(bars[i].time)).sort((a,b)=>b.endTime-a.endTime||b.score-a.score)[0]?.price;
 }
-export function getFirstRedObjective(bars:readonly CleanBar[],i:number):number|undefined{
+export function getFirstRedObjective(bars:readonly CleanBar[],i:number,fullSnapshot?:ReturnType<typeof buildCanonicalStructureSnapshot>,liquidityProvider:typeof buildChartLiquidityBlocks=buildChartLiquidityBlocks):number|undefined{
  const prefix=bars.slice(0,i+1),b=prefix[prefix.length-1];if(!b||prefix.length<2)return;
  const interval=Math.max(1,Number(b.time)-Number(prefix[prefix.length-2].time));prefix.push({...b,time:(Number(b.time)+interval) as CleanBar["time"],open:b.close,high:b.close,low:b.close,volume:0});
- const snapshot=buildCanonicalStructureSnapshot(prefix);
- return buildChartLiquidityBlocks(prefix,snapshot).filter(z=>z.side==="buy-side"&&z.legRole==="origin"&&z.zoneLow!==undefined&&z.zoneLow>b.close&&Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)<=i&&(z.zoneEndIndex==null||z.zoneEndIndex>i)).sort((a,b)=>a.zoneLow!-b.zoneLow!)[0]?.zoneLow;
+ const snapshot=fullSnapshot?sliceCanonicalStructureSnapshot(prefix,fullSnapshot):buildCanonicalStructureSnapshot(prefix);
+ return liquidityProvider(prefix,snapshot).filter(z=>z.side==="buy-side"&&z.legRole==="origin"&&z.zoneLow!==undefined&&z.zoneLow>b.close&&Math.max(z.confirmationIndex,z.structureConfirmationIndex??z.confirmationIndex)<=i&&(z.zoneEndIndex==null||z.zoneEndIndex>i)).sort((a,b)=>a.zoneLow!-b.zoneLow!)[0]?.zoneLow;
 }
 export function trackFlankSweepReclaims(bars:readonly CleanBar[],battle:FlankBattle,last:number,lineAt=getFlankBattleLine,targetAt=getFirstRedObjective):FlankSweepReclaim[]{
  const result:FlankSweepReclaim[]=[],eps=1e-9;
