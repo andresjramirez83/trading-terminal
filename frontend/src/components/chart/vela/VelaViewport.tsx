@@ -7,12 +7,24 @@ import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
 const PINE_DRAFT_KEY="adaline.vela.pine.draft.v1";
+const PINE_ACTIVE_KEY="adaline.vela.pine.active.v1";
+// Keep the last successfully applied script across workspace remounts.
+let pineActiveSession:string|null|undefined;
+function loadPineActive():string|null{
+  if(pineActiveSession!==undefined)return pineActiveSession;
+  try{pineActiveSession=localStorage.getItem(PINE_ACTIVE_KEY)||null;}catch{pineActiveSession=null;}
+  return pineActiveSession;
+}
+function storePineActive(source:string|null):boolean{
+  pineActiveSession=source;
+  try{if(source===null)localStorage.removeItem(PINE_ACTIVE_KEY);else localStorage.setItem(PINE_ACTIVE_KEY,source);return true;}catch{return false;}
+}
 const PINE_EXAMPLE=`//@version=6
 indicator("SMA 50", overlay=true)
 length = input.int(50, "Length", minval=1)
 plot(ta.sma(close, length), color=color.yellow, linewidth=2)`;
 const pineError=(e:unknown)=>e instanceof Error?e.message:typeof e==="object"&&e!==null&&"message" in e?String(e.message):String(e);
-function loadPineDraft(){try{return localStorage.getItem(PINE_DRAFT_KEY)??PINE_EXAMPLE;}catch{return PINE_EXAMPLE;}}
+function loadPineDraft(){try{return localStorage.getItem(PINE_DRAFT_KEY)??loadPineActive()??PINE_EXAMPLE;}catch{return loadPineActive()??PINE_EXAMPLE;}}
 // Automatic analysis drawings (and any future order overlay) are not user drawings.
 const isProtectedDrawing=(d:any)=>d?.type===OVERLAY||String(d?.type??"").startsWith("adaline.orders.");
 const repeatTool=(id:unknown)=>ADALINE_TOOLS.some(t=>t.id===id&&t.fx!==null);
@@ -52,7 +64,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
  const [pineMessage,setPineMessage]=useState("Run a script to add it to the chart.");
  const pineRunRef=useRef<((source:string)=>Promise<void>)|null>(null);
  const pineRemoveRef=useRef<(()=>void)|null>(null);
- const pineActiveSource=useRef<string|null>(null);
+ const pineActiveSource=useRef<string|null>(loadPineActive());
  const savePine=()=>{try{localStorage.setItem(PINE_DRAFT_KEY,pineCode);setPineMessage("Script saved in this browser.");}catch(e){setPineMessage(`Save failed: ${pineError(e)}`);}};
  const [toolReady,setToolReady]=useState(false);
  const toolRef=useRef<((id:string)=>void)|null>(null);
@@ -71,7 +83,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
    let pineHandle:any=null, pineEngineReady=false, pineRunning=false;
    setPineBusy(false);
    setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
-   const runPine=async(source:string)=>{
+   const runPine=async(source:string,restoring=false)=>{
      if(dead||!ready||!chart||pineRunning)return;
      if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
      pineRunning=true;setPineBusy(true);setPineMessage("Running Pine script...");
@@ -88,14 +100,16 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        const next=result.handle;
        if(pineHandle&&pineHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();
        pineHandle=next;pineActiveSource.current=source;
+       const saved=storePineActive(source);
+       if(!restoring){try{localStorage.setItem(PINE_DRAFT_KEY,source);}catch{}}
        if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{if(!dead&&pineHandle===next)setPineMessage(`Pine error: ${pineError(event?.error??event)}`);}));
-       setPineMessage("Script applied. Only the current chart timeframe is available.");
+       setPineMessage(saved?"Script applied. Automatically restored on stock/timeframe changes.":"Script applied for this browser session; persistent storage unavailable.");
      }catch(e){if(!dead)setPineMessage(`Pine error: ${pineError(e)}`);}
      finally{pineRunning=false;if(!dead)setPineBusy(false);}
    };
    const removePine=()=>{
      if(dead||pineRunning)return;
-     try{if(pineHandle&&chart?.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();pineHandle=null;pineActiveSource.current=null;setPineMessage("Pine script removed.");}
+     try{if(pineHandle&&chart?.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();pineHandle=null;pineActiveSource.current=null;const cleared=storePineActive(null);setPineMessage(cleared?"Pine script removed. Auto-restore disabled.":"Pine script removed for this session; persistent storage could not be cleared.");}
      catch(e){setPineMessage(`Remove failed: ${pineError(e)}`);}
    };
    const savedKey=`adaline.vela.drawings.v1.${symbol}`;
@@ -229,7 +243,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        rendererSet("freePan",freePanRef.current?freePanGesture:false);
        rendererSet("zoomAnchor","cursor");
        setToolReady(true);
-       if(pineActiveSource.current)void runPine(pineActiveSource.current);
+       if(pineActiveSource.current)void runPine(pineActiveSource.current,true);
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
          disposers.push(chart.on(event,(e:any)=>{
@@ -251,7 +265,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
-   return()=>{persist();try{if(pineHandle&&chart&&!chart.indicators().some((h:any)=>h.id===pineHandle.id))pineActiveSource.current=null;}catch{}dead=true;pineRunRef.current=null;pineRemoveRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+   return()=>{persist();dead=true;pineRunRef.current=null;pineRemoveRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
  },[symbol,timeframe,feed,revision]);
  const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
  const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
@@ -284,7 +298,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      </div>
      <textarea aria-label="Pine Script source" spellCheck={false} value={pineCode} onChange={e=>setPineCode(e.target.value)} style={{flex:1,minHeight:0,width:"100%",boxSizing:"border-box",resize:"none",background:"#101318",color:"#e2e8f0",border:"1px solid #35404c",borderRadius:4,padding:8,fontFamily:"Consolas, monospace",fontSize:12,tabSize:4}}/>
      <div role="status" style={{fontSize:11,overflowY:"auto",maxHeight:55,whiteSpace:"pre-wrap",color:pineMessage.includes("error")||pineMessage.includes("failed")?"#fca5a5":"#94a3b8"}}>{pineMessage}</div>
-     <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Save stores source locally. Cross-timeframe and cross-symbol data are not wired yet. Strategy markers are simulated only.</div>
+     <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Run remembers the applied script; Save stores the draft; Remove disables auto-restore. Cross-timeframe data is not wired yet. Strategy markers are simulated only.</div>
    </section>}
    <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Order controls for live chart orders</div>
  </div>;
