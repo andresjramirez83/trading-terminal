@@ -118,18 +118,44 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
    let pineHandle:any=null, pineEngineReady=false, pineRunning=false;
+   let pineFetchHistory:((ticker:string,tf:string,range:PineHistoryRange)=>Promise<VelaBar[]>)|null=null;
+   let pineTrace="";
    setPineBusy(false);
    setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
    const runPine=async(source:string,restoring=false)=>{
      if(dead||!ready||!chart||pineRunning)return;
      if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
-     pineRunning=true;setPineBusy(true);setPineMessage("Running Pine script...");
+     pineRunning=true;pineTrace="";setPineBusy(true);setPineMessage("Running Pine script...");
      try{
        if(!pineEngineReady){
          const {PineWorkerEngine}=await import("@luxalgo/vela-pinets");
          if(dead)return;
          if(typeof chart.registerEngine!=="function"||typeof chart.runIndicator!=="function")throw Error("Pine API unavailable in this Vela version");
-         chart.registerEngine("pine",new PineWorkerEngine());pineEngineReady=true;
+         const engine=new PineWorkerEngine();
+         const execute=engine.execute.bind(engine);
+         engine.execute=(req,handlers)=>{
+           const originalFetch=req.fetchSeries;
+           // Explicitly supply the secondary-series gateway at the engine boundary.
+           // Primary chart bars still come from Vela's existing feed.
+           const fetchSeries:NonNullable<typeof req.fetchSeries>=async(ticker,tf,range)=>{
+             if(dead)return [];
+             const name=String(ticker), interval=String(tf);
+             const same=name.toUpperCase().split(":").at(-1)===symbol.toUpperCase();
+             const supported=!!pineHistorySpec(interval,range??{},Date.now());
+             pineTrace=`${name} ${interval}: requesting history`;
+             console.info("[Adaline Pine gateway]",name,interval,range);
+             try{
+               const rows=same&&supported&&pineFetchHistory
+                 ? await pineFetchHistory(name,interval,range??{})
+                 : originalFetch ? await originalFetch(ticker,tf,range) : [];
+               pineTrace=`${name} ${interval}: ${rows.length} candles`;
+               console.info("[Adaline Pine gateway]",pineTrace);
+               return rows;
+             }catch(error){pineTrace=`${name} ${interval}: ${pineError(error)}`;console.warn("[Adaline Pine gateway]",error);throw error;}
+           };
+           return execute({...req,fetchSeries},handlers);
+         };
+         chart.registerEngine("pine",engine);pineEngineReady=true;
        }
        const result=await chart.runIndicator(source,{language:"pine"});
        if(dead)return;
@@ -140,8 +166,9 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        const saved=storePineActive(source);
        if(!restoring){try{localStorage.setItem(PINE_DRAFT_KEY,source);}catch{}}
        if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{if(!dead&&pineHandle===next)setPineMessage(`Pine error: ${pineError(event?.error??event)}`);}));
-       setPineMessage(saved?"Script applied. Automatically restored on stock/timeframe changes.":"Script applied for this browser session; persistent storage unavailable.");
-     }catch(e){if(!dead)setPineMessage(`Pine error: ${pineError(e)}`);}
+       const note=pineTrace||(source.includes("request.security")?"No secondary fetch observed during initial run.":"");
+       setPineMessage((saved?"Script applied. Automatically restored on stock/timeframe changes.":"Script applied for this browser session; persistent storage unavailable.")+(note?" | "+note:""));
+     }catch(e){if(!dead)setPineMessage(`Pine error: ${pineError(e)}${pineTrace?" | "+pineTrace:""}`);}
      finally{pineRunning=false;if(!dead)setPineBusy(false);}
    };
    const removePine=()=>{
@@ -276,7 +303,8 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
          try{const rows=await pending;return dead?[]:selectPineBars(rows,range,spec.count);}
          catch(error){if(dead)return [];console.warn("[Vela Pine history]",symbol,tf,error);throw error;}
        };
-       const provider={getBars(ticker:string,tf:string,range:PineHistoryRange={}){
+       pineFetchHistory=secondaryBars;
+       const provider={listSymbols:async()=>[{ticker:symbol.toUpperCase(),type:"stock"}],getBars(ticker:string,tf:string,range:PineHistoryRange={}){
          if(!matches(ticker,tf))return secondaryBars(ticker,tf,range);
          const get=()=>feed.snapshot(symbol,timeframe).filter(b=>b.time>=(range.from??0)&&b.time<=(range.to??Infinity)).slice(-Math.max(1,range.limit??1500));
          const existing=feed.snapshot(symbol,timeframe);if(existing.length)return Promise.resolve(get());
