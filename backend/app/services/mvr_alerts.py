@@ -125,6 +125,10 @@ def dispatch_mvr_alerts(result: Any, *, now: float | None = None, post=None) -> 
                 if not (age >= 180 and priority > old_priority and old_price > 0 and price >= old_price * 1.04):
                     continue
 
+        from app.services.csma_alert_gate import allow_market_alert_sync
+        if not allow_market_alert_sync(symbol, signal_price=price):
+            continue
+
         ss = " SS" if row.get("short_squeeze_label") == "SS" else ""
         message = (
             f"{symbol} ${price:.4f} | 5m {_number(row.get('change_5m_pct')):+.1f}% | "

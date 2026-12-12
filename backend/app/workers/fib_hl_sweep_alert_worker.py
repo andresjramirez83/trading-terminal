@@ -399,6 +399,9 @@ async def tick(
                     if event["key"] in seen:
                         continue
                     if not initial:
+                        from app.services.csma_alert_gate import allow_market_alert
+                        if not await allow_market_alert(symbol):
+                            continue
                         await asyncio.to_thread(sender, event)
                         log.info("Alert sent %s %s %s", symbol, event["timeframe"], event["stage"])
                     seen[event["key"]] = now_ms  # on send success, or startup priming

@@ -158,6 +158,9 @@ async def tick(seen: Dict[str,int], *, initial: bool, path: Path, sender=_pushov
                         # already-existing setups when a worker is first enabled.
                         seen[event['key']] = now_ms
                         continue
+                    from app.services.csma_alert_gate import allow_market_alert
+                    if not await allow_market_alert(symbol):
+                        continue
                     await asyncio.to_thread(sender,event)
                     seen[event['key']] = now_ms  # only after success
                     log.info('Pushover sent %s stage=%s',symbol,event['stage'])

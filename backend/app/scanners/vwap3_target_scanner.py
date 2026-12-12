@@ -227,6 +227,9 @@ async def _send_pushover_setup_alert(record: Dict[str, Any]) -> Optional[str]:
         return None
 
     symbol = str(record.get("symbol") or "").upper().strip()
+    from app.services.csma_alert_gate import allow_market_alert
+    if not await allow_market_alert(symbol, signal_price=_safe_float(record.get("last_price") or record.get("price"))):
+        return None
     grade = str(record.get("grade") or "SETUP")
     title = f"VWAP +3 DISPLACEMENT {grade} - {symbol}"
     message = (

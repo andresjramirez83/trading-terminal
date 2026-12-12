@@ -3731,6 +3731,10 @@ async def run_demand_zone_alert_loop() -> None:
                         event = "near"
 
                 if event:
+                    from app.services.csma_alert_gate import allow_market_alert
+                    if not await allow_market_alert(symbol, signal_price=price):
+                        event = None
+                if event:
                     distance_pct = float(location.get("distance_pct") or 0.0)
                     await _send_demand_zone_push(
                         symbol,
@@ -3971,6 +3975,10 @@ async def run_backend_alerts_loop() -> None:
                     if not signal:
                         continue
                     if not can_send_backend_alert(signal, backend_alert_config.cooldown_seconds):
+                        continue
+
+                    from app.services.csma_alert_gate import allow_market_alert
+                    if not await allow_market_alert(signal.get("symbol")):
                         continue
 
                     phase = str(signal.get("phase") or "none")
@@ -5079,6 +5087,10 @@ async def backend_alerts_instant_chart(payload: InstantChartAlertPayload):
         return {"ok": True, "delivered": False, "reason": "phase not deliverable", "signal": result_row}
     if not can_send_backend_alert(signal, backend_alert_config.cooldown_seconds):
         return {"ok": True, "delivered": False, "reason": "cooldown", "signal": result_row}
+
+    from app.services.csma_alert_gate import allow_market_alert
+    if not await allow_market_alert(symbol):
+        return {"ok": True, "delivered": False, "reason": "CSMA range gate", "signal": result_row}
 
     title = f"{str(signal.get('phase') or 'Alert').title()} · {symbol} ({timeframe})"
     message = str(signal.get("message") or "")
