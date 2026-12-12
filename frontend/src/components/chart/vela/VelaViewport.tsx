@@ -3,9 +3,46 @@ import type { StudyVisibility, CleanBar } from "../ChartTypes";
 import type { PaintItem } from "./VelaStudyModel";
 import { VelaFeed, type VelaBar } from "./VelaFeed";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
+import { fetchBars } from "../../../services/api";
 
 type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
+// Pine uses canonical D/W and minute-count intervals; Adaline uses 1d/1w.
+function velaInterval(tf:string):string{
+  const raw=String(tf).trim(), lower=raw.toLowerCase();
+  if(raw==="M"||raw==="1M"||lower==="1mo")return "1mo";
+  if(lower==="d")return "1440";
+  if(lower==="w")return "10080";
+  const m=lower.match(/^(\d+)([mhdw]?)$/);
+  if(!m)return lower;
+  return String(Number(m[1])*(({m:1,h:60,d:1440,w:10080} as Record<string,number>)[m[2]||"m"]??1));
+}
+type PineHistoryRange={from?:number;to?:number;limit?:number;session?:string};
+function pineHistorySpec(tf:string,range:PineHistoryRange,now:number){
+  const interval=velaInterval(tf);
+  const timeframe=interval==="1440"?"1d":interval==="10080"?"1w":null;
+  if(!timeframe)return null;
+  const count=Number.isFinite(range.limit)?Math.max(1,Math.min(5000,Math.floor(range.limit!))):1500;
+  const day=86400000;
+  // The existing API accepts a lookback, not an arbitrary historical end date.
+  // Fetch recent history with warm-up, then apply Vela's requested bounds.
+  const from=Number.isFinite(range.from)?range.from!:now;
+  const to=Number.isFinite(range.to)?Math.min(now,range.to!):now;
+  const days=Math.min(3650,Math.max(timeframe==="1d"?730:1825,Math.ceil((now-from)/day)+14,Math.ceil((now-to)/day)+Math.ceil(count*(timeframe==="1d"?1.6:7))+14));
+  return {timeframe,lookback:`${days}d`,limit:5000,session:(range.session==="regular"?"regular":"extended") as "regular"|"extended",count};
+}
+function selectPineBars(raw:unknown,range:PineHistoryRange,count:number):VelaBar[]{
+  const rows=Array.isArray(raw)?raw:[];
+  const bars=new Map<number,VelaBar>();
+  for(const row of rows){
+    const t=Number(row?.time), time=t>1e10?t:t*1000;
+    const b={time,open:Number(row?.open),high:Number(row?.high),low:Number(row?.low),close:Number(row?.close),volume:Number(row?.volume??row?.v??0)};
+    if(!Object.values(b).every(Number.isFinite)||time<=0||b.low<=0||b.high<b.low||b.open<b.low||b.open>b.high||b.close<b.low||b.close>b.high||b.volume<0)continue;
+    if(time<(range.from??0)||time>(range.to??Infinity))continue;
+    bars.set(time,b);
+  }
+  return [...bars.values()].sort((a,b)=>a.time-b.time).slice(-count);
+}
 const PINE_DRAFT_KEY="adaline.vela.pine.draft.v1";
 const PINE_ACTIVE_KEY="adaline.vela.pine.active.v1";
 // Keep the last successfully applied script across workspace remounts.
@@ -219,10 +256,28 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      try{
        const [{VelaWorkspace},{defineDrawing}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
        if(dead||!host.current)return;setupOverlay(defineDrawing as unknown as (definition:any)=>unknown);
-       const normalize=(tf:string)=>{const raw=String(tf);const lower=raw.toLowerCase();if(raw==="1M"||lower==="1mo")return "1mo";const m=lower.match(/^(\d+)([mhdw]?)$/);if(!m)return lower;return String(Number(m[1])*(({m:1,h:60,d:1440,w:10080} as Record<string,number>)[m[2]||"m"]??1));};
+       const normalize=velaInterval;
        const matches=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)===symbol.toUpperCase()&&normalize(tf)===normalize(timeframe);
-       const provider={getBars(ticker:string,tf:string,range:{from?:number;to?:number;limit?:number}={}){
-         if(!matches(ticker,tf))return Promise.resolve([]);
+       const pineHistoryAbort=new AbortController();
+       disposers.push(()=>pineHistoryAbort.abort());
+       const pendingHistory=new Map<string,Promise<unknown[]>>();
+       const secondaryBars=async(ticker:string,tf:string,range:PineHistoryRange):Promise<VelaBar[]>=>{
+         if(dead||ticker.toUpperCase().split(":").at(-1)!==symbol.toUpperCase())return [];
+         const spec=pineHistorySpec(tf,range,Date.now());
+         if(!spec)return [];
+         const key=`${spec.timeframe}|${spec.lookback}|${spec.session}`;
+         let pending=pendingHistory.get(key);
+         if(!pending){
+           pending=fetchBars(symbol,spec.timeframe,{lookback:spec.lookback,limit:spec.limit,session:spec.session,signal:pineHistoryAbort.signal})
+             .then(response=>{const rows=Array.isArray(response)?response:response?.bars??[];console.info("[Vela Pine history]",symbol,spec.timeframe,spec.lookback,rows.length);return rows;})
+             .finally(()=>pendingHistory.delete(key));
+           pendingHistory.set(key,pending);
+         }
+         try{const rows=await pending;return dead?[]:selectPineBars(rows,range,spec.count);}
+         catch(error){if(dead)return [];console.warn("[Vela Pine history]",symbol,tf,error);throw error;}
+       };
+       const provider={getBars(ticker:string,tf:string,range:PineHistoryRange={}){
+         if(!matches(ticker,tf))return secondaryBars(ticker,tf,range);
          const get=()=>feed.snapshot(symbol,timeframe).filter(b=>b.time>=(range.from??0)&&b.time<=(range.to??Infinity)).slice(-Math.max(1,range.limit??1500));
          const existing=feed.snapshot(symbol,timeframe);if(existing.length)return Promise.resolve(get());
          return new Promise<VelaBar[]>(resolve=>{let done=false;let stop:()=>void=()=>{};const finish=()=>{if(done)return;done=true;stop();window.clearTimeout(wait);resolve(dead?[]:get());};const wait=window.setTimeout(finish,12000);stop=feed.subscribe(symbol,timeframe,(kind)=>{if(kind==="history")finish();});disposers.push(finish);});
@@ -298,7 +353,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      </div>
      <textarea aria-label="Pine Script source" spellCheck={false} value={pineCode} onChange={e=>setPineCode(e.target.value)} style={{flex:1,minHeight:0,width:"100%",boxSizing:"border-box",resize:"none",background:"#101318",color:"#e2e8f0",border:"1px solid #35404c",borderRadius:4,padding:8,fontFamily:"Consolas, monospace",fontSize:12,tabSize:4}}/>
      <div role="status" style={{fontSize:11,overflowY:"auto",maxHeight:55,whiteSpace:"pre-wrap",color:pineMessage.includes("error")||pineMessage.includes("failed")?"#fca5a5":"#94a3b8"}}>{pineMessage}</div>
-     <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Run remembers the applied script; Save stores the draft; Remove disables auto-restore. Cross-timeframe data is not wired yet. Strategy markers are simulated only.</div>
+     <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Run remembers the applied script; Save stores the draft; Remove disables auto-restore. Same-symbol daily/weekly history enabled; other secondary intervals and symbols not supported. Verify history availability. Strategy markers are simulated only.</div>
    </section>}
    <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Order controls for live chart orders</div>
  </div>;
