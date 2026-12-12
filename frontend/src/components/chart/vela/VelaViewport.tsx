@@ -6,6 +6,13 @@ import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 
 type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
+const PINE_DRAFT_KEY="adaline.vela.pine.draft.v1";
+const PINE_EXAMPLE=`//@version=6
+indicator("SMA 50", overlay=true)
+length = input.int(50, "Length", minval=1)
+plot(ta.sma(close, length), color=color.yellow, linewidth=2)`;
+const pineError=(e:unknown)=>e instanceof Error?e.message:typeof e==="object"&&e!==null&&"message" in e?String(e.message):String(e);
+function loadPineDraft(){try{return localStorage.getItem(PINE_DRAFT_KEY)??PINE_EXAMPLE;}catch{return PINE_EXAMPLE;}}
 // Automatic analysis drawings (and any future order overlay) are not user drawings.
 const isProtectedDrawing=(d:any)=>d?.type===OVERLAY||String(d?.type??"").startsWith("adaline.orders.");
 const repeatTool=(id:unknown)=>ADALINE_TOOLS.some(t=>t.id===id&&t.fx!==null);
@@ -39,6 +46,14 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
  const [toolsOpen,setToolsOpen]=useState(false);
+ const [pineOpen,setPineOpen]=useState(false);
+ const [pineCode,setPineCode]=useState(loadPineDraft);
+ const [pineBusy,setPineBusy]=useState(false);
+ const [pineMessage,setPineMessage]=useState("Run a script to add it to the chart.");
+ const pineRunRef=useRef<((source:string)=>Promise<void>)|null>(null);
+ const pineRemoveRef=useRef<(()=>void)|null>(null);
+ const pineActiveSource=useRef<string|null>(null);
+ const savePine=()=>{try{localStorage.setItem(PINE_DRAFT_KEY,pineCode);setPineMessage("Script saved in this browser.");}catch(e){setPineMessage(`Save failed: ${pineError(e)}`);}};
  const [toolReady,setToolReady]=useState(false);
  const toolRef=useRef<((id:string)=>void)|null>(null);
  const [activeTool,setActiveTool]=useState<string|null>(null);
@@ -53,6 +68,36 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
+   let pineHandle:any=null, pineEngineReady=false, pineRunning=false;
+   setPineBusy(false);
+   setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
+   const runPine=async(source:string)=>{
+     if(dead||!ready||!chart||pineRunning)return;
+     if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
+     pineRunning=true;setPineBusy(true);setPineMessage("Running Pine script...");
+     try{
+       if(!pineEngineReady){
+         const {PineWorkerEngine}=await import("@luxalgo/vela-pinets");
+         if(dead)return;
+         if(typeof chart.registerEngine!=="function"||typeof chart.runIndicator!=="function")throw Error("Pine API unavailable in this Vela version");
+         chart.registerEngine("pine",new PineWorkerEngine());pineEngineReady=true;
+       }
+       const result=await chart.runIndicator(source,{language:"pine"});
+       if(dead)return;
+       if(!result?.ok||!result.handle)throw Error(pineError(result?.error??"Pine execution failed"));
+       const next=result.handle;
+       if(pineHandle&&pineHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();
+       pineHandle=next;pineActiveSource.current=source;
+       if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{if(!dead&&pineHandle===next)setPineMessage(`Pine error: ${pineError(event?.error??event)}`);}));
+       setPineMessage("Script applied. Only the current chart timeframe is available.");
+     }catch(e){if(!dead)setPineMessage(`Pine error: ${pineError(e)}`);}
+     finally{pineRunning=false;if(!dead)setPineBusy(false);}
+   };
+   const removePine=()=>{
+     if(dead||pineRunning)return;
+     try{if(pineHandle&&chart?.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();pineHandle=null;pineActiveSource.current=null;setPineMessage("Pine script removed.");}
+     catch(e){setPineMessage(`Remove failed: ${pineError(e)}`);}
+   };
    const savedKey=`adaline.vela.drawings.v1.${symbol}`;
    const disposers:(()=>void)[]=[];
    const report=(message:string)=>{if(!dead)setStatus(message);};
@@ -180,9 +225,11 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        if(!chart.drawings.supported)throw Error("Vela drawing tools unavailable");
        ready=true;
        toolRef.current=action;
+       pineRunRef.current=runPine;pineRemoveRef.current=removePine;
        rendererSet("freePan",freePanRef.current?freePanGesture:false);
        rendererSet("zoomAnchor","cursor");
        setToolReady(true);
+       if(pineActiveSource.current)void runPine(pineActiveSource.current);
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
          disposers.push(chart.on(event,(e:any)=>{
@@ -204,13 +251,14 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
-   return()=>{persist();dead=true;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+   return()=>{persist();try{if(pineHandle&&chart&&!chart.indicators().some((h:any)=>h.id===pineHandle.id))pineActiveSource.current=null;}catch{}dead=true;pineRunRef.current=null;pineRemoveRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
  },[symbol,timeframe,feed,revision]);
  const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
  const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
  return <div data-adaline-vela="true" style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",background:"#101318",minHeight:0}}>
    <div style={{position:"absolute",top:8,left:240,zIndex:20}}>
      <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>setToolsOpen(x=>!x)} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
+     <button type="button" disabled={!toolReady} onClick={()=>{setPineOpen(x=>!x);setToolsOpen(false);}} style={{background:pineOpen?"#214b70":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",marginLeft:6,fontSize:12,cursor:"pointer"}} title="Open Pine Editor">&lt;/&gt; Pine Editor</button>
      {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>DRAWING TOOLS</div>
        {ADALINE_TOOLS.map(tool=><button type="button" key={tool.id} onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction(tool.id)} style={{...buttonStyle,color:activeTool===tool.id?"#5eead4":"#e2e8f0"}}>{tool.label}{tool.fx!==null?" · repeat":""}</button>)}
@@ -226,6 +274,18 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      </div>}
    </div>
    <div ref={host} style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}/>
+   {pineOpen&&<section aria-label="Pine Editor" onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()} style={{display:"flex",flexDirection:"column",gap:6,height:"min(300px, 40%)",flexShrink:0,minHeight:130,padding:8,background:"#171c24",borderTop:"1px solid #48515e",color:"#e2e8f0"}}>
+     <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+       <strong style={{fontSize:12,marginRight:8}}>Pine Editor</strong>
+       <button type="button" disabled={pineBusy||!toolReady} onClick={()=>void pineRunRef.current?.(pineCode)} style={{...buttonStyle,background:"#166534",opacity:pineBusy||!toolReady?0.5:1}}>Run</button>
+       <button type="button" onClick={savePine} disabled={pineBusy} style={buttonStyle}>Save</button>
+       <button type="button" disabled={pineBusy||!toolReady} onClick={()=>pineRemoveRef.current?.()} style={buttonStyle}>Remove</button>
+       <button type="button" onClick={()=>setPineOpen(false)} style={{...buttonStyle,marginLeft:"auto"}}>Close</button>
+     </div>
+     <textarea aria-label="Pine Script source" spellCheck={false} value={pineCode} onChange={e=>setPineCode(e.target.value)} style={{flex:1,minHeight:0,width:"100%",boxSizing:"border-box",resize:"none",background:"#101318",color:"#e2e8f0",border:"1px solid #35404c",borderRadius:4,padding:8,fontFamily:"Consolas, monospace",fontSize:12,tabSize:4}}/>
+     <div role="status" style={{fontSize:11,overflowY:"auto",maxHeight:55,whiteSpace:"pre-wrap",color:pineMessage.includes("error")||pineMessage.includes("failed")?"#fca5a5":"#94a3b8"}}>{pineMessage}</div>
+     <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Save stores source locally. Cross-timeframe and cross-symbol data are not wired yet. Strategy markers are simulated only.</div>
+   </section>}
    <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Order controls for live chart orders</div>
  </div>;
 }
