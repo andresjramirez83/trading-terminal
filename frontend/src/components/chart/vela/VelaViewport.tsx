@@ -24,24 +24,34 @@ function pineHistorySpec(tf:string,range:PineHistoryRange,now:number){
   if(!timeframe)return null;
   const count=Number.isFinite(range.limit)?Math.max(1,Math.min(5000,Math.floor(range.limit!))):1500;
   const day=86400000;
-  // The existing API accepts a lookback, not an arbitrary historical end date.
-  // Fetch recent history with warm-up, then apply Vela's requested bounds.
+  // Initial history requests need pre-range bars; from-only live tail polls do not.
+  const history=Number.isFinite(range.limit)||!Number.isFinite(range.from)||Number.isFinite(range.to);
+  const warmup=history?(timeframe==="1d"?500:250):0;
   const from=Number.isFinite(range.from)?range.from!:now;
   const to=Number.isFinite(range.to)?Math.min(now,range.to!):now;
-  const days=Math.min(3650,Math.max(timeframe==="1d"?730:1825,Math.ceil((now-from)/day)+14,Math.ceil((now-to)/day)+Math.ceil(count*(timeframe==="1d"?1.6:7))+14));
-  return {timeframe,lookback:`${days}d`,limit:5000,session:(range.session==="regular"?"regular":"extended") as "regular"|"extended",count};
+  const calendarPerBar=timeframe==="1d"?1.7:7;
+  const days=Math.min(3650,Math.max(timeframe==="1d"?850:1850,Math.ceil((now-from)/day)+Math.ceil(warmup*calendarPerBar)+14,Math.ceil((now-to)/day)+Math.ceil(Math.max(count,warmup)*calendarPerBar)+14));
+  return {timeframe,lookback:`${days}d`,limit:5000,session:(range.session==="regular"?"regular":"extended") as "regular"|"extended",count,warmup};
 }
-function selectPineBars(raw:unknown,range:PineHistoryRange,count:number):VelaBar[]{
+function selectPineBars(raw:unknown,range:PineHistoryRange,count:number,warmup:number):VelaBar[]{
   const rows=Array.isArray(raw)?raw:[];
   const bars=new Map<number,VelaBar>();
   for(const row of rows){
     const t=Number(row?.time), time=t>1e10?t:t*1000;
     const b={time,open:Number(row?.open),high:Number(row?.high),low:Number(row?.low),close:Number(row?.close),volume:Number(row?.volume??row?.v??0)};
     if(!Object.values(b).every(Number.isFinite)||time<=0||b.low<=0||b.high<b.low||b.open<b.low||b.open>b.high||b.close<b.low||b.close>b.high||b.volume<0)continue;
-    if(time<(range.from??0)||time>(range.to??Infinity))continue;
+    if(time>(range.to??Infinity))continue;
     bars.set(time,b);
   }
-  return [...bars.values()].sort((a,b)=>a.time-b.time).slice(-count);
+  const ordered=[...bars.values()].sort((a,b)=>a.time-b.time);
+  if(!Number.isFinite(range.from))return ordered.slice(-Math.max(count,warmup));
+  const from=range.from!;
+  const inside=ordered.filter(b=>b.time>=from);
+  if(!warmup)return inside.slice(-count);
+  // Keep the requested window plus earlier real bars for rolling calculations.
+  // Never return data beyond the requested end. Never fabricate missing bars.
+  const before=ordered.filter(b=>b.time<from).slice(-warmup);
+  return [...before,...inside].slice(-5000);
 }
 const PINE_DRAFT_KEY="adaline.vela.pine.draft.v1";
 const PINE_ACTIVE_KEY="adaline.vela.pine.active.v1";
@@ -120,12 +130,13 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
    let pineHandle:any=null, pineEngineReady=false, pineRunning=false;
    let pineFetchHistory:((ticker:string,tf:string,range:PineHistoryRange)=>Promise<VelaBar[]>)|null=null;
    let pineTrace="";
+   const pineHistoryStats=new Map<string,string>();
    setPineBusy(false);
    setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
    const runPine=async(source:string,restoring=false)=>{
      if(dead||!ready||!chart||pineRunning)return;
      if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
-     pineRunning=true;pineTrace="";setPineBusy(true);setPineMessage("Running Pine script...");
+     pineRunning=true;pineTrace="";pineHistoryStats.clear();setPineBusy(true);setPineMessage("Running Pine script...");
      try{
        if(!pineEngineReady){
          const {PineWorkerEngine}=await import("@luxalgo/vela-pinets");
@@ -148,7 +159,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
                const rows=same&&supported&&pineFetchHistory
                  ? await pineFetchHistory(name,interval,range??{})
                  : originalFetch ? await originalFetch(ticker,tf,range) : [];
-               pineTrace=`${name} ${interval}: ${rows.length} candles`;
+               pineTrace=`${name} ${interval}: ${rows.length} candles${same&&supported&&pineHistoryStats.has(velaInterval(interval))?" | "+pineHistoryStats.get(velaInterval(interval)):""}`;
                console.info("[Adaline Pine gateway]",pineTrace);
                return rows;
              }catch(error){pineTrace=`${name} ${interval}: ${pineError(error)}`;console.warn("[Adaline Pine gateway]",error);throw error;}
@@ -300,7 +311,15 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
              .finally(()=>pendingHistory.delete(key));
            pendingHistory.set(key,pending);
          }
-         try{const rows=await pending;return dead?[]:selectPineBars(rows,range,spec.count);}
+         try{
+           const rows=await pending;if(dead)return [];
+           const selected=selectPineBars(rows,range,spec.count,spec.warmup);
+           const prior=Number.isFinite(range.from)?selected.filter(b=>b.time<range.from!).length:0;
+           const detail=`API ${rows.length}; warm-up ${prior}; lookback ${spec.lookback}`;
+           pineHistoryStats.set(velaInterval(tf),detail);
+           console.info("[Adaline Pine warm-up]",symbol,tf,range,detail,"returned",selected.length);
+           return selected;
+         }
          catch(error){if(dead)return [];console.warn("[Vela Pine history]",symbol,tf,error);throw error;}
        };
        pineFetchHistory=secondaryBars;
