@@ -533,14 +533,14 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
     toolRef.current=action;
        pineRunRef.current=runPine;pineRemoveRef.current=removePine;csmaToggleRef.current=toggleCsma;
        rendererSet("freePan",freePanRef.current?freePanGesture:false);
-       rendererSet("zoomAnchor","cursor");
+       rendererSet("zoomAnchor","cursor"); rendererSet("autoScale",true); rendererSet("scalePriceOnly",true);
        if(host.current)disposers.push(installAdalineBoxZoom(host.current,chart,report));
        setToolReady(true);
        // Serialize engine registration and execution. The editor owns only its own handle.
        void (async()=>{
          if(csmaEnabledRef.current)await runPine(CSMA_SOURCE,true,true);
          if(!dead&&pineActiveSource.current)await runPine(pineActiveSource.current,true);
-         if(!dead)await syncLuxStructure();
+         if(!dead)await syncLuxStructure(); if(!dead){rendererSet("autoScale",true); chart.renderer.applyConfig({priceScale:{priceOnly:true}});}
        })();
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
