@@ -8,6 +8,7 @@ import {
 
 import type { PositionProtectionState } from "../../trading/position/PositionProtectionEngine";
 import { roundToTick } from "../../trading/pricing/TickSizeManager";
+import { sameOrderSnapshot, canEditVelaLevel, canCancelVelaOrder } from "./vela/VelaOrderPolicy";
 
 type CandleSeriesApi = ISeriesApi<"Candlestick">;
 
@@ -159,6 +160,7 @@ export class PositionOverlayManager {
   private animationFrame: number | null = null;
   private activeDrag: ActiveDrag | null = null;
   private committing = false;
+  private externalCanceling = false;
   private pendingPrices: Partial<Record<DraggablePositionOverlayLevel, PendingPrice>> = {};
   // Alpaca replaces bracket legs rather than mutating them in place. During
   // that handoff snapshots can temporarily contain the parent entry with one
@@ -313,8 +315,33 @@ export class PositionOverlayManager {
     this.render();
   }
 
+  // Vela supplies a price from its native drawing, not legacy pixel coordinates.
+  // Require the same order identity/permissions at Apply time and use the existing
+  // commit path (including tick rounding, optimistic lock and broker reconciliation).
+  async applyExternalPrice(expected: PositionOverlaySnapshot, level: DraggablePositionOverlayLevel, value: number): Promise<boolean> {
+    if (this.activeDrag || this.committing || this.externalCanceling || !this.onCommit || !sameOrderSnapshot(expected,this.snapshot) || !canEditVelaLevel(this.snapshot,level)) return false;
+    if (!Number.isFinite(value) || value <= 0) return false;
+    const price=roundToTick(value);
+    if (!Number.isFinite(price) || price<=0 || price===this.snapshot[level]) return false;
+    this.activeDrag={level,originalPrice:this.snapshot[level],previewPrice:price};
+    return this.endDrag();
+  }
+
+  async cancelExternalOrder(expected: PositionOverlaySnapshot): Promise<boolean> {
+    if (this.activeDrag || this.committing || this.externalCanceling || !this.onCancelOrder || !sameOrderSnapshot(expected,this.snapshot) || !canCancelVelaOrder(this.snapshot)) return false;
+    const id=this.snapshot.entryOrderId;
+    if(!id)return false;
+    this.externalCanceling=true;
+    try {
+      const result=await this.onCancelOrder(id);
+      if(result===false)return false;
+      if(sameOrderSnapshot(expected,this.snapshot))this.clear();
+      return true;
+    } finally {this.externalCanceling=false;}
+  }
+
   hitTest(y: number): DraggablePositionOverlayLevel | null {
-    if (!this.snapshot.hasPosition || this.committing) return null;
+    if (!this.snapshot.hasPosition || this.committing || this.externalCanceling) return null;
 
     const candidates: Array<{
       level: DraggablePositionOverlayLevel;
@@ -444,6 +471,7 @@ export class PositionOverlayManager {
     try {
       const result = await this.onCommit?.(change);
       const accepted = result !== false;
+      if (this.snapshot.symbol !== change.symbol || !this.snapshot.hasPosition) return accepted;
 
       if (!accepted) {
         delete this.pendingPrices[level];
@@ -467,6 +495,7 @@ export class PositionOverlayManager {
       return accepted;
     } catch (error) {
       console.error("[PositionOverlayManager] drag commit failed", error);
+      if (this.snapshot.symbol !== change.symbol || !this.snapshot.hasPosition) return false;
       delete this.pendingPrices[level];
       this.releaseTransientBracketHoldIfIdle();
       this.restorePrice(level, drag.originalPrice);

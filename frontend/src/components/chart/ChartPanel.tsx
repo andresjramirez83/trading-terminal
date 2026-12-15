@@ -1,3 +1,4 @@
+import { canUseVelaBroker, velaPaperOrderMatches, type VelaOrderPort } from "./vela/VelaOrderPolicy";
 import { detectHistoricalRanges } from "./studies/HistoricalRangeStudy";
 import { useScannerCatalystSnapshot } from "../ScannerNewsBadge";
 import {detectHistoricalBattleZones} from "./studies/BattleZonesStudy";
@@ -411,9 +412,8 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   const velaFeedRef = useRef<VelaFeed | null>(null);
   if (!velaFeedRef.current) velaFeedRef.current = new VelaFeed();
   const velaFeed = velaFeedRef.current;
-  const [velaSelected, setVelaSelected] = useState(() => {
-    try { return localStorage.getItem("adaline.vela.renderer") === "1" || (import.meta.env.DEV && localStorage.getItem("adaline.vela.renderer") !== "0"); } catch { return false; }
-  });
+  const [velaSelected, setVelaSelected] = useState(true);
+  const [velaProtectedSymbol, setVelaProtectedSymbol] = useState<string|null>(null);
   const [velaFailure, setVelaFailure] = useState("");
   const engineRef = useRef<ChartEngine | null>(null);
   // Remember which symbol currently owns the chart's visible time window.
@@ -1866,6 +1866,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
       // entry replacements and synthetic stop/target edits remain attached to
       // the worker instead of becoming local-only chart changes.
       const overnightPlan = getOvernightPlan();
+      setVelaProtectedSymbol(overnightPlan ? safeSymbol : null);
       overnightProtectedOverlayRef.current = overnightPlan
         ? { symbol: overnightPlan.symbol, phase: overnightPlan.phase }
         : null;
@@ -2791,14 +2792,39 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
     setDrawingTool("cursor");
   }
 
-  const velaActive = velaSelected && marketDataMode === "live" && !mobileChartTradeActive;
+  // Only the existing shared gateway and overlay manager can mutate orders.
+  // Standard Alpaca paper/live orders use the same guarded execution route; EXT uses its existing fallback.
+  const velaOrders: VelaOrderPort = {
+    read: () => {
+      const mode=getSharedExecutionGateway().getMode();
+      const s=positionOverlayRef.current?.getSnapshot()??null;
+      const matching=!!s&&s.symbol===symbol.trim().toUpperCase()&&s.hasPosition;
+      return {mode, snapshot:matching?s:null, editable:Boolean(matching&&(mode==="paper"||mode==="live")&&!overnightProtectedOverlayRef.current)};
+    },
+    apply: async (expected,level,price,expectedMode) => {
+      const gateway=getSharedExecutionGateway(), manager=positionOverlayRef.current;
+      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]')||!canUseVelaBroker(gateway.getMode(),expectedMode,!!overnightProtectedOverlayRef.current,expected,manager.getSnapshot(),symbolRef.current))return false;
+      const id=level==="entry"?expected.entryOrderId:level==="stop"?expected.stopOrderId:expected.targetOrderId;
+      if(!id||!velaPaperOrderMatches(gateway.getSnapshot().rawOpenOrders,id,expected.symbol,level,expected[level]))return false;
+      return manager.applyExternalPrice(expected,level,price);
+    },
+    cancel: async (expected,expectedMode) => {
+      const gateway=getSharedExecutionGateway(),manager=positionOverlayRef.current;
+      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]')||!canUseVelaBroker(gateway.getMode(),expectedMode,!!overnightProtectedOverlayRef.current,expected,manager.getSnapshot(),symbolRef.current))return false;
+      const id=expected.entryOrderId;
+      if(!id||!velaPaperOrderMatches(gateway.getSnapshot().rawOpenOrders,id,expected.symbol,"entry",expected.entry))return false;
+      return manager.cancelExternalOrder(expected);
+    },
+  };
+
+  const velaProtectedFallback = velaProtectedSymbol === symbol.trim().toUpperCase();
+  const velaActive = velaSelected && marketDataMode === "live" && !mobileChartTradeActive && !velaProtectedFallback;
   useEffect(() => {
     if (velaActive) positionOverlayRef.current?.cancelDrag();
     engineRef.current?.setVisualStudiesSuspended(velaActive);
   }, [velaActive]);
-  function chooseVela(enabled:boolean) {
-    setVelaFailure("");setVelaSelected(enabled);
-    try { localStorage.setItem("adaline.vela.renderer", enabled ? "1" : "0"); } catch {}
+  function retryVela() {
+    setVelaFailure("");setVelaSelected(true);
   }
 
   const settingsMode: SettingsMode =
@@ -2896,16 +2922,15 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         />}
 
         <div style={{flex:1,minWidth:0,minHeight:0,display:"flex",flexDirection:"column",position:"relative",overflow:"hidden"}}>
-          <div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
-            <button type="button" onClick={()=>chooseVela(!velaActive)} disabled={marketDataMode!=="live"||mobileChartTradeActive} title={velaActive?"Use existing verified chart order, stop and target controls":"Return to Vela chart"} style={{color:velaActive?"#e2e8f0":"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>{velaActive?"Order controls":"Return to Vela"}</button>
-            {!velaActive&&<span style={{color:"#94a3b8"}}>Existing order tools / fallback</span>}
+          {!velaActive&&marketDataMode==="live"&&!mobileChartTradeActive&&<div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
+            {velaProtectedFallback?<span style={{color:"#94a3b8"}}>Overnight protected-order controls</span>:<button type="button" onClick={retryVela} style={{color:"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>Retry Vela</button>}
             {velaFailure&&<span role="alert" style={{color:"#fbbf24"}}>{velaFailure}</span>}
-          </div>
+          </div>}
           <div style={{flex:1,minWidth:0,minHeight:0,position:"relative"}}>
             <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
               <ChartViewport ref={containerRef} liveStatus={liveStatus} />
             </div>
-            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} feed={velaFeed} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
+            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} feed={velaFeed} orders={velaOrders} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
           </div>
         </div>
 

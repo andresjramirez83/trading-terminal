@@ -4,8 +4,10 @@ import type { PaintItem } from "./VelaStudyModel";
 import { VelaFeed, type VelaBar } from "./VelaFeed";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 import { fetchBars } from "../../../services/api";
+import VelaOrdersPanel, { registerVelaOrderDrawings } from "./VelaOrdersPanel";
+import type { VelaOrderPort } from "./VelaOrderPolicy";
 
-type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;onFailure:(message:string)=>void};
+type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;orders:VelaOrderPort;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
 // Pine uses canonical D/W and minute-count intervals; Adaline uses 1d/1w.
 function velaInterval(tf:string):string{
@@ -53,6 +55,21 @@ function selectPineBars(raw:unknown,range:PineHistoryRange,count:number,warmup:n
   const before=ordered.filter(b=>b.time<from).slice(-warmup);
   return [...before,...inside].slice(-5000);
 }
+// Built-in study; the source is independent of the editable Pine draft.
+const CSMA_SOURCE=`//@version=6
+indicator("Adaline CSMA 50/200", overlay=true)
+sma50 = request.security(syminfo.tickerid, "D", ta.sma(close, 50)[1], lookahead=barmerge.lookahead_on)
+sma200 = request.security(syminfo.tickerid, "D", ta.sma(close, 200)[1], lookahead=barmerge.lookahead_on)
+plot(sma50, title="50 Day SMA", color=color.yellow, linewidth=2)
+plot(sma200, title="200 Day SMA", color=color.red, linewidth=2)`;
+const CSMA_ENABLED_KEY="adaline.vela.csma.enabled.v1";
+function loadCsmaEnabled(){try{return localStorage.getItem(CSMA_ENABLED_KEY)!=="off";}catch{return true;}}
+function saveCsmaEnabled(enabled:boolean){try{localStorage.setItem(CSMA_ENABLED_KEY,enabled?"on":"off");}catch{}}
+const normalizeCsma=(s:string)=>s.replace(/\s+/g,"");
+function isOriginalCsma(source:string){
+  const normalized=normalizeCsma(source);
+  return normalized===normalizeCsma(CSMA_SOURCE)||normalized===normalizeCsma(CSMA_SOURCE.replace("Adaline CSMA 50/200","Daily SMA 50 and 200"));
+}
 const PINE_DRAFT_KEY="adaline.vela.pine.draft.v1";
 const PINE_ACTIVE_KEY="adaline.vela.pine.active.v1";
 // Keep the last successfully applied script across workspace remounts.
@@ -77,11 +94,79 @@ const isProtectedDrawing=(d:any)=>d?.type===OVERLAY||String(d?.type??"").startsW
 const repeatTool=(id:unknown)=>ADALINE_TOOLS.some(t=>t.id===id&&t.fx!==null);
 const isFiniteId=(id:unknown):id is string=>typeof id==="string"&&id.length>0;
 // Keep Vela in charge of actual navigation, including the native price scale.
-const freePanGesture=(e:MouseEvent)=>!e.shiftKey&&(e.button===0||e.button===1);
+const freePanGesture=(e:MouseEvent)=>!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&(e.button===0||e.button===1);
+// Adaline Ctrl-drag zoom: only the documented viewport and autoscale APIs.
+function adalineBoxZoomRange(a:number|null,b:number|null,dx:number,dy:number){
+  if(a===null||b===null||!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=0||a===b||Math.abs(dx)<12||Math.abs(dy)<8)return null;
+  return {from:Math.min(a,b),to:Math.max(a,b)};
+}
+function installAdalineBoxZoom(host:HTMLElement,chart:any,report:(message:string)=>void):()=>void{
+  const renderer=chart?.renderer;
+  if(typeof renderer?.onCrosshairMove!=="function"||typeof chart?.setVisibleRange!=="function"||typeof renderer?.supports!=="function"||!renderer.supports("autoScale")||typeof renderer.set!=="function"){
+    console.warn("[Adaline zoom] Required public viewport API unavailable");return ()=>{};
+  }
+  type Cursor={x:number;y:number;time:number|null;at:number};
+  type Drag={id:number;x:number;y:number;start:number|null;allowed:boolean};
+  let cursor:Cursor|null=null,mouse:{x:number;y:number}|null=null,drag:Drag|null=null,box:HTMLDivElement|null=null,suppressUntil=0,dead=false;
+  const inside=(target:EventTarget|null)=>target instanceof Node&&host.contains(target)&&!(target instanceof Element&&target.closest('button,input,textarea,select,[role="menu"],[role="dialog"],[contenteditable="true"],a'));
+  const sample=(e:MouseEvent)=>cursor&&Math.abs(cursor.x-e.clientX)<=3&&Math.abs(cursor.y-e.clientY)<=3&&performance.now()-cursor.at<30000?cursor.time:null;
+  const block=(e:Event)=>{e.preventDefault();e.stopImmediatePropagation();};
+  const removeBox=()=>{box?.remove();box=null;};
+  const clear=()=>{drag=null;removeBox();};
+  const cancel=()=>{if(drag){suppressUntil=performance.now()+300;clear();}};
+  const idle=()=>!chart.drawings?.getTool?.()&&!chart.drawings?.getMode?.();
+  const paint=(e:PointerEvent)=>{
+    if(!drag?.allowed||!box)return;
+    const r=host.getBoundingClientRect();
+    const x=Math.max(r.left,Math.min(e.clientX,r.right)),y=Math.max(r.top,Math.min(e.clientY,r.bottom));
+    Object.assign(box.style,{left:`${Math.min(drag.x,x)-r.left}px`,top:`${Math.min(drag.y,y)-r.top}px`,width:`${Math.abs(x-drag.x)}px`,height:`${Math.abs(y-drag.y)}px`});
+  };
+  const move=(e:PointerEvent)=>{
+    if(!e.isTrusted||!e.isPrimary||e.pointerType!=="mouse")return;
+    // The renderer still receives moves, so its native crosshair supplies the exact bar time.
+    mouse=inside(e.target)?{x:e.clientX,y:e.clientY}:null;
+    if(!mouse)cursor=null;
+    if(drag&&e.pointerId===drag.id){if(!(e.buttons&1)){cancel();return;}paint(e);}
+  };
+  const off=renderer.onCrosshairMove((e:any)=>{
+    if(dead||!mouse)return;
+    cursor={...mouse,time:e?.paneKind==="price"&&typeof e.time==="number"&&Number.isFinite(e.time)&&Number.isFinite(e.price)?e.time:null,at:performance.now()};
+  });
+  const down=(e:PointerEvent)=>{
+    if(!e.isTrusted||!e.isPrimary||e.pointerType!=="mouse"||e.button!==0||!inside(e.target))return;
+    if(!e.ctrlKey||e.shiftKey||e.altKey||e.metaKey){if(!drag)suppressUntil=0;return;}
+    // Reserve Ctrl+left in the plot; no native drawing press or order drag begins.
+    block(e);cancel();
+    const start=sample(e),allowed=idle()&&start!==null;
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,start,allowed};
+    if(!allowed){report("Ctrl zoom: move over a price candle and finish any active drawing tool first.");return;}
+    box=document.createElement("div");box.setAttribute("aria-hidden","true");
+    Object.assign(box.style,{position:"absolute",zIndex:"30",pointerEvents:"none",border:"1px solid #60a5fa",background:"rgba(59,130,246,.15)",boxSizing:"border-box"});
+    host.appendChild(box);paint(e);
+  };
+  const up=(e:PointerEvent)=>{
+    if(!drag||e.pointerId!==drag.id||!e.isTrusted)return;
+    block(e);const g=drag;const end=inside(e.target)?sample(e):null;clear();suppressUntil=performance.now()+300;
+    if(!g.allowed||!idle()||e.button!==0)return;
+    const range=adalineBoxZoomRange(g.start,end,e.clientX-g.x,e.clientY-g.y);
+    if(!range)return;
+    try{renderer.set("autoScale",true);chart.setVisibleRange(range);report("Vela: Ctrl box zoom (time range + auto price fit)");}
+    catch(err){report(`Vela zoom unavailable: ${String(err)}`);}
+  };
+  const compat=(e:MouseEvent)=>{if(inside(e.target)&&(drag||performance.now()<suppressUntil))block(e);};
+  const key=(e:KeyboardEvent)=>{if(drag&&e.key==="Escape"){block(e);cancel();}};
+  const wheel=()=>{cursor=null;cancel();};
+  window.addEventListener("pointermove",move,true);window.addEventListener("pointerdown",down,true);window.addEventListener("pointerup",up,true);
+  window.addEventListener("mousedown",compat,true);window.addEventListener("mouseup",compat,true);window.addEventListener("click",compat,true);
+  window.addEventListener("pointercancel",cancel,true);window.addEventListener("blur",cancel);window.addEventListener("keydown",key,true);window.addEventListener("wheel",wheel,true);
+  return ()=>{dead=true;clear();try{off?.();}catch{}window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("mousedown",compat,true);window.removeEventListener("mouseup",compat,true);window.removeEventListener("click",compat,true);window.removeEventListener("pointercancel",cancel,true);window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key,true);window.removeEventListener("wheel",wheel,true);};
+}
+
 let registered=false;
 function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
+ registerVelaOrderDrawings(defineDrawing);
  defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[]},shapes:(c:any)=>{
    const out:any[]=[];
    const items=c.props.items as PaintItem[]|undefined;
@@ -101,9 +186,10 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  }});
  registered=true;
 }
-export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure}:Props){
+export default function VelaViewport({symbol,timeframe,visibility,feed,orders,onFailure}:Props){
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
+ const [orderChart,setOrderChart]=useState<any>(null);
  const [toolsOpen,setToolsOpen]=useState(false);
  const [pineOpen,setPineOpen]=useState(false);
  const [pineCode,setPineCode]=useState(loadPineDraft);
@@ -112,6 +198,10 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
  const pineRunRef=useRef<((source:string)=>Promise<void>)|null>(null);
  const pineRemoveRef=useRef<(()=>void)|null>(null);
  const pineActiveSource=useRef<string|null>(loadPineActive());
+ const [csmaEnabled,setCsmaEnabled]=useState(loadCsmaEnabled);
+ const csmaEnabledRef=useRef(csmaEnabled);
+ const [csmaStatus,setCsmaStatus]=useState("Loading");
+ const csmaToggleRef=useRef<(()=>void)|null>(null);
  const savePine=()=>{try{localStorage.setItem(PINE_DRAFT_KEY,pineCode);setPineMessage("Script saved in this browser.");}catch(e){setPineMessage(`Save failed: ${pineError(e)}`);}};
  const [toolReady,setToolReady]=useState(false);
  const toolRef=useRef<((id:string)=>void)|null>(null);
@@ -127,16 +217,21 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
-   let pineHandle:any=null, pineEngineReady=false, pineRunning=false;
+   let pineHandle:any=null, csmaHandle:any=null, pineEngineReady=false, pineRunning=false;
    let pineFetchHistory:((ticker:string,tf:string,range:PineHistoryRange)=>Promise<VelaBar[]>)|null=null;
    let pineTrace="";
    const pineHistoryStats=new Map<string,string>();
    setPineBusy(false);
    setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
-   const runPine=async(source:string,restoring=false)=>{
+   setCsmaStatus(csmaEnabledRef.current?"Loading":"Off");
+   const runPine=async(source:string,restoring=false,builtIn=false)=>{
      if(dead||!ready||!chart||pineRunning)return;
      if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
-     pineRunning=true;pineTrace="";pineHistoryStats.clear();setPineBusy(true);setPineMessage("Running Pine script...");
+     if(!builtIn&&csmaHandle&&chart.indicators().some((h:any)=>h.id===csmaHandle.id)&&isOriginalCsma(source)){
+       setPineMessage("Adaline CSMA 50/200 is already enabled as a built-in study.");return;
+     }
+     pineRunning=true;pineTrace="";pineHistoryStats.clear();setPineBusy(true);
+     if(builtIn)setCsmaStatus("Loading");else setPineMessage("Running Pine script...");
      try{
        if(!pineEngineReady){
          const {PineWorkerEngine}=await import("@luxalgo/vela-pinets");
@@ -172,6 +267,21 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        if(dead)return;
        if(!result?.ok||!result.handle)throw Error(pineError(result?.error??"Pine execution failed"));
        const next=result.handle;
+       if(builtIn){
+         if(csmaHandle&&csmaHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===csmaHandle.id))csmaHandle.remove();
+         csmaHandle=next;
+         if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{if(!dead&&csmaHandle===next)setCsmaStatus(`Error: ${pineError(event?.error??event)}`);}));
+         // Migrate only an exact match of our old CSMA script; preserve its editor draft.
+         const oldSource=pineActiveSource.current;
+         if(oldSource&&isOriginalCsma(oldSource)){
+           if(pineHandle&&pineHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();
+           pineHandle=null;pineActiveSource.current=null;storePineActive(null);
+           setPineMessage("CSMA is now a built-in Adaline study. Your saved draft is unchanged.");
+         }
+         setCsmaStatus("Applied");
+         console.info("[Adaline CSMA] applied",symbol,timeframe,pineTrace);
+         return;
+       }
        if(pineHandle&&pineHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===pineHandle.id))pineHandle.remove();
        pineHandle=next;pineActiveSource.current=source;
        const saved=storePineActive(source);
@@ -179,8 +289,22 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{if(!dead&&pineHandle===next)setPineMessage(`Pine error: ${pineError(event?.error??event)}`);}));
        const note=pineTrace||(source.includes("request.security")?"No secondary fetch observed during initial run.":"");
        setPineMessage((saved?"Script applied. Automatically restored on stock/timeframe changes.":"Script applied for this browser session; persistent storage unavailable.")+(note?" | "+note:""));
-     }catch(e){if(!dead)setPineMessage(`Pine error: ${pineError(e)}${pineTrace?" | "+pineTrace:""}`);}
+     }catch(e){if(!dead){
+       const message=`${pineError(e)}${pineTrace?" | "+pineTrace:""}`;
+       if(builtIn){setCsmaStatus(`Error: ${message}`);console.warn("[Adaline CSMA]",message);}else setPineMessage(`Pine error: ${message}`);
+     }}
      finally{pineRunning=false;if(!dead)setPineBusy(false);}
+   };
+   const toggleCsma=()=>{
+     if(dead||!ready||!chart||pineRunning)return;
+     try{
+       if(csmaEnabledRef.current){
+         if(csmaHandle&&chart.indicators().some((h:any)=>h.id===csmaHandle.id))csmaHandle.remove();
+         csmaHandle=null;csmaEnabledRef.current=false;setCsmaEnabled(false);saveCsmaEnabled(false);setCsmaStatus("Off");
+       }else{
+         csmaEnabledRef.current=true;setCsmaEnabled(true);saveCsmaEnabled(true);void runPine(CSMA_SOURCE,true,true);
+       }
+     }catch(e){setCsmaStatus(`Error: ${pineError(e)}`);}
    };
    const removePine=()=>{
      if(dead||pineRunning)return;
@@ -339,13 +463,19 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        await chart.ready();if(dead)return;window.clearTimeout(timer);
        if(!feed.snapshot(symbol,timeframe).length)throw Error("No matching Alpaca history");
        if(!chart.drawings.supported)throw Error("Vela drawing tools unavailable");
-       ready=true;
-       toolRef.current=action;
-       pineRunRef.current=runPine;pineRemoveRef.current=removePine;
+    ready=true;
+    setOrderChart(chart);
+    toolRef.current=action;
+       pineRunRef.current=runPine;pineRemoveRef.current=removePine;csmaToggleRef.current=toggleCsma;
        rendererSet("freePan",freePanRef.current?freePanGesture:false);
        rendererSet("zoomAnchor","cursor");
+       if(host.current)disposers.push(installAdalineBoxZoom(host.current,chart,report));
        setToolReady(true);
-       if(pineActiveSource.current)void runPine(pineActiveSource.current,true);
+       // Serialize engine registration and execution. The editor owns only its own handle.
+       void (async()=>{
+         if(csmaEnabledRef.current)await runPine(CSMA_SOURCE,true,true);
+         if(!dead&&pineActiveSource.current)await runPine(pineActiveSource.current,true);
+       })();
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
          disposers.push(chart.on(event,(e:any)=>{
@@ -367,7 +497,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
-   return()=>{persist();dead=true;pineRunRef.current=null;pineRemoveRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+   return()=>{persist();dead=true;setOrderChart(null);pineRunRef.current=null;pineRemoveRef.current=null;csmaToggleRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
  },[symbol,timeframe,feed,revision]);
  const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
  const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
@@ -376,7 +506,10 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>setToolsOpen(x=>!x)} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
      <button type="button" disabled={!toolReady} onClick={()=>{setPineOpen(x=>!x);setToolsOpen(false);}} style={{background:pineOpen?"#214b70":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",marginLeft:6,fontSize:12,cursor:"pointer"}} title="Open Pine Editor">&lt;/&gt; Pine Editor</button>
      {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
-       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>DRAWING TOOLS</div>
+       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>ADALINE STUDIES</div>
+       <button type="button" disabled={!toolReady||pineBusy} aria-pressed={csmaEnabled} onClick={()=>csmaToggleRef.current?.()} style={{...buttonStyle,opacity:pineBusy?0.6:1}}>Adaline CSMA 50/200: {csmaEnabled?"ON":"OFF"}</button>
+       <div role="status" style={{fontSize:10,padding:"2px 8px",color:csmaStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}><span style={{color:"#eab308"}}>50</span> / <span style={{color:"#ef4444"}}>200</span> daily ? {csmaStatus}</div>
+       <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>DRAWING TOOLS</div>
        {ADALINE_TOOLS.map(tool=><button type="button" key={tool.id} onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction(tool.id)} style={{...buttonStyle,color:activeTool===tool.id?"#5eead4":"#e2e8f0"}}>{tool.label}{tool.fx!==null?" · repeat":""}</button>)}
        <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("cursor")} style={buttonStyle}>Cursor / stop drawing</button>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>MANAGE DRAWINGS</div>
@@ -389,7 +522,8 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
        <button type="button" onClick={()=>menuAction("reset-view")} style={buttonStyle}>Fit all loaded candles</button>
      </div>}
    </div>
-   <div ref={host} style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}/>
+   <div ref={host} data-adaline-vela-plot="true" style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}/>
+   {orderChart&&<VelaOrdersPanel chart={orderChart} symbol={symbol} timeframe={timeframe} feed={feed} port={orders}/>}
    {pineOpen&&<section aria-label="Pine Editor" onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()} style={{display:"flex",flexDirection:"column",gap:6,height:"min(300px, 40%)",flexShrink:0,minHeight:130,padding:8,background:"#171c24",borderTop:"1px solid #48515e",color:"#e2e8f0"}}>
      <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
        <strong style={{fontSize:12,marginRight:8}}>Pine Editor</strong>
@@ -402,6 +536,6 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,onFailure
      <div role="status" style={{fontSize:11,overflowY:"auto",maxHeight:55,whiteSpace:"pre-wrap",color:pineMessage.includes("error")||pineMessage.includes("failed")?"#fca5a5":"#94a3b8"}}>{pineMessage}</div>
      <div style={{fontSize:10,color:"#94a3b8"}}>One active script. Run remembers the applied script; Save stores the draft; Remove disables auto-restore. Same-symbol daily/weekly history enabled; other secondary intervals and symbols not supported. Verify history availability. Strategy markers are simulated only.</div>
    </section>}
-   <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Order controls for live chart orders</div>
+   <div role="status" style={{padding:"3px 9px",fontSize:11,color:"#94a3b8",background:"#101318",borderTop:"1px solid #252a31"}}>{activeTool&&repeatTool(activeTool)?"Repeat drawing • Esc or Cursor to finish • ":""}{status} • Battlefield is 1m only • Vela order controls</div>
  </div>;
 }
