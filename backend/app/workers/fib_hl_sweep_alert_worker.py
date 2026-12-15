@@ -279,7 +279,7 @@ def send_pushover(event: Dict[str, str]) -> None:
         data={
             "user": user,
             "token": token,
-            "title": f"{event['symbol']} | {event['timeframe']} Fib HL {event['stage']}",
+            "title": f"{event['symbol']} | {event['timeframe']} Liquidity {event['stage']}",
             "message": event["message"],
             "priority": 0,
             "url": os.getenv(
@@ -351,42 +351,20 @@ async def tick(
         service._client = lambda _timeout: client
         for symbol in symbols:
             try:
-                raw = await asyncio.gather(
-                    service.get_bars(symbol, "1m", "extended", lookback="2d", limit=500),
-                    service.get_bars(symbol, "5m", "extended", lookback="5d", limit=500),
-                    service.get_bars(symbol, "15m", "extended", lookback="7d", limit=500),
-                )
-                closed = {tf: closed_bars(bars, tf, now_ms=now_ms)
-                          for tf, bars in zip(TIMEFRAMES, raw)}
-                rows = {tf: normalize_bars(closed[tf]) for tf in TIMEFRAMES}
-                points = {}
-                for tf in TIMEFRAMES:
-                    if len(rows[tf]) >= 55:
-                        points[tf] = await asyncio.to_thread(
-                            _chart_hls, symbol, tf, rows[tf]
-                        )
-
-                events: List[Dict[str, str]] = []
-                # Early, before a 5m or 15m candle finishes, triggered by 1m wicks.
-                for tf in (15, 5):
-                    if tf in points:
-                        events += await asyncio.to_thread(
-                            observed_sweep_alerts, symbol, rows[tf], closed[1],
-                            now_ms, points[tf], tf,
-                        )
-                # A completed TF candle also catches a sweep if 1m data arrived late.
-                for tf in TIMEFRAMES:
-                    if tf in points:
-                        events += await asyncio.to_thread(
-                            observed_closed_sweep_alerts, symbol, rows[tf], now_ms,
-                            tf, points[tf],
-                        )
-                for tf in TIMEFRAMES:
-                    if tf in points:
-                        events += await asyncio.to_thread(
-                            observed_alerts, symbol, rows[tf], now_ms,
-                            points[tf], tf,
-                        )
+                from app.services.meaningful_liquidity_sweep import detect, records, has_recent_volume
+                from app.services.csma_alert_gate import levels_for, allow_market_alert
+                from datetime import datetime as _SweepDatetime, timezone as _SweepTimezone
+                # Single 1m history request; use completed 15m/60m and session levels from that same data.
+                raw_one = await service.get_bars(symbol, "1m", "extended", lookback="5d", limit=6000)
+                sweep_now = _SweepDatetime.now(_SweepTimezone.utc)
+                levels = await levels_for(service, symbol, sweep_now) if has_recent_volume(raw_one, sweep_now.timestamp()) else None
+                events = records(symbol, detect(raw_one, levels, sweep_now.timestamp()), seen, int(sweep_now.timestamp()*1000)) if levels else []
+                if events:
+                    qualified = []
+                    for event in events:
+                        if await allow_market_alert(symbol, signal_price=event["signal_price"], market=service):
+                            qualified.append(event)
+                    events = qualified
                 try:
                     persist_scanner_signals(events)
                 except Exception as exc:
