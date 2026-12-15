@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar } from "../ChartTypes";
+import type { ChartSettings } from "../ChartSettingsTypes";
 import type { PaintItem } from "./VelaStudyModel";
 import { LUXALGO_STRUCTURE_SOURCE } from "./LuxAlgoStructureSource";
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
@@ -9,7 +10,7 @@ import { fetchBars } from "../../../services/api";
 import VelaOrdersPanel, { registerVelaOrderDrawings } from "./VelaOrdersPanel";
 import type { VelaOrderPort } from "./VelaOrderPolicy";
 
-type Props={symbol:string;timeframe:string;visibility:StudyVisibility;feed:VelaFeed;orders:VelaOrderPort;onFailure:(message:string)=>void};
+type Props={symbol:string;timeframe:string;visibility:StudyVisibility;chartSettings:ChartSettings;onChartSettingsChange:(settings:ChartSettings)=>void;feed:VelaFeed;orders:VelaOrderPort;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
 // Pine uses canonical D/W and minute-count intervals; Adaline uses 1d/1w.
 function velaInterval(tf:string):string{
@@ -164,13 +165,72 @@ function installAdalineBoxZoom(host:HTMLElement,chart:any,report:(message:string
   return ()=>{dead=true;clear();try{off?.();}catch{}window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("mousedown",compat,true);window.removeEventListener("mouseup",compat,true);window.removeEventListener("click",compat,true);window.removeEventListener("pointercancel",cancel,true);window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key,true);window.removeEventListener("wheel",wheel,true);};
 }
 
+// Session bands use the same saved ChartPanel preferences as the legacy renderer.
+type SessionKey = "premarket" | "regular" | "afterHours" | "closed";
+type SessionSettings = ChartSettings["sessionBands"];
+const SESSION_COLORS = {premarket:"#3b82f6", regular:"#94a3b8", afterHours:"#a855f7", closed:"#c0c0c0"} as const;
+const SESSION_COLOR_KEYS = {premarket:"premarketColor", regular:"regularColor", afterHours:"afterHoursColor", closed:"closedColor"} as const;
+const sessionClock = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+type SessionSegment = {key:SessionKey;day:string;first:number;last:number};
+type SessionPaint = {times:number[];segments:SessionSegment[];settings:SessionSettings};
+function sessionColor(s:SessionSettings,key:SessionKey){
+ const color=s[SESSION_COLOR_KEYS[key]];
+ return typeof color==="string"&&/^#[0-9a-f]{6}$/i.test(color)?color:SESSION_COLORS[key];
+}
+function sessionRgba(hex:string,alpha:number){
+ return `rgba(${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)},${alpha})`;
+}
+function makeSessionPaint(bars:readonly VelaBar[],tf:string,settings:SessionSettings):SessionPaint|null{
+ const minutes=Number(velaInterval(tf));
+ if(!settings.enabled||!Number.isFinite(minutes)||minutes<=0||minutes>=1440||!bars.length)return null;
+ const times:number[]=[],segments:SessionSegment[]=[];
+ for(const b of bars){
+   if(!Number.isFinite(b.time))continue;
+   const parts=sessionClock.formatToParts(new Date(b.time));
+   const part=(name:string)=>parts.find(p=>p.type===name)?.value??"";
+   const minute=(Number(part("hour"))%24)*60+Number(part("minute"));
+   const day=`${part("year")}-${part("month")}-${part("day")}`;
+   const weekend=part("weekday")==="Sat"||part("weekday")==="Sun";
+   const key:SessionKey=weekend||minute<240||minute>=1200?"closed":minute<570?"premarket":minute<960?"regular":"afterHours";
+   times.push(b.time);
+   const previous=segments.at(-1);
+   if(previous&&previous.key===key&&previous.day===day)previous.last=b.time;
+   else segments.push({key,day,first:b.time,last:b.time});
+ }
+ return {times,segments,settings};
+}
+function sessionBandShapes(c:any,paint:SessionPaint|null|undefined):any[]{
+ if(!paint||!paint.settings.enabled)return [];
+ const width=Number(c.width),height=Number(c.height??c.view?.height);
+ if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return [];
+ const out:any[]=[], {times,segments,settings}=paint;
+ let half=3;
+ for(let i=1;i<times.length;i++){
+   const a=c.x(times[i-1]),b=c.x(times[i]);
+   if(Number.isFinite(a)&&Number.isFinite(b)&&b>a){half=(b-a)/2;break;}
+ }
+ const opacity=Number.isFinite(settings.opacity)?Math.max(0,Math.min(.25,settings.opacity)):.08;
+ for(let i=0;i<segments.length;i++){
+   const seg=segments[i],a=c.x(seg.first),b=c.x(seg.last);
+   if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+   const left=Math.max(0,a-half),right=Math.min(width,b+half);
+   if(right<=left)continue;
+   const enabled=seg.key==="closed"||settings[seg.key];
+   const color=sessionColor(settings,seg.key);
+   if(enabled&&opacity>0)out.push({kind:"rect",from:[left,0],to:[right,height],fill:sessionRgba(color,opacity),stroke:{color:"transparent",width:1},hit:false,front:false});
+   const boundary=a-half;
+   if(settings.separators&&i>0&&boundary>=0&&boundary<=width)out.push({kind:"line",from:[boundary,0],to:[boundary,height],stroke:{color:sessionRgba(color,Math.max(.2,opacity*2)),width:1,dash:"dashed"},hit:false,front:false});
+ }
+ return out;
+}
+
 let registered=false;
 function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[]},shapes:(c:any)=>{
-   const out:any[]=[];
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null},shapes:(c:any)=>{
+   const out:any[]=sessionBandShapes(c,c.props.sessionBands);
    const items=c.props.items as PaintItem[]|undefined;
    if(!items)return out;
    for(const item of items){
@@ -188,11 +248,16 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  }});
  registered=true;
 }
-export default function VelaViewport({symbol,timeframe,visibility,feed,orders,onFailure}:Props){
+export default function VelaViewport({symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onFailure}:Props){
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
  const [orderChart,setOrderChart]=useState<any>(null);
  const [toolsOpen,setToolsOpen]=useState(false);
+ const [settingsOpen,setSettingsOpen]=useState(false);
+ const sessionSettingsRef=useRef(chartSettings.sessionBands);
+ const sessionRefreshRef=useRef<(()=>void)|null>(null);
+ const updateSessionSettings=(patch:Partial<SessionSettings>)=>onChartSettingsChange({...chartSettings,sessionBands:{...chartSettings.sessionBands,...patch}});
+ useEffect(()=>{sessionSettingsRef.current=chartSettings.sessionBands;sessionRefreshRef.current?.();},[chartSettings.sessionBands]);
  const [pineOpen,setPineOpen]=useState(false);
  const [pineCode,setPineCode]=useState(loadPineDraft);
  const [pineBusy,setPineBusy]=useState(false);
@@ -220,6 +285,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
    let dead=false, ready=false, workspace:any=null, chart:any=null, worker:Worker|null=null, offFeed:(()=>void)|null=null, resize:ResizeObserver|null=null, saveTimer:number|undefined, timer:number|undefined, workTimer:number|undefined;
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
+   let sessionPaint:SessionPaint|null=null,sessionTail:number|undefined,sessionFirst:number|undefined,sessionCount=-1,sessionConfig:SessionSettings|undefined;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
    let pineHandle:any=null, csmaHandle:any=null, luxStructureHandle:any=null, pineEngineReady=false, pineRunning=false;
    let luxStructureAttempted=false;
@@ -371,16 +437,22 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
      overlayPainting=true;
      try {
        const bars=feed.snapshot(symbol,timeframe), first=bars[0];if(!first)return false;
+       const visibleBars=bars.slice(-1000),tail=visibleBars.at(-1)?.time,head=visibleBars[0]?.time,config=sessionSettingsRef.current;
+       if(sessionConfig!==config||sessionTail!==tail||sessionFirst!==head||sessionCount!==visibleBars.length){
+         sessionPaint=makeSessionPaint(visibleBars,timeframe,config);sessionConfig=config;sessionTail=tail;sessionFirst=head;sessionCount=visibleBars.length;
+       }
+       const overlayProps={items:latest,sessionBands:sessionPaint};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
        overlayId=existing?.id;
        if(!overlayId){
-         const d=chart.drawings.add(OVERLAY,{paneId:"price",anchors:[{time:first.time,price:first.close}],props:{items:latest}});
+         const d=chart.drawings.add(OVERLAY,{paneId:"price",anchors:[{time:first.time,price:first.close}],props:overlayProps});
          if(!d)throw Error("Adaline overlay could not mount");overlayId=d.id;chart.drawings.lock(d.id);
-       }else chart.drawings.update(overlayId,{props:{items:latest}});
+       }else chart.drawings.update(overlayId,{props:overlayProps});
      return true;
      }catch(e){report(`Vela chart ready • custom overlay unavailable: ${String(e)}`);return false;}
      finally{overlayPainting=false;}
    };
+   sessionRefreshRef.current=paint;
    // Native "remove all drawings" also removes locked objects. Repair only the
    // automatic overlay, once after the synchronous drawing transaction ends.
    const repairOverlay=()=>{
@@ -555,22 +627,32 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
        disposers.push(chart.on("drawing:tool",syncTool));
        syncTool();
        resize=new ResizeObserver(()=>{if(!dead)chart?.resize();});if(host.current)resize.observe(host.current);
-       offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;if(kind==="history"){persist();setRevision(x=>x+1);}else run();});
+       offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;if(kind==="history"){persist();setRevision(x=>x+1);}else{if(sessionSettingsRef.current.enabled&&feed.snapshot(symbol,timeframe).at(-1)?.time!==sessionTail)paint();run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
        worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
-       report(`Vela • ${symbol} ${timeframe}`);syncIndicators();run();
+       report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(sessionSettingsRef.current.enabled)paint();run();
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
-   return()=>{persist();dead=true;setOrderChart(null);pineRunRef.current=null;pineRemoveRef.current=null;csmaToggleRef.current=null;refreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+   return()=>{persist();dead=true;setOrderChart(null);pineRunRef.current=null;pineRemoveRef.current=null;csmaToggleRef.current=null;refreshRef.current=null;sessionRefreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
  },[symbol,timeframe,feed,revision]);
  const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
  const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
  return <div data-adaline-vela="true" style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",background:"#101318",minHeight:0}}>
    <div style={{position:"absolute",top:8,left:240,zIndex:20}}>
-     <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>setToolsOpen(x=>!x)} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
-     <button type="button" disabled={!toolReady} onClick={()=>{setPineOpen(x=>!x);setToolsOpen(false);}} style={{background:pineOpen?"#214b70":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",marginLeft:6,fontSize:12,cursor:"pointer"}} title="Open Pine Editor">&lt;/&gt; Pine Editor</button>
+     <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>{setToolsOpen(x=>!x);setSettingsOpen(false);}} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
+     <button type="button" disabled={!toolReady} onClick={()=>{setPineOpen(x=>!x);setToolsOpen(false);setSettingsOpen(false);}} style={{background:pineOpen?"#214b70":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",marginLeft:6,fontSize:12,cursor:"pointer"}} title="Open Pine Editor">&lt;/&gt; Pine Editor</button>
+     <button type="button" aria-label="Chart Settings" aria-expanded={settingsOpen} onClick={()=>{setSettingsOpen(x=>!x);setToolsOpen(false);}} style={{...buttonStyle,background:settingsOpen?"#214b70":"#202631",border:"1px solid #48515e",marginLeft:6,padding:"5px 9px",fontSize:12}} title="Chart Settings">&#9881; Settings</button>
+     {settingsOpen&&<section aria-label="Vela chart settings" onKeyDown={e=>{e.stopPropagation();if(e.key==="Escape")setSettingsOpen(false);}} onKeyUp={e=>e.stopPropagation()} style={{position:"absolute",top:34,left:0,width:254,maxHeight:"65vh",overflowY:"auto",padding:12,display:"flex",flexDirection:"column",gap:9,background:"#1b2028",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008",fontSize:12,zIndex:25}}>
+       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}><strong>Chart Settings</strong><button type="button" onClick={()=>setSettingsOpen(false)} style={buttonStyle} aria-label="Close settings">Close</button></div>
+       <strong style={{fontSize:11,color:"#94a3b8"}}>SESSION BANDS</strong>
+       <label style={{display:"flex",alignItems:"center",gap:6}}><input type="checkbox" checked={chartSettings.sessionBands.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>Show session bands</label>
+       {([ ["premarket","Premarket"],["regular","Regular hours"],["afterHours","After hours"],["closed","Closed / overnight"] ] as const).map(([key,label])=><div key={key} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6}}><label style={{display:"flex",alignItems:"center",gap:6}}>{key!=="closed"?<input type="checkbox" disabled={!chartSettings.sessionBands.enabled} checked={chartSettings.sessionBands[key]} onChange={e=>updateSessionSettings({[key]:e.target.checked})}/>:<span style={{width:17}}/>}{label}</label><input type="color" aria-label={`${label} color`} disabled={!chartSettings.sessionBands.enabled} value={sessionColor(chartSettings.sessionBands,key)} onChange={e=>updateSessionSettings({[SESSION_COLOR_KEYS[key]]:e.target.value})} style={{width:32,height:23,padding:0,background:"transparent",border:0}}/></div>)}
+       <label>Opacity {Math.round(chartSettings.sessionBands.opacity*100)}%<input aria-label="Session band opacity" type="range" min={2} max={20} step={1} disabled={!chartSettings.sessionBands.enabled} value={Math.round(chartSettings.sessionBands.opacity*100)} onChange={e=>updateSessionSettings({opacity:Number(e.target.value)/100})} style={{display:"block",width:"100%"}}/></label>
+       <label style={{display:"flex",alignItems:"center",gap:6}}><input type="checkbox" disabled={!chartSettings.sessionBands.enabled} checked={!!chartSettings.sessionBands.separators} onChange={e=>updateSessionSettings({separators:e.target.checked})}/>Session separator lines</label>
+       <span style={{fontSize:10,color:"#94a3b8"}}>Intraday price pane. Session times follow New York daylight saving time. Preferences use Adaline's existing chart settings.</span>
+     </section>}
      <span role="status" title={luxStructureStatus} style={{marginLeft:8,fontSize:11,color:luxStructureStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}>LuxAlgo SMC: {luxStructureStatus.startsWith("Error")?"Error (see console)":luxStructureStatus}</span>
      {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>ADALINE STUDIES</div>

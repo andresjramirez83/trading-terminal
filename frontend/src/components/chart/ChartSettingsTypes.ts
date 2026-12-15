@@ -12,6 +12,11 @@ export type ChartSettings = {
     regular: boolean;
     afterHours: boolean;
     opacity: number;
+    separators?: boolean;
+    premarketColor?: string;
+    regularColor?: string;
+    afterHoursColor?: string;
+    closedColor?: string;
   };
 
   atrExpansion: {
@@ -32,6 +37,11 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
     regular: false,
     afterHours: true,
     opacity: 0.08,
+    separators: false,
+    premarketColor: "#3b82f6",
+    regularColor: "#94a3b8",
+    afterHoursColor: "#a855f7",
+    closedColor: "#c0c0c0",
   },
 
   atrExpansion: {
