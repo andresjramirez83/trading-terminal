@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar } from "../ChartTypes";
 import type { PaintItem } from "./VelaStudyModel";
+import { LUXALGO_STRUCTURE_SOURCE } from "./LuxAlgoStructureSource";
+const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
 import { VelaFeed, type VelaBar } from "./VelaFeed";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 import { fetchBars } from "../../../services/api";
@@ -201,6 +203,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
  const [csmaEnabled,setCsmaEnabled]=useState(loadCsmaEnabled);
  const csmaEnabledRef=useRef(csmaEnabled);
  const [csmaStatus,setCsmaStatus]=useState("Loading");
+ const [luxStructureStatus,setLuxStructureStatus]=useState("Loading");
  const csmaToggleRef=useRef<(()=>void)|null>(null);
  const savePine=()=>{try{localStorage.setItem(PINE_DRAFT_KEY,pineCode);setPineMessage("Script saved in this browser.");}catch(e){setPineMessage(`Save failed: ${pineError(e)}`);}};
  const [toolReady,setToolReady]=useState(false);
@@ -211,27 +214,33 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
  const freePanRef=useRef(true);
  const [revision,setRevision]=useState(0);
  useEffect(()=>{visibilityRef.current=visibility;refreshRef.current?.();},[visibility]);
+ useEffect(()=>{if(!pineBusy)refreshRef.current?.();},[pineBusy]);
  useEffect(()=>{failureRef.current=onFailure;},[onFailure]);
  useEffect(()=>{
    let dead=false, ready=false, workspace:any=null, chart:any=null, worker:Worker|null=null, offFeed:(()=>void)|null=null, resize:ResizeObserver|null=null, saveTimer:number|undefined, timer:number|undefined, workTimer:number|undefined;
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
-   let pineHandle:any=null, csmaHandle:any=null, pineEngineReady=false, pineRunning=false;
+   let pineHandle:any=null, csmaHandle:any=null, luxStructureHandle:any=null, pineEngineReady=false, pineRunning=false;
+   let luxStructureAttempted=false;
+   setLuxStructureStatus(visibilityRef.current.marketStructure?"Loading":"Off");
    let pineFetchHistory:((ticker:string,tf:string,range:PineHistoryRange)=>Promise<VelaBar[]>)|null=null;
    let pineTrace="";
    const pineHistoryStats=new Map<string,string>();
    setPineBusy(false);
    setPineMessage(pineActiveSource.current?"Restoring script...":"Run a script to add it to the chart.");
    setCsmaStatus(csmaEnabledRef.current?"Loading":"Off");
-   const runPine=async(source:string,restoring=false,builtIn=false)=>{
+   const runPine=async(source:string,restoring=false,builtIn=false,nativeStructure=false)=>{
      if(dead||!ready||!chart||pineRunning)return;
      if(!source.trim()){setPineMessage("Enter a Pine script first.");return;}
+     if(!nativeStructure&&!builtIn&&isLuxAlgoStructureSource(source)){
+       setPineMessage("LuxAlgo SMC is managed by the Market Structure study toggle. No duplicate added.");return;
+     }
      if(!builtIn&&csmaHandle&&chart.indicators().some((h:any)=>h.id===csmaHandle.id)&&isOriginalCsma(source)){
        setPineMessage("Adaline CSMA 50/200 is already enabled as a built-in study.");return;
      }
      pineRunning=true;pineTrace="";pineHistoryStats.clear();setPineBusy(true);
-     if(builtIn)setCsmaStatus("Loading");else setPineMessage("Running Pine script...");
+     if(nativeStructure)setLuxStructureStatus("Loading");else if(builtIn)setCsmaStatus("Loading");else setPineMessage("Running Pine script...");
      try{
        if(!pineEngineReady){
          const {PineWorkerEngine}=await import("@luxalgo/vela-pinets");
@@ -259,7 +268,36 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
                return rows;
              }catch(error){pineTrace=`${name} ${interval}: ${pineError(error)}`;console.warn("[Adaline Pine gateway]",error);throw error;}
            };
-           return execute({...req,fetchSeries},handlers);
+           // Read-only diagnostic of the existing native indicator execution.
+            // The original renderer still receives the unmodified model.
+            let auditSession:ReturnType<typeof execute>|undefined;
+            let auditBusy=false,auditLastBar=-1,auditReports=0,auditLastAttempt=0;
+            const auditExpected:string[]=["Bridge_swingHigh_price","Bridge_swingHigh_time","Bridge_swingLow_price","Bridge_swingLow_time","Bridge_internalHigh_price","Bridge_internalHigh_time","Bridge_internalLow_price","Bridge_internalLow_time","Bridge_swing_bias","Bridge_swingBullishBOS","Bridge_swingBullishCHoCH","Bridge_swingBearishBOS","Bridge_swingBearishCHoCH","Bridge_internal_bias","Bridge_internalBullishBOS","Bridge_internalBullishCHoCH","Bridge_internalBearishBOS","Bridge_internalBearishCHoCH","Bridge_bar_time","Bridge_bar_index"];
+            auditSession=execute({...req,fetchSeries},{...handlers,onModel(model){
+              handlers.onModel(model);
+              if(dead||!/^Smart Money Concepts(?:\s|$)/.test(model.title)||auditBusy||auditReports>=3||Date.now()-auditLastAttempt<1000)return;
+              auditBusy=true;auditLastAttempt=Date.now();
+              void Promise.resolve().then(async()=>{
+                if(dead)return;
+                if(!auditSession?.getContext){console.warn("[LuxAlgo Bridge Audit] getContext unavailable");auditReports=3;return;}
+                const ctx=await auditSession.getContext(["plots","barIndex","meta"]);
+                if(dead||!ctx)return;
+                const missing=auditExpected.filter(k=>!Array.isArray(ctx.plots?.[k])||!ctx.plots[k].length);
+                const tail=ctx.plots?.Bridge_bar_time?.at(-1);
+                const tailTime=typeof tail?.value==="number"?tail.value:-1;
+                if(!missing.length&&tailTime===auditLastBar)return;
+                const details=Object.fromEntries(auditExpected.map(k=>{
+                  const values=ctx.plots?.[k]??[];
+                  return [k,{count:values.length,first:values[0],last:values.at(-1),ones:/(BOS|CHoCH)$/.test(k)?values.filter(v=>v.value===1).length:undefined}];
+                }));
+                const clock=ctx.plots?.Bridge_bar_time??[];
+                const clockAligned=clock.length>0&&clock.every(v=>v.time===v.value);
+                const seriesAligned=!missing.length&&auditExpected.every(k=>ctx.plots[k].length===clock.length&&ctx.plots[k].every((v,i)=>v.time===clock[i].time));
+                console.info("[LuxAlgo Bridge Audit]",JSON.stringify({symbol,timeframe,barIndex:ctx.barIndex,tailTime,missing,clockAligned,seriesAligned,keys:Object.keys(ctx.plots??{}),details}));
+                auditLastBar=tailTime;auditReports++;
+              }).catch(error=>{if(!dead)console.warn("[LuxAlgo Bridge Audit]",pineError(error));}).finally(()=>{auditBusy=false;});
+            }});
+            return auditSession;
          };
          chart.registerEngine("pine",engine);pineEngineReady=true;
        }
@@ -267,6 +305,16 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
        if(dead)return;
        if(!result?.ok||!result.handle)throw Error(pineError(result?.error??"Pine execution failed"));
        const next=result.handle;
+       if(nativeStructure){
+         luxStructureHandle=next;
+         if(!visibilityRef.current.marketStructure){next.remove();luxStructureHandle=null;luxStructureAttempted=false;setLuxStructureStatus("Off");return;}
+         if(typeof next.on==="function")disposers.push(next.on("error",(event:any)=>{
+           if(!dead&&luxStructureHandle===next){const message=pineError(event?.error??event);setLuxStructureStatus(`Error: ${message}`);console.warn("[LuxAlgo SMC]",message);}
+         }));
+         setLuxStructureStatus("Pine applied - verify chart");
+         console.info("[LuxAlgo SMC] native Pine applied",symbol,timeframe);
+         return;
+       }
        if(builtIn){
          if(csmaHandle&&csmaHandle.id!==next.id&&chart.indicators().some((h:any)=>h.id===csmaHandle.id))csmaHandle.remove();
          csmaHandle=next;
@@ -291,7 +339,8 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
        setPineMessage((saved?"Script applied. Automatically restored on stock/timeframe changes.":"Script applied for this browser session; persistent storage unavailable.")+(note?" | "+note:""));
      }catch(e){if(!dead){
        const message=`${pineError(e)}${pineTrace?" | "+pineTrace:""}`;
-       if(builtIn){setCsmaStatus(`Error: ${message}`);console.warn("[Adaline CSMA]",message);}else setPineMessage(`Pine error: ${message}`);
+       if(nativeStructure){setLuxStructureStatus(`Error: ${message}`);console.warn("[LuxAlgo SMC]",message);}
+       else if(builtIn){setCsmaStatus(`Error: ${message}`);console.warn("[Adaline CSMA]",message);}else setPineMessage(`Pine error: ${message}`);
      }}
      finally{pineRunning=false;if(!dead)setPineBusy(false);}
    };
@@ -402,7 +451,9 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
      if(running){queued=true;return;}
      running=true;lastKey=key;const id=++job;
      const bars=data.map(b=>({...b,time:b.time/1000 as CleanBar["time"]}));
-     worker.postMessage({id,bars,visibility:v,timeframe,context:context.data});
+     // The original LuxAlgo Pine indicator is the only visible market structure overlay in Vela.
+     // Adaline custom studies still use their existing port pending a validated Pine event bridge.
+     worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:context.data});
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
    };
    const handles=new Map<string,any>();
@@ -413,7 +464,21 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
        try{let h=handles.get(key);if(h&&!chart.indicators().some((i:any)=>i.id===h.id)){handles.delete(key);h=undefined;}if(enabled&&!h){h=chart.addNativeIndicator(type,{id:`adaline.${key}`,inputs});handles.set(key,h);}if(h&&h.visible!==enabled)h.setVisible(enabled);}catch(e){console.warn("[Vela indicator]",key,e);}
      }
    };
-   refreshRef.current=()=>{syncIndicators();run();};
+   const syncLuxStructure=async()=>{
+     if(dead||!ready||!chart)return;
+     try{
+       const attached=luxStructureHandle&&chart.indicators().some((h:any)=>h.id===luxStructureHandle.id);
+       if(luxStructureHandle&&!attached){luxStructureHandle=null;luxStructureAttempted=false;}
+       if(!visibilityRef.current.marketStructure){
+         if(luxStructureHandle){luxStructureHandle.remove();luxStructureHandle=null;}
+         luxStructureAttempted=false;setLuxStructureStatus("Off");return;
+       }
+       if(pineRunning||luxStructureHandle||luxStructureAttempted)return;
+       luxStructureAttempted=true;
+       await runPine(LUXALGO_STRUCTURE_SOURCE+"\nplot(swingHigh.currentLevel, title=\"Bridge_swingHigh_price\", display=display.none)\nplot(swingHigh.barTime, title=\"Bridge_swingHigh_time\", display=display.none)\nplot(swingLow.currentLevel, title=\"Bridge_swingLow_price\", display=display.none)\nplot(swingLow.barTime, title=\"Bridge_swingLow_time\", display=display.none)\nplot(internalHigh.currentLevel, title=\"Bridge_internalHigh_price\", display=display.none)\nplot(internalHigh.barTime, title=\"Bridge_internalHigh_time\", display=display.none)\nplot(internalLow.currentLevel, title=\"Bridge_internalLow_price\", display=display.none)\nplot(internalLow.barTime, title=\"Bridge_internalLow_time\", display=display.none)\nplot(swingTrend.bias, title=\"Bridge_swing_bias\", display=display.none)\nplot(currentAlerts.swingBullishBOS ? 1 : 0, title=\"Bridge_swingBullishBOS\", display=display.none)\nplot(currentAlerts.swingBullishCHoCH ? 1 : 0, title=\"Bridge_swingBullishCHoCH\", display=display.none)\nplot(currentAlerts.swingBearishBOS ? 1 : 0, title=\"Bridge_swingBearishBOS\", display=display.none)\nplot(currentAlerts.swingBearishCHoCH ? 1 : 0, title=\"Bridge_swingBearishCHoCH\", display=display.none)\nplot(internalTrend.bias, title=\"Bridge_internal_bias\", display=display.none)\nplot(currentAlerts.internalBullishBOS ? 1 : 0, title=\"Bridge_internalBullishBOS\", display=display.none)\nplot(currentAlerts.internalBullishCHoCH ? 1 : 0, title=\"Bridge_internalBullishCHoCH\", display=display.none)\nplot(currentAlerts.internalBearishBOS ? 1 : 0, title=\"Bridge_internalBearishBOS\", display=display.none)\nplot(currentAlerts.internalBearishCHoCH ? 1 : 0, title=\"Bridge_internalBearishCHoCH\", display=display.none)\nplot(time, title=\"Bridge_bar_time\", display=display.none)\nplot(bar_index, title=\"Bridge_bar_index\", display=display.none)\n",true,false,true);
+     }catch(e){setLuxStructureStatus(`Error: ${pineError(e)}`);}
+   };
+   refreshRef.current=()=>{syncIndicators();run();void syncLuxStructure();};
    const boot=async()=>{
      try{
        const [{VelaWorkspace},{defineDrawing}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
@@ -475,6 +540,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
        void (async()=>{
          if(csmaEnabledRef.current)await runPine(CSMA_SOURCE,true,true);
          if(!dead&&pineActiveSource.current)await runPine(pineActiveSource.current,true);
+         if(!dead)await syncLuxStructure();
        })();
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
@@ -505,6 +571,7 @@ export default function VelaViewport({symbol,timeframe,visibility,feed,orders,on
    <div style={{position:"absolute",top:8,left:240,zIndex:20}}>
      <button type="button" disabled={!toolReady} onPointerDown={e=>e.preventDefault()} onClick={()=>setToolsOpen(x=>!x)} style={{background:activeTool?.startsWith("adaline.")?"#24433d":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",fontSize:12,cursor:"pointer"}}>Adaline Tools ▾</button>
      <button type="button" disabled={!toolReady} onClick={()=>{setPineOpen(x=>!x);setToolsOpen(false);}} style={{background:pineOpen?"#214b70":"#202631",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:5,padding:"5px 9px",marginLeft:6,fontSize:12,cursor:"pointer"}} title="Open Pine Editor">&lt;/&gt; Pine Editor</button>
+     <span role="status" title={luxStructureStatus} style={{marginLeft:8,fontSize:11,color:luxStructureStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}>LuxAlgo SMC: {luxStructureStatus.startsWith("Error")?"Error (see console)":luxStructureStatus}</span>
      {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>ADALINE STUDIES</div>
        <button type="button" disabled={!toolReady||pineBusy} aria-pressed={csmaEnabled} onClick={()=>csmaToggleRef.current?.()} style={{...buttonStyle,opacity:pineBusy?0.6:1}}>Adaline CSMA 50/200: {csmaEnabled?"ON":"OFF"}</button>
