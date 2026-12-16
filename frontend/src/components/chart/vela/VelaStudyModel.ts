@@ -1,4 +1,4 @@
-import { reversalSession, reversalPoints } from "./ReversalProjectionStudy";
+import { reversalPoints } from "./ReversalProjectionStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
@@ -154,8 +154,9 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     if(upper!==undefined&&target!==undefined&&!same)draw(target,"#22c55e","T1 TARGET");
     draw(lower,"#fb7185","-3 VWAP REF");
   });
-  if(visibility.reversalProjection&&["1m","1min"].includes(timeframe.toLowerCase()))safe("Reversal projection",()=>{
-    const completed=reversalSession(bars.slice(0,Math.min(last+1,bars.length-1)).map(b=>({...b,time:Number(b.time)})));
+  if(visibility.reversalProjection)safe("Reversal projection",()=>{
+    // All displayed intervals use the same independent, completed 1m source.
+    const completed=context.reversalBars??[];
     for(const {episode,points} of reversalPoints(completed,context.reversalFlow)){
       if(!points.length)continue;const first=points[0],end=points[points.length-1];
       line(first.time*1000,first.fib,end.time*1000,"#eab308","REV FIB 50%",episode.active,true);
