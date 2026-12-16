@@ -111,7 +111,8 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
   };
   const resetHandle=(h:Handle)=>{
     const r=record(h.id);const b=feed.snapshot(symbol,timeframe).at(-1);
-    if(r?.anchors?.[0]&&b)mutate(()=>chart.drawings.update(h.id,{anchors:[{...r.anchors[0],time:b.time,price:h.expected[h.level]}]}));
+    // Do not write identical anchors: ordinary chart clicks/pans must not redraw order lines.
+    if(r?.anchors?.[0]&&b&&r.anchors[0].price!==h.expected[h.level])mutate(()=>chart.drawings.update(h.id,{anchors:[{...r.anchors[0],time:b.time,price:h.expected[h.level]}]}));
   };
   const discard=()=>{
     gesture.current=null;
@@ -185,6 +186,11 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     const read=()=>{
       if(dead)return;
       const next=readCurrent();const s=next.snapshot;
+      // Adaline drag isolation: native Vela owns the drawing throughout pointerdown/up.
+      // Ordinary 200ms overlay refreshes must not serialize, replace or repaint it.
+      // Loss of editability, symbol/position or mode still invalidates immediately.
+      // Any other broker change is checked against the captured snapshot on release.
+      if(gesture.current&&s&&next.editable&&next.mode===baseline.current.mode)return;
       if(quick&&(!quickAllowed()||chart.drawings.getTool?.()||chart.drawings.getMode?.()||(quickId&&!chart.drawings.all().some((d:any)=>d.id===quickId&&d.type===PLAN))))clearQuick("Limit draft discarded: order or drawing state changed.");
       setView(old=>old.mode===next.mode&&old.editable===next.editable&&sameOrderSnapshot(old.snapshot,s)?old:next);
       const changed=baseline.current.mode!==next.mode||baseline.current.editable!==next.editable||!sameOrderSnapshot(baseline.current.snapshot,s);
@@ -254,7 +260,11 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
         if(dead||gesture.current!==g)return;
         const now=readCurrent();
         const changed=g.handles.filter(h=>{const p=record(h.id)?.anchors?.[0]?.price;return valid(p)&&roundToTick(p)!==h.expected[h.level];});
-        if(pending.current||!now.editable||changed.length!==1||changed[0]?.mode!==now.mode||!g.edited.has(changed[0]?.id)||g.edited.size!==1||!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot)){discard();return;}
+        if(pending.current||!now.editable||changed.length!==1||changed[0]?.mode!==now.mode||!g.edited.has(changed[0]?.id)||g.edited.size!==1||!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot)){
+          if(changed.length===1&&!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot))setMessage("Broker order changed during drag; original price retained. Drag again.");
+          else if(changed.length>0)setMessage("Drag could not be validated; no order changed.");
+          discard();return;
+        }
         const h=changed[0];const raw=record(h.id)?.anchors?.[0]?.price;const price=valid(raw)?roundToTick(raw):0;
         if(!valid(price)||!canEditVelaLevel(h.expected,h.level)||price===h.expected[h.level]){discard();return;}
         gesture.current=null;
@@ -286,6 +296,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     let frame=0;
     const layout=()=>{
       if(dead)return;
+      if(gesture.current){frame=requestAnimationFrame(layout);return;}
       const el=cancelRef.current, host=plotHost(), ui=root.current, g=geometry.get(geometryKey.current);
       if(el&&host&&ui){
         const base=ui.getBoundingClientRect(), hr=host.getBoundingClientRect();
