@@ -3,7 +3,7 @@ import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
-import { detectBattleZones, selectDisplayedBattleZone } from "../studies/BattleZonesStudy";
+import { detectBattleZones } from "../studies/BattleZonesStudy";
 import { buildAutomaticDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
@@ -103,7 +103,7 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     if(visibility.battleZones)safe("Battle zones",()=>{
       // Exclude the in-progress candle and respect the canonical as-of boundary.
       const closed=bars.slice(0,Math.min(last+1,bars.length-1));
-      const z=selectDisplayedBattleZone(detectBattleZones(closed),timeframe);if(z)line(z.startTime*1000,z.price,(z.confirmationTime??z.endTime)*1000,"#60a5fa","BATTLE",true,true);
+      for(const z of detectBattleZones(closed))line(z.startTime*1000,z.price,(z.confirmationTime??z.endTime)*1000,"#60a5fa","BATTLE",true,true);
       // Historical hourly/structural lines are not part of the new-high-only display.
     });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
