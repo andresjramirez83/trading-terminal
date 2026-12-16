@@ -2046,3 +2046,11 @@ export async function fetchScannerMarket(signal?: AbortSignal): Promise<ScannerM
   if (!response.ok) throw new Error(`Scanner market HTTP ${response.status}`);
   return (await response.json()) as ScannerMarketSnapshot;
 }
+
+// Opt-in read-only historical SIP minute summaries; no broker keys in browser.
+export async function fetchReversalTradeFlow(symbol:string,start:number,end:number,signal?:AbortSignal):Promise<{start:number;end:number;minutes:[number,number,number,number][]}>{
+ const params=new URLSearchParams({symbol,start:String(start),end:String(end)});
+ const res=await fetch(`${API_BASE}/reversal-trade-flow?${params}`,{signal,cache:"no-store"});
+ if(!res.ok)throw Error(`Reversal trade flow ${res.status}`);
+ return res.json();
+}

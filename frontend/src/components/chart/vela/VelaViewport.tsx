@@ -1,3 +1,4 @@
+import { useReversalProjection } from "./useReversalProjection";
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar, CrosshairInfo } from "../ChartTypes";
 import type { ChartSettings } from "../ChartSettingsTypes";
@@ -259,6 +260,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  registered=true;
 }
 export default function VelaViewport({symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onCrosshairInfo,onFailure}:Props){
+ const reversalStatus=useReversalProjection(feed,symbol,timeframe,!!visibility.reversalProjection);
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
  const [orderChart,setOrderChart]=useState<any>(null);
@@ -691,6 +693,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        <span style={{fontSize:10,color:"#94a3b8"}}>Intraday price pane. Session times follow New York daylight saving time. Preferences use Adaline's existing chart settings.</span>
      </section>}
      <span role="status" title={luxStructureStatus} style={{marginLeft:8,fontSize:11,color:luxStructureStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}>LuxAlgo SMC: {luxStructureStatus.startsWith("Error")?"Error (see console)":luxStructureStatus}</span>
+     {visibility.reversalProjection&&<span role="status" style={{marginLeft:8,fontSize:10,color:"#94a3b8"}}>REV: {reversalStatus}</span>}
      {toolsOpen&&<div style={{display:"flex",flexDirection:"column",padding:6,gap:3,minWidth:224,maxHeight:"70vh",overflowY:"auto",background:"#1b2028",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008"}}>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px"}}>ADALINE STUDIES</div>
        <button type="button" disabled={!toolReady||pineBusy} aria-pressed={csmaEnabled} onClick={()=>csmaToggleRef.current?.()} style={{...buttonStyle,opacity:pineBusy?0.6:1}}>Adaline CSMA 50/200: {csmaEnabled?"ON":"OFF"}</button>

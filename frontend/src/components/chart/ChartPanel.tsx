@@ -168,6 +168,7 @@ function scannerCacheRowsForVwap3(cache: unknown): Vwap3SetupHistoryRow[] {
 }
 
 const DEFAULT_STUDY_VISIBILITY: StudyVisibility = {
+  reversalProjection: false,
   vwap: true,
   ema9: true,
   ema20: true,

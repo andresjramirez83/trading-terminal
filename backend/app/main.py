@@ -6968,3 +6968,7 @@ def alpaca_order(request: AlpacaOrderRequest):
         print("ALPACA ORDER ERROR:", repr(exc), flush=True)
         traceback.print_exc()
         raise HTTPException(status_code=502, detail=str(exc))
+
+# ADALINE_REVERSAL_PROJECTION_BETA
+from app.services.reversal_flow_service import router as reversal_flow_router
+app.include_router(reversal_flow_router)

@@ -1,3 +1,4 @@
+import { reversalSession, reversalPoints } from "./ReversalProjectionStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
@@ -152,6 +153,22 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     draw(upper??target,"#38bdf8",same||upper===undefined||target===undefined?"+3 TARGET":"+3 PROJECTION");
     if(upper!==undefined&&target!==undefined&&!same)draw(target,"#22c55e","T1 TARGET");
     draw(lower,"#fb7185","-3 VWAP REF");
+  });
+  if(visibility.reversalProjection&&["1m","1min"].includes(timeframe.toLowerCase()))safe("Reversal projection",()=>{
+    const completed=reversalSession(bars.slice(0,Math.min(last+1,bars.length-1)).map(b=>({...b,time:Number(b.time)})));
+    for(const {episode,points} of reversalPoints(completed,context.reversalFlow)){
+      if(!points.length)continue;const first=points[0],end=points[points.length-1];
+      line(first.time*1000,first.fib,end.time*1000,"#eab308","REV FIB 50%",episode.active,true);
+      for(const [key,color,label] of [["impact","#22c55e","REV PRESS 15m"],["low","#60a5fa","REV LOW 15m"]] as const){
+        let segment:[number,number][]=[];
+        const flush=()=>{if(segment.length>=2)path(segment,color);else if(segment.length===1)line(segment[0][0],segment[0][1],segment[0][0]+60000,color);segment=[];};
+        for(const p of points){const value=p[key];if(value===undefined){flush();continue;}if(segment.length&&p.time*1000-segment[segment.length-1][0]>60000)flush();segment.push([p.time*1000,value]);}flush();
+        if(end[key]!==undefined&&episode.active)text(end.time*1000,end[key]!,`${label} $${end[key]!.toFixed(end[key]!<1?4:2)}`,color);
+      }
+      // Three models within 2%: experimental overlap, not an entry signal.
+      for(const p of points){if(!p.zone)continue;box(p.time*1000,p.zone[0],(p.time+60)*1000,p.zone[1],"#a855f7","",false);}
+      if(end.zone&&episode.active)text(end.time*1000,end.zone[1],"REV 3/3", "#a855f7");
+    }
   });
   return items;
 }

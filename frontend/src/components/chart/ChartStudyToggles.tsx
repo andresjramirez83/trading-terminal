@@ -14,6 +14,7 @@ const TOGGLES: { key: keyof StudyVisibility; label: string }[] = [
   { key: "volume", label: "Volume" },
   { key: "pocStdDev", label: "POC ±1σ / ±2σ / ±3σ" },
   { key: "vwap3Expansion", label: "VWAP3 Expansion" },
+  { key: "reversalProjection", label: "Reversal Projection (Beta · 1m)" },
   { key: "bullishFvg", label: "Bullish Fair Value Gaps" },
   { key: "bearishFvg", label: "Bearish Fair Value Gaps" },
   { key: "marketStructure", label: "Auto Market Structure" },
