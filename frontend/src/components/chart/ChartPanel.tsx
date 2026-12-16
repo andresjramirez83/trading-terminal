@@ -412,7 +412,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   const velaFeedRef = useRef<VelaFeed | null>(null);
   if (!velaFeedRef.current) velaFeedRef.current = new VelaFeed();
   const velaFeed = velaFeedRef.current;
-  const [velaSelected, setVelaSelected] = useState(true);
+  const [velaRetry, setVelaRetry] = useState(0);
   const [velaProtectedSymbol, setVelaProtectedSymbol] = useState<string|null>(null);
   const [velaFailure, setVelaFailure] = useState("");
   const engineRef = useRef<ChartEngine | null>(null);
@@ -2820,13 +2820,13 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   };
 
   const velaProtectedFallback = velaProtectedSymbol === symbol.trim().toUpperCase();
-  const velaActive = velaSelected && marketDataMode === "live" && !mobileChartTradeActive && !velaProtectedFallback;
+  const velaActive = marketDataMode === "live" && !mobileChartTradeActive && !velaProtectedFallback;
   useEffect(() => {
     if (velaActive) positionOverlayRef.current?.cancelDrag();
     engineRef.current?.setVisualStudiesSuspended(velaActive);
   }, [velaActive]);
   function retryVela() {
-    setVelaFailure("");setVelaSelected(true);
+    setVelaFailure("");setVelaRetry(x=>x+1);
   }
 
   const settingsMode: SettingsMode =
@@ -2924,7 +2924,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         />}
 
         <div style={{flex:1,minWidth:0,minHeight:0,display:"flex",flexDirection:"column",position:"relative",overflow:"hidden"}}>
-          {!velaActive&&marketDataMode==="live"&&!mobileChartTradeActive&&<div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
+          {((velaActive&&!!velaFailure)||(!velaActive&&marketDataMode==="live"&&!mobileChartTradeActive))&&<div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
             {velaProtectedFallback?<span style={{color:"#94a3b8"}}>Overnight protected-order controls</span>:<button type="button" onClick={retryVela} style={{color:"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>Retry Vela</button>}
             {velaFailure&&<span role="alert" style={{color:"#fbbf24"}}>{velaFailure}</span>}
           </div>}
@@ -2932,7 +2932,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
               <ChartViewport ref={containerRef} liveStatus={liveStatus} />
             </div>
-            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
+            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}:${velaRetry}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);}}/>}
           </div>
         </div>
 
