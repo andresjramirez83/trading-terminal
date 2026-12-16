@@ -236,6 +236,16 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
    for(const item of items){
      if(item.kind==="path"){const pts=(item.points??[]).map(([t,p])=>[c.x(t),c.y(p)]).filter(p=>p.every(Number.isFinite));if(pts.length<2)continue;out.push({kind:"path",points:pts,closed:!!item.fill,fill:item.fill,stroke:{color:item.color,width:1},hit:false});if(item.label)out.push({kind:"text",at:pts[0],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});continue;}
      const x=c.x(item.t),y=c.y(item.p);if(!Number.isFinite(x)||!Number.isFinite(y))continue;
+     if(item.kind==="highlight"){
+       const endX=c.x(item.t2??item.t),endY=c.y(item.p2??item.p);
+       if(!Number.isFinite(endX)||!Number.isFinite(endY))continue;
+       const ref=item.spacingTime==null?NaN:c.x(item.spacingTime);
+       const step=Number.isFinite(ref)?Math.min(Math.abs(ref-x),Math.abs(ref-endX)):NaN;
+       const half=Number.isFinite(step)&&step>0?Math.max(2,step*.43):4;
+       out.push({kind:"rect",from:[Math.min(x,endX)-half,Math.min(y,endY)-2],to:[Math.max(x,endX)+half,Math.max(y,endY)+2],fill:item.fill,stroke:{color:item.color,width:2},hit:false});
+       if(item.label)out.push({kind:"text",at:[(x+endX)/2,Math.min(y,endY)-4],text:item.label,color:item.color,size:11,align:"center",baseline:"bottom",hit:false,front:true});
+       continue;
+     }
      const x2=item.extend&&item.kind==="box"?c.width:item.t2==null?x:c.x(item.t2),y2=item.p2==null?y:c.y(item.p2);
      if(item.kind==="text") {out.push({kind:"text",at:[x,y],text:item.label??"",color:item.color,size:10,align:"center",baseline:"bottom",hit:false,front:true});continue;}
      if(!Number.isFinite(x2)||!Number.isFinite(y2))continue;

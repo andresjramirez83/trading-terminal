@@ -10,7 +10,7 @@ import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidi
 import { detectStructuralPatterns, patternBoundaryAt, detectReversalPatterns, reversalNecklineAt, detectRoundedPatterns } from "../studies/ConsolidationStudy";
 import { buildPocStdDevLines, shouldResetPocEachSession } from "../studies/PocStdDevStudy";
 import type { VelaStudyContext } from "./VelaFeed";
-export type PaintItem = {kind:"line"|"box"|"text"|"path"; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
+export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
 export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
@@ -113,6 +113,45 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
   if(visibility.liquidityTargets||visibility.liquidityTrapSetup||visibility.liquiditySweeps)safe("Classified liquidity",()=>{const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600,"4h":14400,"1d":86400,"1w":604800};const duration=seconds[timeframe.toLowerCase()]??60;const levels=[...(context.levels??[]),...buildSessionLiquidityLevels(bars,duration,Number(bars[last].time),true)];const cls=analyzeClassifiedLiquidity(bars,levels,duration,snapshot);if(visibility.liquidityTargets)for(const q of buildDynamicLiquidityTargets(bars,cls,last)){const l=q.record.level;line(Math.max(t(0),l.availableAt*1000),l.price,lastTime,l.side==="sell-side"?"#22c55e":"#ef4444",`${l.label} ${q.reason}`,true,true);}if(visibility.liquiditySweeps){const records=(cls.chartStudyLevels??[]).filter(r=>r.status==="swept"&&r.side!=null&&r.confirmationIndex!=null&&r.confirmationIndex<=last&&displayCampaignStart>=0&&(r.breachIndex??r.confirmationIndex)>=displayCampaignStart);const unique=new Map<string,typeof records[number]>();for(const r of records){const index=r.breachIndex??r.confirmationIndex!,key=r.side+":"+index;const old=unique.get(key);if(!old||(old.level.label==="LB2"&&r.level.label!=="LB2"))unique.set(key,r);}for(const r of [...unique.values()].sort((a,b)=>(a.breachIndex??a.confirmationIndex!)-(b.breachIndex??b.confirmationIndex!)).slice(-30)){const index=r.breachIndex??r.confirmationIndex!,key=r.side+":"+index;if(sweepLabelKeys.has(key))continue;sweepLabelKeys.add(key);text(t(index),r.level.price,`${r.level.label} SWEEP`,r.side==="sell-side"?"#22c55e":"#ef4444");}}if(visibility.liquidityTrapSetup)for(const q of (cls.chartTrapSetups??[]).filter(q=>q.confirmationIndex<=last).slice(-12)){const end=t(Math.min(last,q.endIndex??last));text(t(q.confirmationIndex),q.triggerPrice,`TRAP ${q.status.toUpperCase()}`,"#fbbf24");line(t(q.confirmationIndex),q.stopPrice,end,"#ef4444","STOP",q.endIndex==null,true);line(t(q.confirmationIndex),q.targetPrice,end,"#22c55e","TARGET",q.endIndex==null,true);}});
   if(visibility.pocStdDev)safe("POC bands",()=>{const bands=buildPocStdDevLines(bars,{resetEachSession:shouldResetPocEachSession(timeframe)});for(const [k,values] of Object.entries(bands))path(values.map(v=>[Number(v.time)*1000,v.value]),k==="poc"?"#fbbf24":k.startsWith("upper")?"#ef4444":"#22c55e");});
   if(visibility.historicalRange)safe("Historical range",()=>{const all=(context.historicalRanges??[]).filter(z=>z.breakTime*1000<=lastTime);const primary=all.filter(z=>!z.reactivated).at(-1);if(!primary)return;const day=(time:number)=>new Date(time*1000).toLocaleDateString("en-US",{timeZone:"America/New_York"});const selected=[primary];for(const z of all.filter(z=>z!==primary&&day(z.breakTime)===day(primary.breakTime)).sort((a,b)=>Number(!!b.reactivated)-Number(!!a.reactivated)||b.breakTime-a.breakTime)){if(selected.length>=3)break;if(!selected.some(p=>Math.min(p.high,z.high)>Math.max(p.low,z.low)))selected.push(z);}for(const z of selected){const start=bars.findIndex(b=>Number(b.time)>=z.breakTime);if(start<0)continue;const broken=z.brokenTime!=null&&z.brokenTime*1000<=lastTime;const finish=broken?bars.findIndex(b=>Number(b.time)>=z.brokenTime!):last;const end=t(finish<0?last:finish);box(t(start),z.low,end,z.high,broken?"#ef4444":"#eab308","HISTORICAL RANGE",!broken);for(const [price,label] of [[z.poc,"POC"],[z.midpoint,"MID"],[z.lower25,"25%"]] as const)line(t(start),price,end,"#eab308",label,!broken,true);}});
-  if(visibility.vwap3Expansion)safe("VWAP3 expansion",()=>{const q=context.vwap3,ms=Date.parse(q?.displacementTime??"");if(!q||!Number.isFinite(ms)||ms<t(0)||ms>t(bars.length-1))return;let i=bars.length-1;while(i>=0&&Number(bars[i].time)*1000>ms)i--;if(i<0)return;const invalid=["invalidated","target_hit_after_invalidation"].includes(q.outcome??"")||q.status==="INVALIDATED";text(t(i),q.displacementHigh??bars[i].high,`${timeframe==="5m"?"EXP":"5m EXP"} ${q.grade??""}${invalid?" INVALID":""}`,invalid?"#ef4444":"#38bdf8");});
+  if(visibility.vwap3Expansion)safe("VWAP3 expansion",()=>{
+    // ADALINE_VWAP_EXPANSION_OVERLAY
+    const q=context.vwap3,ms=Date.parse(q?.displacementTime??"");
+    if(!q||!Number.isFinite(ms))return;
+    const tf=timeframe.toLowerCase();
+    const match=tf.match(/^(\d+)(m|min|h|d|w)$/);
+    const duration=match?Number(match[1])*(({m:60000,min:60000,h:3600000,d:86400000,w:604800000} as Record<string,number>)[match[2]]??300000):300000;
+    const tail=bars.length-1;
+    if(ms>=t(tail)+duration)return;
+    const fine=duration<=300000;
+    let i=0,j=0,highlight=false;
+    if(fine){
+      i=bars.findIndex((_,k)=>t(k)>=ms&&t(k)<ms+300000);
+      if(i>=0){j=i;while(j<tail&&t(j+1)<ms+300000)j++;highlight=true;}
+    }else{
+      i=tail;while(i>=0&&t(i)>ms)i--;
+      if(i>=0&&ms<t(i)+duration){j=i;highlight=true;}
+    }
+    if(!highlight&&ms>=t(0))return;
+    const start=highlight?t(i):t(0);
+    const invalid=["invalidated","target_hit_after_invalidation"].includes(q.outcome??"")||q.status==="INVALIDATED";
+    const color=invalid?"#ef4444":"#38bdf8";
+    const price=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)&&n>0?n:undefined;
+    const high=price(q.displacementHigh),low=price(q.displacementLow);
+    const label=`${duration===300000?"EXP":"5m EXP"} ${q.grade??""}${invalid?" INVALID":""}`;
+    if(highlight&&high!==undefined&&low!==undefined&&high>=low){
+      const spacing=i>0?t(i-1):j<tail?t(j+1):undefined;
+      items.push({kind:"highlight",t:t(i),t2:t(j),p:low,p2:high,color,fill:color+"22",label,spacingTime:spacing});
+    }else if(highlight)text(t(i),high??bars[i].high,label,color);
+    const upper=price(q.freezeUpper3Std),lower=price(q.freezeLower3Std),target=price(q.targetPrice);
+    const same=upper!==undefined&&target!==undefined&&Math.abs(upper-target)<=Math.max(0.000001,upper*0.000001);
+    const draw=(p:number|undefined,c:string,l:string)=>{
+      if(p===undefined)return;
+      line(start,p,Math.max(start,lastTime),c,undefined,true,true);
+      text(Math.max(start,lastTime),p,`${l} $${p.toFixed(p<1?4:2)}`,c);
+    };
+    draw(upper??target,"#38bdf8",same||upper===undefined||target===undefined?"+3 TARGET":"+3 PROJECTION");
+    if(upper!==undefined&&target!==undefined&&!same)draw(target,"#22c55e","T1 TARGET");
+    draw(lower,"#fb7185","-3 VWAP REF");
+  });
   return items;
 }
