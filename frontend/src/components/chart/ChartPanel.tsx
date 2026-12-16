@@ -2663,7 +2663,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         const vwap3Overlay={
           symbol: String(setup.symbol ?? symbol).toUpperCase(),
           setupKey: String(setup.setup_key ?? ""),
-          grade: String(setup.grade ?? ""),
+          grade: ("experimental_grade" in setup && setup.experimental_grade === "A++") ? "A++" : String(setup.grade ?? ""),
           status: String(setup.confirmation_status ?? ""),
           outcome: String(setup.outcome ?? ""),
           displacementTime: setup.displacement_time ? String(setup.displacement_time) : undefined,

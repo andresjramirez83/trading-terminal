@@ -2076,7 +2076,8 @@ export default function ScannerPanel({
                           : statusText === "CONFIRMED"
                             ? "#b9e679"
                             : "#f0c36a";
-                const gradeColor = row.grade === "A+" ? "#66d17a" : "#f0c36a";
+                const isAplusplus = "experimental_grade" in row && row.experimental_grade === "A++";
+                const gradeColor = isAplusplus ? "#2dd4bf" : row.grade === "A+" ? "#66d17a" : "#f0c36a";
                 return (
                   <tr
                     key={`vwap3-row-${symbol}-${index}`}
@@ -2107,7 +2108,7 @@ export default function ScannerPanel({
                       <strong>{symbol}</strong>
                     </td>
                     <td style={{ ...cellLeft, color: gradeColor, fontWeight: 900 }}>
-                      {row.grade ?? "-"}
+                      {isAplusplus ? "A++" : (row.grade ?? "-")}
                     </td>
                     <td style={cellRight}>{row.rank_at_freeze ?? "-"}</td>
                     <td style={cellLeft}>{row.session ?? "-"}</td>

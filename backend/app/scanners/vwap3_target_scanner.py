@@ -230,7 +230,7 @@ async def _send_pushover_setup_alert(record: Dict[str, Any]) -> Optional[str]:
     from app.services.csma_alert_gate import allow_market_alert
     if not await allow_market_alert(symbol, signal_price=_safe_float(record.get("last_price") or record.get("price"))):
         return None
-    grade = str(record.get("grade") or "SETUP")
+    grade = "A++" if record.get("experimental_grade") == "A++" else str(record.get("grade") or "SETUP")
     title = f"VWAP +3 DISPLACEMENT {grade} - {symbol}"
     message = (
         f"{symbol} {grade} displacement detected\n"
@@ -439,6 +439,40 @@ def _session_indexes(
         if str(row.get("trade_date")) == trade_date
         and start_hhmm <= int(row.get("hhmm") or -1) < end_hhmm
     ]
+
+
+def _exp_aplusplus_features(rows, event_idx, frozen_vwap):
+    """Experimental EXP A++: frozen on the qualifying completed native 5m bar.
+
+    Use up to 14 calendar days of already-loaded traded bars, including the
+    expansion candle. No additional feed calls and no future bars.
+    """
+    event_ts = int(rows[event_idx]["ts"])
+    cutoff = event_ts - 14 * 86400 * 1000
+    history = []
+    for bar in reversed(rows[:event_idx + 1]):
+        if int(bar["ts"]) < cutoff:
+            break
+        o, h, l, c, v = (_safe_float(bar.get(k)) for k in ("open", "high", "low", "close", "volume"))
+        if 0 < l <= min(o, c) <= max(o, c) <= h and v > 0:
+            history.append((c, v))
+    history.reverse()
+    if len(history) < 150 or not math.isfinite(frozen_vwap) or frozen_vwap <= 0:
+        return None
+    if _safe_float(rows[event_idx].get("volume")) <= 0:
+        return None
+    emas = {n: history[0][0] for n in (9, 20, 50)}
+    for c, _ in history[1:]:
+        for n in emas:
+            emas[n] += (c - emas[n]) * 2 / (n + 1)
+    mean = sum(v for _, v in history[-21:-1]) / 20
+    rvol = history[-1][1] / mean if mean > 0 else 0.0
+    elite = _safe_float(rows[event_idx].get("low")) >= frozen_vwap
+    stacked = emas[9] > emas[20] > emas[50]
+    return {"version": "exp_aplusplus_v1", "ema9": emas[9], "ema20": emas[20],
+            "ema50": emas[50], "rvol20": rvol, "warmup_bars": len(history),
+            "low_at_or_above_frozen_vwap": elite, "bullish_ema_stack": stacked,
+            "qualified": bool(elite and stacked and rvol >= 2.0)}
 
 
 def _freeze_target_on_displacement(
@@ -1452,6 +1486,21 @@ class VWAP3TargetScanner(ScannerBase):
                 row["displacement_completed_at"] = None
                 row["detection_delay_minutes"] = None
 
+            # ADALINE_EXP_APLUSPLUS_V1: shadow classification, not an order signal.
+            # Keep grade/setup_class, score, targets, and invalidation identical.
+            if grade == "A+":
+                try:
+                    quality = _exp_aplusplus_features(rows, event_idx, float(frozen["vwap"]))
+                except (KeyError, TypeError, ValueError, OverflowError, IndexError):
+                    quality = None
+                if quality is not None:
+                    row["exp_quality_at_freeze"] = quality
+                    if quality["qualified"]:
+                        row["experimental_grade"] = "A++"
+                        row["notes"].append(
+                            f"EXP A++ (experimental): low >= frozen VWAP; EMA 9 > 20 > 50; RVOL {quality['rvol20']:.2f}x"
+                        )
+
             qualified.append(_status_from_rows(rows, row))
 
         return qualified
@@ -1546,6 +1595,16 @@ class VWAP3TargetScanner(ScannerBase):
                         continue
 
                     existing = self._tracked.get(key)
+
+                    if existing is not None:
+                        for field in ("experimental_grade", "exp_quality_at_freeze"):
+                            candidate.pop(field, None)
+                            if field in existing:
+                                candidate[field] = existing[field]
+                        candidate["notes"] = [n for n in (candidate.get("notes") or [])
+                                              if not str(n).startswith("EXP A++ (experimental):")]
+                        candidate["notes"].extend(n for n in (existing.get("notes") or [])
+                                                  if str(n).startswith("EXP A++ (experimental):"))
 
                     if existing is None:
                         newly_qualified += 1
