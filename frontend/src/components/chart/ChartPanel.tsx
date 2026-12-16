@@ -1,4 +1,4 @@
-import { canUseVelaBroker, velaPaperOrderMatches, type VelaOrderPort } from "./vela/VelaOrderPolicy";
+import { canUseVelaBroker, canUseVelaProtected, velaPaperOrderMatches, type VelaOrderPort } from "./vela/VelaOrderPolicy";
 import { detectHistoricalRanges } from "./studies/HistoricalRangeStudy";
 import { useScannerCatalystSnapshot } from "../ScannerNewsBadge";
 import {detectHistoricalBattleZones} from "./studies/BattleZonesStudy";
@@ -414,7 +414,6 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   if (!velaFeedRef.current) velaFeedRef.current = new VelaFeed();
   const velaFeed = velaFeedRef.current;
   const [velaRetry, setVelaRetry] = useState(0);
-  const [velaProtectedSymbol, setVelaProtectedSymbol] = useState<string|null>(null);
   const [velaFailure, setVelaFailure] = useState("");
   const engineRef = useRef<ChartEngine | null>(null);
   // Remember which symbol currently owns the chart's visible time window.
@@ -1868,7 +1867,6 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
       // entry replacements and synthetic stop/target edits remain attached to
       // the worker instead of becoming local-only chart changes.
       const overnightPlan = getOvernightPlan();
-      setVelaProtectedSymbol(overnightPlan ? safeSymbol : null);
       overnightProtectedOverlayRef.current = overnightPlan
         ? { symbol: overnightPlan.symbol, phase: overnightPlan.phase }
         : null;
@@ -1890,6 +1888,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         positionOverlayRef.current?.updateWorkingOrder({
           id: overnightPlan.id,
           symbol: overnightPlan.symbol,
+          protectedOrderPhase: overnightPlan.phase,
           entry: actualEntry,
           stop: overnightPlan.stop,
           target: overnightPlan.target,
@@ -2795,33 +2794,54 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
     setDrawingTool("cursor");
   }
 
-  // Only the existing shared gateway and overlay manager can mutate orders.
-  // Standard Alpaca paper/live orders use the same guarded execution route; EXT uses its existing fallback.
+  // One overlay manager owns order edits for both broker-native and worker-managed orders.
+  // The protected branch reuses its existing onCommit -> protected-order API route.
   const velaOrders: VelaOrderPort = {
     read: () => {
       const mode=getSharedExecutionGateway().getMode();
       const s=positionOverlayRef.current?.getSnapshot()??null;
       const matching=!!s&&s.symbol===symbol.trim().toUpperCase()&&s.hasPosition;
-      return {mode, snapshot:matching?s:null, editable:Boolean(matching&&(mode==="paper"||mode==="live")&&!overnightProtectedOverlayRef.current)};
+      const context=overnightProtectedOverlayRef.current;
+      const editable=!!s&&matching&&(context||s.protectedOrderPhase!==undefined
+        ? canUseVelaProtected(mode,mode,context,s,s,symbolRef.current)
+        : (mode==="paper"||mode==="live"));
+      return {mode,snapshot:matching?s:null,editable};
     },
     apply: async (expected,level,price,expectedMode) => {
-      const gateway=getSharedExecutionGateway(), manager=positionOverlayRef.current;
-      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]')||!canUseVelaBroker(gateway.getMode(),expectedMode,!!overnightProtectedOverlayRef.current,expected,manager.getSnapshot(),symbolRef.current))return false;
+      const gateway=getSharedExecutionGateway(),manager=positionOverlayRef.current;
+      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]'))return false;
+      const current=manager.getSnapshot(),context=overnightProtectedOverlayRef.current;
+      const mode=gateway.getMode();
+      if(context||expected.protectedOrderPhase!==undefined||current.protectedOrderPhase!==undefined){
+        if(!canUseVelaProtected(mode,expectedMode,context,expected,current,symbolRef.current))return false;
+        // A working broker entry must still match the exact current order.
+        // Queued entries and synthetic stop/target prices belong to the worker.
+        if(level==="entry"&&expected.entryIsLive&&(!expected.entryOrderId||
+          !velaPaperOrderMatches(gateway.getSnapshot().rawOpenOrders,expected.entryOrderId,expected.symbol,level,expected.entry)))return false;
+        return manager.applyExternalPrice(expected,level,price);
+      }
+      if(!canUseVelaBroker(mode,expectedMode,false,expected,current,symbolRef.current))return false;
       const id=level==="entry"?expected.entryOrderId:level==="stop"?expected.stopOrderId:expected.targetOrderId;
       if(!id||!velaPaperOrderMatches(gateway.getSnapshot().rawOpenOrders,id,expected.symbol,level,expected[level]))return false;
       return manager.applyExternalPrice(expected,level,price);
     },
     cancel: async (expected,expectedMode) => {
       const gateway=getSharedExecutionGateway(),manager=positionOverlayRef.current;
-      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]')||!canUseVelaBroker(gateway.getMode(),expectedMode,!!overnightProtectedOverlayRef.current,expected,manager.getSnapshot(),symbolRef.current))return false;
+      if(!manager||!document.querySelector('[data-adaline-vela-orders="true"]'))return false;
+      const current=manager.getSnapshot(),context=overnightProtectedOverlayRef.current;
+      const mode=gateway.getMode();
+      const protectedPath=!!context||expected.protectedOrderPhase!==undefined||current.protectedOrderPhase!==undefined;
+      if(protectedPath
+        ? !canUseVelaProtected(mode,expectedMode,context,expected,current,symbolRef.current)
+        : !canUseVelaBroker(mode,expectedMode,false,expected,current,symbolRef.current))return false;
+      // Cancellation is always for an exact real broker entry, never a worker placeholder.
       const id=expected.entryOrderId;
       if(!id||!velaPaperOrderMatches(gateway.getSnapshot().rawOpenOrders,id,expected.symbol,"entry",expected.entry))return false;
       return manager.cancelExternalOrder(expected);
     },
   };
 
-  const velaProtectedFallback = velaProtectedSymbol === symbol.trim().toUpperCase();
-  const velaActive = marketDataMode === "live" && !mobileChartTradeActive && !velaProtectedFallback;
+  const velaActive = marketDataMode === "live" && !mobileChartTradeActive;
   useEffect(() => {
     if (velaActive) positionOverlayRef.current?.cancelDrag();
     engineRef.current?.setVisualStudiesSuspended(velaActive);
@@ -2926,7 +2946,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
 
         <div style={{flex:1,minWidth:0,minHeight:0,display:"flex",flexDirection:"column",position:"relative",overflow:"hidden"}}>
           {((velaActive&&!!velaFailure)||(!velaActive&&marketDataMode==="live"&&!mobileChartTradeActive))&&<div style={{display:"flex",gap:5,alignItems:"center",padding:"4px 8px",background:"#171b22",borderBottom:"1px solid #303640",fontSize:12,flexWrap:"wrap"}}>
-            {velaProtectedFallback?<span style={{color:"#94a3b8"}}>Overnight protected-order controls</span>:<button type="button" onClick={retryVela} style={{color:"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>Retry Vela</button>}
+            {<button type="button" onClick={retryVela} style={{color:"#5eead4",background:"#202631",border:"1px solid #3a4350",borderRadius:4,padding:"3px 9px",cursor:"pointer"}}>Retry Vela</button>}
             {velaFailure&&<span role="alert" style={{color:"#fbbf24"}}>{velaFailure}</span>}
           </div>}
           <div style={{flex:1,minWidth:0,minHeight:0,position:"relative"}}>

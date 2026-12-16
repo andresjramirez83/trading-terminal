@@ -44,7 +44,9 @@ export function registerVelaOrderDrawings(define: (definition: any) => unknown) 
       if (!valid(s[l])) continue;
       const y = c.y(s[l]); if (!Number.isFinite(y)) continue;
       const live = l === "entry" ? s.entryIsLive : l === "stop" ? s.stopIsLive : s.targetIsLive;
-      const label = l === "entry" ? `${String(c.props.mode??"").toUpperCase()} ${live ? "ORDER" : "ENTRY"}` : (live ? "LIVE " : "") + l.toUpperCase();
+      const label = s.protectedOrderPhase !== undefined
+        ? (l === "entry" ? `${String(c.props.mode??"").toUpperCase()} PROTECTED ${live ? "ORDER" : "ENTRY"}` : `PROTECTED ${l.toUpperCase()}`)
+        : l === "entry" ? `${String(c.props.mode??"").toUpperCase()} ${live ? "ORDER" : "ENTRY"}` : (live ? "LIVE " : "") + l.toUpperCase();
       out.push({kind:"line",from:[0,y],to:[c.width,y],stroke:{color:color(s,l),width:2,dash:live||l==="entry"?"solid":"dashed"},hit:false});
       out.push({kind:"text",at:[Math.max(8,c.width-(l==="entry"?38:10)),y-3],text:`${label} ${fmt(s[l])}`,color:color(s,l),size:12,align:"right",baseline:"bottom",front:true,hit:false});
     }

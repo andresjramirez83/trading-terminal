@@ -31,6 +31,7 @@ export type PositionOverlaySnapshot = {
   entryCanCancel?: boolean;
   stopCanDrag?: boolean;
   targetCanDrag?: boolean;
+  protectedOrderPhase?: string;
 };
 
 export type PositionOverlayCommit = {
@@ -269,6 +270,7 @@ export class PositionOverlayManager {
     entryCanCancel?: boolean;
     stopCanDrag?: boolean;
     targetCanDrag?: boolean;
+    protectedOrderPhase?: string;
   } | null): void {
     if (!order || safePrice(order.entry) <= 0) {
       // A bracket parent itself can disappear for a snapshot while Alpaca swaps
@@ -302,6 +304,7 @@ export class PositionOverlayManager {
       // ChartPanel resolves the real child id at commit time.
       stopCanDrag: order.stopCanDrag ?? safePrice(order.stop) > 0,
       targetCanDrag: order.targetCanDrag ?? safePrice(order.target) > 0,
+      protectedOrderPhase: order.protectedOrderPhase,
     };
 
     this.applyPendingPrices(next);

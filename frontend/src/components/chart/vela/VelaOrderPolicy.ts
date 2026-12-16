@@ -13,23 +13,49 @@ export function sameOrderSnapshot(a: PositionOverlaySnapshot | null, b: Position
     a.entryOrderId === b.entryOrderId && a.stopOrderId === b.stopOrderId && a.targetOrderId === b.targetOrderId &&
     a.entryIsLive === b.entryIsLive && a.stopIsLive === b.stopIsLive && a.targetIsLive === b.targetIsLive &&
     a.entryCanDrag === b.entryCanDrag && a.stopCanDrag === b.stopCanDrag && a.targetCanDrag === b.targetCanDrag &&
-    a.entryCanCancel === b.entryCanCancel;
+    a.entryCanCancel === b.entryCanCancel && a.protectedOrderPhase === b.protectedOrderPhase;
 }
 export function canEditVelaLevel(s: PositionOverlaySnapshot, level: DraggablePositionOverlayLevel): boolean {
   if (!s.hasPosition || !s.symbol || !Number.isFinite(s[level]) || s[level] <= 0) return false;
+  // Worker-managed protection has real prices but intentionally no broker child IDs.
+  // Never extend these permissions to an ordinary broker snapshot.
+  if (s.protectedOrderPhase !== undefined) {
+    if (!s.entryOrderId) return false;
+    const phase = s.protectedOrderPhase;
+    const working = ["queued", "entry_submitted", "entry_cancel_requested"].includes(phase);
+    if (level === "entry") return working && !!s.entryCanDrag;
+    if (!working && phase !== "active_synthetic") return false;
+    return level === "stop" ? !!s.stopCanDrag : !!s.targetCanDrag;
+  }
   if (level === "entry") return !!(s.entryCanDrag && s.entryIsLive && s.entryOrderId);
   if (level === "stop") return !!(s.stopCanDrag && s.stopIsLive && s.stopOrderId);
   return !!(s.targetCanDrag && s.targetIsLive && s.targetOrderId);
 }
 export function canCancelVelaOrder(s: PositionOverlaySnapshot): boolean {
+  if (s.protectedOrderPhase !== undefined &&
+      (!['entry_submitted', 'entry_cancel_requested'].includes(s.protectedOrderPhase) ||
+       !s.entryOrderId || s.entryOrderId.startsWith('autotrade-'))) return false;
   return !!(s.hasPosition && s.symbol && s.entryCanCancel && s.entryIsLive && s.entryOrderId);
 }
 export function canUseVelaPaper(mode: string, protectedOrder: boolean, expected: PositionOverlaySnapshot, current: PositionOverlaySnapshot | null, symbol: string): boolean {
-  return mode === "paper" && !protectedOrder && expected.symbol === symbol.trim().toUpperCase() && expected.hasPosition && sameOrderSnapshot(expected, current);
+  return mode === "paper" && !protectedOrder && expected.protectedOrderPhase === undefined && current?.protectedOrderPhase === undefined && expected.symbol === symbol.trim().toUpperCase() && expected.hasPosition && sameOrderSnapshot(expected, current);
 }
 // The gesture must belong to the same execution mode as the current broker snapshot.
 export function canUseVelaBroker(mode: string, expectedMode: string, protectedOrder: boolean, expected: PositionOverlaySnapshot, current: PositionOverlaySnapshot | null, symbol: string): boolean {
-  return (mode === "paper" || mode === "live") && mode === expectedMode && !protectedOrder && expected.symbol === symbol.trim().toUpperCase() && expected.hasPosition && sameOrderSnapshot(expected,current);
+  return (mode === "paper" || mode === "live") && mode === expectedMode && !protectedOrder && expected.protectedOrderPhase === undefined && current?.protectedOrderPhase === undefined && expected.symbol === symbol.trim().toUpperCase() && expected.hasPosition && sameOrderSnapshot(expected,current);
+}
+// Protected orders use the worker's phase and plan identity rather than fake broker legs.
+export function canUseVelaProtected(
+  mode: string, expectedMode: string,
+  context: { symbol: string; phase: string } | null,
+  expected: PositionOverlaySnapshot, current: PositionOverlaySnapshot | null, symbol: string,
+): boolean {
+  return (mode === "paper" || mode === "live") && mode === expectedMode &&
+    !!context && expected.symbol === symbol.trim().toUpperCase() &&
+    context.symbol === expected.symbol && expected.hasPosition && !!expected.entryOrderId &&
+    expected.protectedOrderPhase === context.phase &&
+    ["queued", "entry_submitted", "entry_cancel_requested", "active_synthetic"].includes(context.phase) &&
+    sameOrderSnapshot(expected, current);
 }
 // Require the exact current broker order and original price, never a
 // guessed child order or synthetic AutoTrade identifier.
