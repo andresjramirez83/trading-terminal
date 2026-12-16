@@ -103,7 +103,11 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     const next=portRef.current.read();
     return next.snapshot?.symbol===ticker&&next.snapshot.hasPosition?{...next,editable:(next.mode==="paper"||next.mode==="live")&&next.editable}:{...next,snapshot:null,editable:false};
   };
-  const record=(id:string)=>{try{return chart.drawings.toJSON()?.drawings?.find((d:any)=>d.id===id&&d.type===PREVIEW)??null;}catch{return null;}};
+  // Adaline order drag isolation v2: one serialized snapshot per validation,
+  // not one full drawing document for each handle/price lookup.
+  const records=():any[]=>{try{const rows=chart.drawings.toJSON()?.drawings;return Array.isArray(rows)?rows.filter((d:any)=>d.type===PREVIEW):[];}catch{return [];}};
+  const record=(id:string)=>records().find((d:any)=>d.id===id)??null;
+  const missingHandles=()=>{try{const ids=new Set(chart.drawings.all().filter((d:any)=>d.type===PREVIEW).map((d:any)=>d.id));return handles.current.some(h=>!ids.has(h.id));}catch{return true;}};
   const mutate=(action:()=>void)=>{const prior=painting.current;painting.current=true;try{action();}finally{painting.current=prior;}};
   const removeHandles=()=>{
     const old=handles.current;handles.current=[];
@@ -195,7 +199,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       setView(old=>old.mode===next.mode&&old.editable===next.editable&&sameOrderSnapshot(old.snapshot,s)?old:next);
       const changed=baseline.current.mode!==next.mode||baseline.current.editable!==next.editable||!sameOrderSnapshot(baseline.current.snapshot,s);
       try{
-        const missing=handles.current.some(h=>!record(h.id));
+        const missing=missingHandles();
         if(changed||missing){
           if(gesture.current)setMessage("Order or drawing state changed. Drag discarded.");
           gesture.current=null;removeHandles();baseline.current=next;
@@ -225,8 +229,11 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     };
     const invalidate=()=>{
       if(dead||painting.current)return;
-      if(handles.current.some(h=>!record(h.id))){gesture.current=null;removeHandles();setMessage("Drawing removed; no order changed.");}
-      if(!gesture.current&&!pending.current)for(const h of handles.current){const p=record(h.id)?.anchors?.[0]?.price;if(valid(p)&&roundToTick(p)!==h.expected[h.level])resetHandle(h);}
+      if(missingHandles()){gesture.current=null;removeHandles();setMessage("Drawing removed; no order changed.");}
+      if(!gesture.current&&!pending.current&&handles.current.length){
+        const rows=records();
+        for(const h of handles.current){const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;if(valid(p)&&roundToTick(p)!==h.expected[h.level])resetHandle(h);}
+      }
       if(!gesture.current)lastPaint.current="";
     };
     // Only a trusted pointer gesture in the chart plot can submit a price change.
@@ -240,7 +247,8 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       if(event.target instanceof Element&&event.target.closest('button,input,textarea,select,[role="menu"],[role="dialog"],[contenteditable="true"]'))return;
       if(chart.drawings.getTool?.()||chart.drawings.getMode?.())return;
       const now=readCurrent();if(!now.editable||!now.snapshot||!handles.current.length)return;
-      if(handles.current.some(h=>h.mode!==now.mode||!sameOrderSnapshot(h.expected,now.snapshot)||!valid(record(h.id)?.anchors?.[0]?.price)||roundToTick(record(h.id).anchors[0].price)!==h.expected[h.level])){discard();return;}
+      const rows=records();
+      if(handles.current.some(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return h.mode!==now.mode||!sameOrderSnapshot(h.expected,now.snapshot)||!valid(p)||roundToTick(p)!==h.expected[h.level];})){discard();return;}
       gesture.current={pointer:event.pointerId,x:event.clientX,y:event.clientY,moved:false,edited:new Set(),released:false,handles:[...handles.current]};
     };
     const move=(event:PointerEvent)=>{
@@ -259,13 +267,14 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       requestAnimationFrame(()=>{
         if(dead||gesture.current!==g)return;
         const now=readCurrent();
-        const changed=g.handles.filter(h=>{const p=record(h.id)?.anchors?.[0]?.price;return valid(p)&&roundToTick(p)!==h.expected[h.level];});
+        const rows=records();
+        const changed=g.handles.filter(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return valid(p)&&roundToTick(p)!==h.expected[h.level];});
         if(pending.current||!now.editable||changed.length!==1||changed[0]?.mode!==now.mode||!g.edited.has(changed[0]?.id)||g.edited.size!==1||!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot)){
           if(changed.length===1&&!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot))setMessage("Broker order changed during drag; original price retained. Drag again.");
           else if(changed.length>0)setMessage("Drag could not be validated; no order changed.");
           discard();return;
         }
-        const h=changed[0];const raw=record(h.id)?.anchors?.[0]?.price;const price=valid(raw)?roundToTick(raw):0;
+        const h=changed[0];const raw=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;const price=valid(raw)?roundToTick(raw):0;
         if(!valid(price)||!canEditVelaLevel(h.expected,h.level)||price===h.expected[h.level]){discard();return;}
         gesture.current=null;
         pending.current=true;setBusy(true);setMessage(`Submitting ${h.mode.toUpperCase()} change...`);removeHandles();

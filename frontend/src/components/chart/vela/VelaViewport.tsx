@@ -658,6 +658,14 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          disposers.push(chart.on(event,(e:any)=>{
            if(overlayPainting)return;
            if(e?.id===overlayId&&event!=="drawing:removed")return;
+           // Adaline order drag isolation v2: broker drawings are transient and
+           // are already excluded from saved drawings. Their native pointer edits
+           // must not start annotation persistence or study-overlay repair.
+           // Keep removed/history/replaced handling and the order panel's own
+           // edit/invalidation subscriptions untouched.
+           if((event==="drawing:edited"||event==="drawing:created")&&e?.id){
+             try{if(chart.drawings.all().some((d:any)=>d.id===e.id&&String(d.type??"").startsWith("adaline.orders.")))return;}catch{}
+           }
            scheduleSave();repairOverlay();
            if(event==="drawing:removed"||event==="drawing:history"||event==="drawing:replaced")updateSelection(selectedIds);
          }));
