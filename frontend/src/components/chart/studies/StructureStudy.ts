@@ -1,3 +1,4 @@
+import { buildLuxAlgoStructureLines } from "./LuxAlgoStructureProvider";
 import { detectConsolidationRanges } from "./ConsolidationStudy";
 // src/components/chart/studies/StructureStudy.ts
 
@@ -1031,7 +1032,15 @@ function calculateSignificantLevelBreaks(bars:CleanBar[],settings:StructureStudy
   return result;
 }
 
+// Active shared canonical provider. The historical implementation below is
+// retained only for explicit comparison; there is no automatic fallback.
 export function buildCanonicalStructureLines(bars: CleanBar[], settingsInput?: Partial<StructureStudySettings>): StructureStudyLine[] {
+  const settings = normalizeStructureStudySettings(settingsInput);
+  return buildLuxAlgoStructureLines(bars, settings);
+}
+
+/** @deprecated Historical comparison only. Do not use for active studies. */
+export function buildLegacyCanonicalStructureLines(bars: CleanBar[], settingsInput?: Partial<StructureStudySettings>): StructureStudyLine[] {
   const settings = normalizeStructureStudySettings({...settingsInput,enabled:true,showPending:true});
   if (bars.length < 4) return [];
   const lines = [...calculateIndependentStructure(bars, settings, "major", settings.majorSwingStrength), ...calculateIndependentStructure(bars, settings, "external", settings.swingStrength), ...calculateIndependentStructure(bars, settings, "internal", settings.internalSwingStrength)];

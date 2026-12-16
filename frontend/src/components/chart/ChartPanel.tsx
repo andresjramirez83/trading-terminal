@@ -466,6 +466,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
   useEffect(() => { if (engineRef.current) syncChartNews(engineRef.current); }, [symbol, timeframe, chartNews.data]);
 
   const [liveStatus, setLiveStatus] = useState<LiveStatus>("connecting");
+  const [velaCrosshairInfo, setVelaCrosshairInfo] = useState<CrosshairInfo | null>(null);
   const [crosshairInfo, setCrosshairInfo] = useState<CrosshairInfo | null>(
     null,
   );
@@ -2391,6 +2392,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         if (!engine) return;
 
         velaFeed.reset(symbol,timeframe);
+        setVelaCrosshairInfo(null);
         setCrosshairInfo(null);
         setChartState(null);
         chartIntelligenceBridgeRef.current?.reset();
@@ -2855,7 +2857,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         symbol={symbol}
         timeframe={timeframe}
         liveStatus={liveStatus}
-        crosshairInfo={crosshairInfo}
+        crosshairInfo={velaActive ? velaCrosshairInfo : crosshairInfo}
         studyVisibility={studyVisibility}
         marketDataMode={marketDataMode}
         replaySnapshot={replaySnapshot}
@@ -2930,7 +2932,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
               <ChartViewport ref={containerRef} liveStatus={liveStatus} />
             </div>
-            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
+            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);setVelaSelected(false);}}/>}
           </div>
         </div>
 

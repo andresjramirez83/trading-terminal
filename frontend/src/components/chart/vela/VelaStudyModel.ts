@@ -1,9 +1,9 @@
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
-import { buildChartLiquidityBlocks } from "../analysis/LiquiditySweepEngine";
+import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
-import { detectBattleZones } from "../studies/BattleZonesStudy";
+import { detectBattleZones, selectDisplayedBattleZone } from "../studies/BattleZonesStudy";
 import { buildAutomaticDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
@@ -15,6 +15,7 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
   const items:PaintItem[]=[];
+  const sweepLabelKeys=new Set<string>();
   const t=(i:number)=>Number(bars[i]?.time)*1000;
   const line=(time:number,price:number,to:number,color:string,label?:string,extend=false,dashed=false)=>{if(Number.isFinite(time)&&Number.isFinite(price)&&Number.isFinite(to))items.push({kind:"line",t:time,p:price,t2:Math.max(time,to),p2:price,color,label,extend,dashed});};
   const text=(time:number,price:number,label:string,color:string)=>{if(Number.isFinite(time)&&Number.isFinite(price))items.push({kind:"text",t:time,p:price,label,color});};
@@ -22,6 +23,14 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
   const safe=(name:string,work:()=>void)=>{try{work()}catch(e){onError(name,e);}};
   const lastTime=t(last);
   const path=(points:[number,number][],color:string,label?:string,fill?:string)=>{if(points.length>=2&&points.every(p=>p.every(Number.isFinite)))items.push({kind:"path",t:points[0][0],p:points[0][1],points,color,label,fill});};
+  /* ADALINE_RECOVERY_EMA */
+  for(const [enabled,n,color] of [[visibility.ema9,9,"#22c55e"],[visibility.ema20,20,"#eab308"],[visibility.ema50,50,"#f97316"]] as const){
+    if(!enabled)continue;
+    let value:number|undefined;const points:[number,number][]=[];
+    for(let i=0;i<bars.length;i++){const c=bars[i].close;if(!Number.isFinite(c))continue;value=value===undefined?c:value+(c-value)*2/(n+1);points.push([t(i),value]);}
+    path(points,color);
+  }
+  const displayCampaignStart=findChartLiquidityCampaignStart(bars,Math.min(last,bars.length-2));
   const patterns=visibility.patterns!==false?(()=>{try{return detectStructuralPatterns(bars,"hybrid")}catch(e){onError("Patterns",e);return []}})():[];
   const minor=(index:number,confirmation:number,price:number)=>patterns.some(p=>{const end=p.breakout?p.endIndex-1:p.endIndex;if(index<p.confirmationIndex||confirmation>end||index>end)return false;const edge=patternBoundaryAt(p,index),margin=Math.max(p.tolerance,(edge.high-edge.low)*.15);return price>edge.low+margin&&price<edge.high-margin;});
   if(visibility.marketStructure){
@@ -33,10 +42,53 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     for(const b of snapshot.breaks.filter(x=>x.index<=last).sort((a,b)=>a.index-b.index).slice(-55))line(t(b.referenceIndex),b.price,t(b.index),b.side==="high"?"#22c55e":"#ef4444",b.label,false,true);
   }
   if(visibility.liquidityBlocks)safe("Liquidity blocks",()=>{
-    const blocks=buildChartLiquidityBlocks(bars,snapshot).filter(b=>b.confirmationIndex<=last).slice(-45);
+    const blocks=buildGapCampaignLiquidityBlocks(bars,snapshot).filter(b=>b.confirmationIndex<=last);
+    // Keep distinct, untouched campaign entry levels visible on the right.
+    const closedLast=Math.min(last,bars.length-2);
+    const rightIndex=bars.length-1;
+    const campaignStart=findChartLiquidityCampaignStart(bars,closedLast);
+    const confirmedAt=(b:typeof blocks[number])=>Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex);
+    const nextProjectionEnd=(b:typeof blocks[number]):number|undefined=>{
+      if(campaignStart<0||b.sweepIndex<campaignStart||b.zoneLow==null||b.zoneHigh==null)return undefined;
+      let end=Infinity;
+      for(const next of blocks){
+        if(next.side!==b.side||next.sweepIndex<=b.sweepIndex||confirmedAt(next)>closedLast||confirmedAt(next)<=confirmedAt(b)||next.zoneLow==null||next.zoneHigh==null)continue;
+        // Only overlapping same-side zones replace each other, not a separate price level.
+        if(Math.min(b.zoneHigh,next.zoneHigh)<=Math.max(b.zoneLow,next.zoneLow)+1e-9)continue;
+        end=Math.min(end,confirmedAt(next));
+      }
+      return Number.isFinite(end)?end:undefined;
+    };
+    const firstProjectionTouch=(b:typeof blocks[number]):number|undefined=>{
+      const low=b.zoneLow,high=b.zoneHigh;
+      if(low==null||high==null||!Number.isFinite(low)||!Number.isFinite(high)||high<=low)return undefined;
+      const eps=1e-9,bull=b.side==="sell-side";
+      let boundary=b.sweepIndex+1;
+      while(boundary<=closedLast&&!(bars[boundary].volume>0))boundary++;
+      if(boundary>closedLast)return undefined;
+      const confirmed=Math.max(boundary,confirmedAt(b));
+      if(confirmed>closedLast)return undefined;
+      // The formation candles are not entry retests. Require departure first.
+      const left=(bar:CleanBar)=>bull?bar.close>high+eps:bar.close<low-eps;
+      let departed=left(bars[confirmed]);
+      for(let i=confirmed+1;i<=closedLast;i++){
+        const bar=bars[i];if(!(bar.volume>0))continue;
+        const through=bull?bar.high<low-eps:bar.low>high+eps;
+        if(through)return i;
+        if(departed&&bar.low<=high+eps&&bar.high>=low-eps)return i;
+        if(left(bar))departed=true;
+      }
+      return undefined;
+    };
     for(const b of blocks){
+      sweepLabelKeys.add(b.side+":"+b.sweepIndex);
       const color=b.side==="sell-side"?"#22c55e":"#ef4444", label=b.layer==="internal"?"ILB":"LB";
-      const stop=Math.min(last,b.zoneEndIndex??last,b.zoneInvalidationIndex??last), active=b.zoneEndIndex==null&&b.zoneInvalidationIndex==null;
+      const historical=campaignStart<0||b.sweepIndex<campaignStart;
+      const nextEnd=nextProjectionEnd(b),touchEnd=historical?undefined:firstProjectionTouch(b);
+      const invalidation=b.zoneInvalidationIndex!=null&&b.zoneInvalidationIndex<=closedLast?b.zoneInvalidationIndex:undefined;
+      const end=historical?Math.min(b.zoneEndIndex??Infinity,b.zoneInvalidationIndex??Infinity):Math.min(nextEnd??Infinity,touchEnd??Infinity,invalidation??Infinity);
+      const active=!Number.isFinite(end);
+      const stop=Math.min(rightIndex,end);
       const sweep=bars[b.sweepIndex]; if(!sweep||stop<b.sweepIndex)continue;
       const low=b.zoneLow??Math.min(b.price,b.side==="sell-side"?sweep.low:sweep.high),high=b.zoneHigh??Math.max(b.price,b.side==="sell-side"?sweep.low:sweep.high);
       box(t(b.sweepIndex),low,t(stop),high,color,label,active);
@@ -48,12 +100,17 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       for(const a of b.alamos.slice(-15))line(a.sourceTime*1000,a.price,t(Math.min(last,b.endIndex??last)),a.breachIndex!=null&&a.breachIndex<=last?"#ef4444":"#22c55e","ALAMO",b.endIndex==null,true);
       for(const f of b.flanks.slice(-10))box(t(f.sweepIndex),f.low,t(Math.min(last,f.resolvedIndex??b.endIndex??last)),f.high,f.status==="lost"?"#ef4444":"#60a5fa",`FLANK ${f.number}`,f.resolvedIndex==null&&b.endIndex==null);
     }});
-    if(["1m","1min"].includes(timeframe.toLowerCase())&&visibility.battleZones)safe("Battle zones",()=>{for(const z of detectBattleZones(bars).slice(-18))line(z.startTime*1000,z.price,z.endTime*1000,"#60a5fa","BATTLE",false,true);for(const z of (context.historicalBattleZones??[]).slice(-6)){if(z.breakTime*1000<=lastTime)line(Math.max(t(0),z.breakTime*1000),z.price,lastTime,z.state==="waiting"?"#eab308":z.side==="support"?"#22c55e":"#ef4444","BATTLE",true,true);}});
+    if(visibility.battleZones)safe("Battle zones",()=>{
+      // Exclude the in-progress candle and respect the canonical as-of boundary.
+      const closed=bars.slice(0,Math.min(last+1,bars.length-1));
+      const z=selectDisplayedBattleZone(detectBattleZones(closed),timeframe);if(z)line(z.startTime*1000,z.price,(z.confirmationTime??z.endTime)*1000,"#60a5fa","BATTLE",true,true);
+      // Historical hourly/structural lines are not part of the new-high-only display.
+    });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
   if(visibility.demandZones)safe("Demand zones",()=>{for(const z of buildAutomaticDemandZones(bars,{structure:snapshot,includeReversalZones:true,maxZones:24})){if(z.confirmationIndex>last)continue;box(t(z.originIndex),z.bottom,t(Math.min(last,z.invalidationIndex??last)),z.top,z.active?"#22c55e":"#64748b","DEMAND",z.active);}});
   if(visibility.patterns!==false)safe("Patterns",()=>{for(const p of patterns.slice(-24)){const a=patternBoundaryAt(p,p.startIndex),b=patternBoundaryAt(p,p.endIndex);path([[t(p.startIndex),a.high],[t(p.endIndex),b.high],[t(p.endIndex),b.low],[t(p.startIndex),a.low]],"#eab308",p.kind,"#eab30818");}for(const p of detectReversalPatterns(bars).slice(-12)){path(p.points.map(x=>[t(x.index),x.price]),"#eab308",p.kind);path([[t(p.necklineStart),p.necklinePrice],[t(p.endIndex),reversalNecklineAt(p,p.endIndex)]],"#eab308");}for(const p of detectRoundedPatterns(bars).slice(-12))path(p.curve.map(x=>[t(x.index),x.price]),"#eab308",p.kind);});
-  if(visibility.swingFailurePatterns||visibility.liquiditySweeps)safe("Sweeps / SFP",()=>{const events=analyzeLiquidity(bars,canonicalLiquidityStructure(snapshot)).sweepEvents;if(visibility.swingFailurePatterns)for(const p of buildSmartSwingFailures(bars,snapshot,events).slice(-50)){if(p.confirmationBarIndex<=last)text(t(p.barIndex),p.direction==="bearish"?bars[p.barIndex].high:bars[p.barIndex].low,`SFP ${p.grade}`,p.direction==="bullish"?"#22c55e":"#ef4444");}if(visibility.liquiditySweeps)for(const e of events.filter(x=>x.source!=="structure"&&(x.confirmationBarIndex??x.barIndex)<=last).slice(-80))text(t(e.barIndex),e.price,"SWEEP",e.side==="sell-side"?"#22c55e":"#ef4444");});
-  if(visibility.liquidityTargets||visibility.liquidityTrapSetup||visibility.liquiditySweeps)safe("Classified liquidity",()=>{const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600,"4h":14400,"1d":86400,"1w":604800};const duration=seconds[timeframe.toLowerCase()]??60;const levels=[...(context.levels??[]),...buildSessionLiquidityLevels(bars,duration,Number(bars[last].time),true)];const cls=analyzeClassifiedLiquidity(bars,levels,duration,snapshot);if(visibility.liquidityTargets)for(const q of buildDynamicLiquidityTargets(bars,cls,last)){const l=q.record.level;line(Math.max(t(0),l.availableAt*1000),l.price,lastTime,l.side==="sell-side"?"#22c55e":"#ef4444",`${l.label} ${q.reason}`,true,true);}if(visibility.liquiditySweeps)for(const r of (cls.chartStudyLevels??[]).filter(r=>r.status==="swept"&&r.confirmationIndex!=null&&r.confirmationIndex<=last).slice(-30))text(t(r.breachIndex??r.confirmationIndex!),r.level.price,`${r.level.label} SWEEP`,r.side==="sell-side"?"#22c55e":"#ef4444");if(visibility.liquidityTrapSetup)for(const q of (cls.chartTrapSetups??[]).filter(q=>q.confirmationIndex<=last).slice(-12)){const end=t(Math.min(last,q.endIndex??last));text(t(q.confirmationIndex),q.triggerPrice,`TRAP ${q.status.toUpperCase()}`,"#fbbf24");line(t(q.confirmationIndex),q.stopPrice,end,"#ef4444","STOP",q.endIndex==null,true);line(t(q.confirmationIndex),q.targetPrice,end,"#22c55e","TARGET",q.endIndex==null,true);}});
+  if(visibility.swingFailurePatterns||visibility.liquiditySweeps)safe("Sweeps / SFP",()=>{const events=analyzeLiquidity(bars,canonicalLiquidityStructure(snapshot)).sweepEvents;if(visibility.swingFailurePatterns)for(const p of buildSmartSwingFailures(bars,snapshot,events).slice(-50)){if(p.confirmationBarIndex<=last)text(t(p.barIndex),p.direction==="bearish"?bars[p.barIndex].high:bars[p.barIndex].low,`SFP ${p.grade}`,p.direction==="bullish"?"#22c55e":"#ef4444");}if(visibility.liquiditySweeps)for(const e of events.filter(x=>x.source!=="structure"&&displayCampaignStart>=0&&x.barIndex>=displayCampaignStart&&(x.confirmationBarIndex??x.barIndex)<=last).slice(-80)){const key=e.side+":"+e.barIndex;if(sweepLabelKeys.has(key))continue;sweepLabelKeys.add(key);text(t(e.barIndex),e.price,"SWEEP",e.side==="sell-side"?"#22c55e":"#ef4444");}});
+  if(visibility.liquidityTargets||visibility.liquidityTrapSetup||visibility.liquiditySweeps)safe("Classified liquidity",()=>{const seconds:Record<string,number>={"1m":60,"5m":300,"15m":900,"30m":1800,"1h":3600,"4h":14400,"1d":86400,"1w":604800};const duration=seconds[timeframe.toLowerCase()]??60;const levels=[...(context.levels??[]),...buildSessionLiquidityLevels(bars,duration,Number(bars[last].time),true)];const cls=analyzeClassifiedLiquidity(bars,levels,duration,snapshot);if(visibility.liquidityTargets)for(const q of buildDynamicLiquidityTargets(bars,cls,last)){const l=q.record.level;line(Math.max(t(0),l.availableAt*1000),l.price,lastTime,l.side==="sell-side"?"#22c55e":"#ef4444",`${l.label} ${q.reason}`,true,true);}if(visibility.liquiditySweeps){const records=(cls.chartStudyLevels??[]).filter(r=>r.status==="swept"&&r.side!=null&&r.confirmationIndex!=null&&r.confirmationIndex<=last&&displayCampaignStart>=0&&(r.breachIndex??r.confirmationIndex)>=displayCampaignStart);const unique=new Map<string,typeof records[number]>();for(const r of records){const index=r.breachIndex??r.confirmationIndex!,key=r.side+":"+index;const old=unique.get(key);if(!old||(old.level.label==="LB2"&&r.level.label!=="LB2"))unique.set(key,r);}for(const r of [...unique.values()].sort((a,b)=>(a.breachIndex??a.confirmationIndex!)-(b.breachIndex??b.confirmationIndex!)).slice(-30)){const index=r.breachIndex??r.confirmationIndex!,key=r.side+":"+index;if(sweepLabelKeys.has(key))continue;sweepLabelKeys.add(key);text(t(index),r.level.price,`${r.level.label} SWEEP`,r.side==="sell-side"?"#22c55e":"#ef4444");}}if(visibility.liquidityTrapSetup)for(const q of (cls.chartTrapSetups??[]).filter(q=>q.confirmationIndex<=last).slice(-12)){const end=t(Math.min(last,q.endIndex??last));text(t(q.confirmationIndex),q.triggerPrice,`TRAP ${q.status.toUpperCase()}`,"#fbbf24");line(t(q.confirmationIndex),q.stopPrice,end,"#ef4444","STOP",q.endIndex==null,true);line(t(q.confirmationIndex),q.targetPrice,end,"#22c55e","TARGET",q.endIndex==null,true);}});
   if(visibility.pocStdDev)safe("POC bands",()=>{const bands=buildPocStdDevLines(bars,{resetEachSession:shouldResetPocEachSession(timeframe)});for(const [k,values] of Object.entries(bands))path(values.map(v=>[Number(v.time)*1000,v.value]),k==="poc"?"#fbbf24":k.startsWith("upper")?"#ef4444":"#22c55e");});
   if(visibility.historicalRange)safe("Historical range",()=>{const all=(context.historicalRanges??[]).filter(z=>z.breakTime*1000<=lastTime);const primary=all.filter(z=>!z.reactivated).at(-1);if(!primary)return;const day=(time:number)=>new Date(time*1000).toLocaleDateString("en-US",{timeZone:"America/New_York"});const selected=[primary];for(const z of all.filter(z=>z!==primary&&day(z.breakTime)===day(primary.breakTime)).sort((a,b)=>Number(!!b.reactivated)-Number(!!a.reactivated)||b.breakTime-a.breakTime)){if(selected.length>=3)break;if(!selected.some(p=>Math.min(p.high,z.high)>Math.max(p.low,z.low)))selected.push(z);}for(const z of selected){const start=bars.findIndex(b=>Number(b.time)>=z.breakTime);if(start<0)continue;const broken=z.brokenTime!=null&&z.brokenTime*1000<=lastTime;const finish=broken?bars.findIndex(b=>Number(b.time)>=z.brokenTime!):last;const end=t(finish<0?last:finish);box(t(start),z.low,end,z.high,broken?"#ef4444":"#eab308","HISTORICAL RANGE",!broken);for(const [price,label] of [[z.poc,"POC"],[z.midpoint,"MID"],[z.lower25,"25%"]] as const)line(t(start),price,end,"#eab308",label,!broken,true);}});
   if(visibility.vwap3Expansion)safe("VWAP3 expansion",()=>{const q=context.vwap3,ms=Date.parse(q?.displacementTime??"");if(!q||!Number.isFinite(ms)||ms<t(0)||ms>t(bars.length-1))return;let i=bars.length-1;while(i>=0&&Number(bars[i].time)*1000>ms)i--;if(i<0)return;const invalid=["invalidated","target_hit_after_invalidation"].includes(q.outcome??"")||q.status==="INVALIDATED";text(t(i),q.displacementHigh??bars[i].high,`${timeframe==="5m"?"EXP":"5m EXP"} ${q.grade??""}${invalid?" INVALID":""}`,invalid?"#ef4444":"#38bdf8");});
