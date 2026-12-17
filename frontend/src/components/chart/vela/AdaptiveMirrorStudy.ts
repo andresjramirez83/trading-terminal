@@ -24,13 +24,13 @@ export function adaptiveMirrorZone(input: readonly CleanBar[]): AdaptiveMirrorZo
     if(b.minute>=945&&b.minute<960){regularClose=b.close;regularTime=b.time;}
     pv+=(b.high+b.low+b.close)/3*b.volume;vol+=b.volume;
     if(!attempted&&anchor<0&&reference>0&&b.time-referenceTime<=7*86400&&b.close>=1.15*reference&&anchorRef!==referenceTime){
-      anchor=i;anchorRef=referenceTime;zone=undefined;
+      anchor=i;anchorRef=referenceTime;
     }
-    if(anchor>=0&&!attempted&&i-anchor>=14){
+    if(anchor>=0&&!attempted&&b.time>=rows[anchor].time+14*60){
       attempted=true;
-      const w=rows.slice(anchor,i+1);
-      if(w.length!==15||w.some((x,j)=>x.time!==w[0].time+j*60))continue;
-      const wick=Math.max(...w.map(x=>x.high)),body=Math.max(...w.map(x=>Math.max(x.open,x.close))),center=pv/vol;
+      const w=rows.slice(anchor,i+1).filter(x=>x.time<rows[anchor].time+900);
+      if(w.length<3)continue;
+      const wick=Math.max(...w.map(x=>x.high)),body=Math.max(...w.map(x=>Math.max(x.open,x.close))),center=(pv-(b.time>=rows[anchor].time+900?(b.high+b.low+b.close)/3*b.volume:0))/(vol-(b.time>=rows[anchor].time+900?b.volume:0));
       if(body<w[0].open*1.05||body<=center||wick<=center)continue;
       const exp=100*(wick/center-1);
       if(exp>=50)continue;
@@ -38,10 +38,10 @@ export function adaptiveMirrorZone(input: readonly CleanBar[]): AdaptiveMirrorZo
       const a=center-wr*(wick-center),c=center-br*(body-center);
       const low=Math.min(a,c),high=Math.max(a,c);
       if(low<=0||!Number.isFinite(high))continue;
-      peak=wick;zone={start:b.time+60,end:b.time+60,low,high,active:true};
+      peak=wick;const start=Math.max(rows[anchor].time+900,b.time+60);zone={start,end:start+60,low,high,active:true};
     }else if(zone?.active&&anchor>=0&&attempted){
-      if(b.time>rows[anchor].time+120*60||b.high>peak||b.time-rows[i-1].time!==60){zone.active=false;zone.end=Math.max(zone.start,b.time);}
-      else zone.end=b.time+60;
+      if(b.time>rows[anchor].time+120*60||b.high>peak){zone.active=false;zone.end=Math.max(zone.start+60,Math.min(b.time,rows[anchor].time+120*60));}
+      else zone.end=Math.max(zone.start+60,b.time+60);
     }
   }
   return zone;
