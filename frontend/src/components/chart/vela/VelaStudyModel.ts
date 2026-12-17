@@ -1,4 +1,5 @@
 import { reversalPoints } from "./ReversalProjectionStudy";
+import { adaptiveMirrorZone } from "./AdaptiveMirrorStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
@@ -153,6 +154,10 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     draw(upper??target,"#38bdf8",same||upper===undefined||target===undefined?"+3 TARGET":"+3 PROJECTION");
     if(upper!==undefined&&target!==undefined&&!same)draw(target,"#22c55e","T1 TARGET");
     draw(lower,"#fb7185","-3 VWAP REF");
+  });
+  if(visibility.adaptiveMirror && ["1m","1min"].includes(timeframe.toLowerCase()))safe("Adaptive Mirror",()=>{
+    const z=adaptiveMirrorZone(bars.slice(0,Math.min(last+1,bars.length-1)));
+    if(z)box(z.start*1000,z.low,z.end*1000,z.high,"#22c55e","AAM BETA",z.active);
   });
   if(visibility.reversalProjection)safe("Reversal projection",()=>{
     // All displayed intervals use the same independent, completed 1m source.

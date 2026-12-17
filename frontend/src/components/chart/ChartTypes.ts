@@ -32,6 +32,7 @@ export interface CrosshairInfo {
 
 export interface StudyVisibility {
   reversalProjection?: boolean;
+  adaptiveMirror?: boolean;
   vwap: boolean;
   ema9: boolean;
   ema20: boolean;
