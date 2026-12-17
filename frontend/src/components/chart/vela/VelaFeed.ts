@@ -5,7 +5,7 @@ import type { HistoricalRange } from "../studies/HistoricalRangeStudy";
 import type { HistoricalBattleZone } from "../studies/BattleZonesStudy";
 import type { Vwap3ChartSetupOverlay } from "../ChartEngine";
 export type VelaHistoricalTF="D"|"4H"|"1H";
-export type VelaStudyContext={reversalFlow?:ReversalFlow;reversalBars?:ReversalBar[];historicalSourceBars?:Partial<Record<VelaHistoricalTF,CleanBar[]>>;historicalAsOf?:number;levels?:ExternalLiquidityLevel[];historicalRanges?:HistoricalRange[];historicalBattleZones?:HistoricalBattleZone[];vwap3?:Vwap3ChartSetupOverlay|null};
+export type VelaStudyContext={adaptiveMirrorPrefix?:CleanBar[];reversalFlow?:ReversalFlow;reversalBars?:ReversalBar[];historicalSourceBars?:Partial<Record<VelaHistoricalTF,CleanBar[]>>;historicalAsOf?:number;levels?:ExternalLiquidityLevel[];historicalRanges?:HistoricalRange[];historicalBattleZones?:HistoricalBattleZone[];vwap3?:Vwap3ChartSetupOverlay|null};
 export type VelaBar = { time:number; open:number; high:number; low:number; close:number; volume:number };
 const keyOf = (symbol:string, timeframe:string) => `${symbol.toUpperCase()}|${timeframe.toLowerCase()}`;
 export const toVelaBar = (bar:CleanBar):VelaBar => ({...bar,time:Number(bar.time)*1000});
@@ -20,7 +20,16 @@ export class VelaFeed {
   reset(symbol:string,timeframe:string) { this.key=keyOf(symbol,timeframe); this.bars=[]; this.studyContext={}; this.contextVersion++; }
   history(symbol:string,timeframe:string,bars:readonly CleanBar[]) {
     if (this.key!==keyOf(symbol,timeframe)) return;
-    this.bars=[...new Map(bars.map(toVelaBar).filter(valid).map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time).slice(-1500);
+    const ordered=[...new Map(bars.map(toVelaBar).filter(valid).map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time);
+    this.bars=ordered.slice(-1500);
+    // Keep older already-loaded 1m history for AAM only; chart cap is unchanged.
+    if(["1m","1min"].includes(timeframe.toLowerCase())){
+      const boundary=ordered[Math.max(0,ordered.length-1000)]?.time??0;
+      const prefix=ordered.filter(b=>b.time<boundary).map(b=>({...b,time:(b.time/1000) as CleanBar["time"]}));
+      const older=(this.studyContext.adaptiveMirrorPrefix??[]).filter(b=>Number(b.time)*1000<boundary);
+      this.studyContext={...this.studyContext,adaptiveMirrorPrefix:[...new Map([...older,...prefix].map(b=>[Number(b.time),b])).values()].sort((a,b)=>Number(a.time)-Number(b.time)).slice(-4000)};
+      this.contextVersion++;
+    }
     this.emit("history");
   }
   tick(symbol:string,timeframe:string,bar:CleanBar) {
@@ -29,7 +38,14 @@ export class VelaFeed {
     const last=this.bars.at(-1)!;
     if(next.time<last.time)return;
     if(next.time===last.time){next={...next,open:last.open,high:Math.max(last.high,next.high,next.open,next.close),low:Math.min(last.low,next.low,next.open,next.close),volume:Math.max(last.volume,next.volume)};this.bars[this.bars.length-1]=next;}
-    else {this.bars.push(next);if(this.bars.length>1500)this.bars.shift();}
+    else {this.bars.push(next);if(this.bars.length>1500)this.bars.shift();
+      if(["1m","1min"].includes(timeframe.toLowerCase())&&this.bars.length>1000){
+        const b=this.bars[this.bars.length-1001],prefix=this.studyContext.adaptiveMirrorPrefix??[];
+        if(!prefix.length||Number(prefix[prefix.length-1].time)<b.time/1000){
+          this.studyContext={...this.studyContext,adaptiveMirrorPrefix:[...prefix,{...b,time:(b.time/1000) as CleanBar["time"]}].slice(-4000)};this.contextVersion++;
+        }
+      }
+    }
     this.emit("bar",next);
   }
   updateContext(symbol:string,timeframe:string,patch:VelaStudyContext){if(this.key!==keyOf(symbol,timeframe))return;const next={...this.studyContext,...patch};if(JSON.stringify(next)===JSON.stringify(this.studyContext))return;this.studyContext=next;this.contextVersion++;this.emit("context");}

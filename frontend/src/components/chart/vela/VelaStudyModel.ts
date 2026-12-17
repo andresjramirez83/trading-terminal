@@ -1,5 +1,5 @@
 import { reversalPoints } from "./ReversalProjectionStudy";
-import { adaptiveMirrorZone } from "./AdaptiveMirrorStudy";
+import { adaptiveMirrorResult } from "./AdaptiveMirrorStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
@@ -156,8 +156,20 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     draw(lower,"#fb7185","-3 VWAP REF");
   });
   if(visibility.adaptiveMirror && ["1m","1min"].includes(timeframe.toLowerCase()))safe("Adaptive Mirror",()=>{
-    const z=adaptiveMirrorZone(bars.slice(0,Math.min(last+1,bars.length-1)));
-    if(z)box(z.start*1000,z.low,z.end*1000,z.high,"#22c55e","AAM BETA",z.active);
+    const completed=bars.slice(0,Math.min(last+1,bars.length-1));
+    const first=Number(completed[0]?.time),asOf=Number(completed.at(-1)?.time);
+    const older=(context.adaptiveMirrorPrefix??[]).filter(b=>Number(b.time)<first);
+    const r=adaptiveMirrorResult([...older,...completed]),z=r.zone;
+    if(z&&z.start<=asOf+60&&(z.active||z.end>=first||z.day===r.day)){
+      const start=Math.max(first,z.start)*1000,end=Math.max(start,z.end*1000);
+      if(z.active||z.end>=first)box(start,z.low,end,z.high,"#22c55e",z.active?"AAM BETA":"AAM (HIST)",z.active);
+      // A retired same-day level remains a dashed reference, not an active signal.
+      if(!z.active&&z.day===r.day){const from=Math.max(first,z.end)*1000;const to=Math.max(from,lastTime);line(from,z.low,to,"#64748b","AAM HIST",false,true);line(from,z.high,to,"#64748b",undefined,false,true);}
+    }
+    const ref=r.reference>0?` | ref $${r.reference.toFixed(r.reference<1?4:2)}`:"";
+    const retired=z&&!z.active&&z.day===r.day?` | prior zone: ${z.reason}`:"";
+    const label=`AAM: ${r.status}${ref}${retired}`;
+    text(lastTime,bars[last].high,label,z?.active?"#22c55e":"#fbbf24");
   });
   if(visibility.reversalProjection)safe("Reversal projection",()=>{
     // All displayed intervals use the same independent, completed 1m source.
