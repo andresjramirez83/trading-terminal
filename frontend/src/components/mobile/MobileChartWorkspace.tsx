@@ -8,8 +8,6 @@ import {
 import type { StudyVisibility } from "../chart/ChartTypes";
 import ChartStudyToggles from "../chart/ChartStudyToggles";
 
-const PaperBotWorkspacePanel = lazy(() => import("../chart/right-panel/workspaces/PaperBotWorkspacePanel"));
-
 const TradingWorkspacePanel = lazy(
   () =>
     import(
@@ -67,7 +65,6 @@ export default function MobileChartWorkspace({
   const [workspace, setWorkspace] =
     useState<MobileWorkspaceId | null>(null);
 
-  const [paperBotOpen, setPaperBotOpen] = useState(false);
   type ChartTradeDestination = "quick" | "auto" | "plan";
   const [chartTradeDestination, setChartTradeDestination] =
     useState<ChartTradeDestination>("quick");
@@ -235,8 +232,7 @@ export default function MobileChartWorkspace({
                   </button>
                 </div>
 
-                <button type="button" className="mobile-chart-trade-launch" aria-expanded={paperBotOpen} onClick={() => setPaperBotOpen(v => !v)}>{paperBotOpen ? "Hide Paper Bot" : "Open Paper Bot"}</button>
-                {paperBotOpen && <PaperBotWorkspacePanel />}
+                <a className="mobile-chart-trade-launch" href="/paper-bot">Open Paper Bot dashboard</a>
                 <TradingWorkspacePanel
                   symbol={symbol}
                   currentPrice={currentPrice}

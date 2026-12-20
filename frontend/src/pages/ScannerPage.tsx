@@ -174,6 +174,7 @@ export default function ScannerPage() {
           >
             Back to Chart
           </button>
+          <a href="/paper-bot" style={{padding:"10px 14px",borderRadius:8,border:"1px solid rgba(255,255,255,0.12)",background:"#071731",color:"#fff",fontWeight:600,textDecoration:"none",whiteSpace:"nowrap"}}>Paper Bot</a>
         </div>
       </div>
 

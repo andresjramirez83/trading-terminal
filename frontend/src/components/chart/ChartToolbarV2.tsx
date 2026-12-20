@@ -910,6 +910,9 @@ export default function ChartToolbarV2({
           Chart
         </Link>
 
+        <a href="/paper-bot" style={{padding:"7px 13px",borderRadius:999,textDecoration:"none",fontSize:11,fontWeight:950,color:"#cbd5e1",background:"#111827",whiteSpace:"nowrap",lineHeight:1}}>
+          Paper Bot
+        </a>
         <Link
           to="/scanner"
           style={{

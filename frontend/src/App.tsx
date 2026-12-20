@@ -10,6 +10,7 @@ import { WorkspaceProvider } from "./components/workspace/WorkspaceContext";
 const ChartV2Page = lazy(() => import("./pages/ChartV2Page"));
 
 const ScannerPage = lazy(() => import("./pages/ScannerPage"));
+const PaperBotPage = lazy(() => import("./pages/PaperBotPage"));
 
 function App() {
   return (
@@ -36,6 +37,7 @@ function App() {
               <Route path="/" element={<ChartV2Page />} />
               <Route path="/chart" element={<ChartV2Page />} />
               <Route path="/scanner" element={<ScannerPage />} />
+              <Route path="/paper-bot" element={<PaperBotPage />} />
 
               <Route path="/chartv2" element={<Navigate to="/chart" replace />} />
               <Route path="/terminal" element={<Navigate to="/chart" replace />} />

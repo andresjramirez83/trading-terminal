@@ -5,8 +5,7 @@ export type RightPanelWorkspace =
   | "scanner"
   | "news"
   | "coach"
-  | "level2"
-  | "paperbot";
+  | "level2";
 
 export type ReadinessStatus = "bullish" | "neutral" | "bearish";
 
