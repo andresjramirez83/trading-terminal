@@ -1,0 +1,18 @@
+[Unit]
+Description=Adaline Market Research - Read-only Chart Archive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/trading-terminal/backend
+ExecStart=/opt/trading-terminal/backend/venv/bin/python -u -m app.workers.market_archive_worker
+Restart=on-failure
+RestartSec=30
+Nice=15
+CPUQuota=30%
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
