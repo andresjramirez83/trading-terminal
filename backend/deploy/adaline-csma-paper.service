@@ -1,0 +1,17 @@
+[Unit]
+Description=Adaline CSMA Demand 100 - Alpaca PAPER ONLY
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/trading-terminal/backend
+ExecStart=/opt/trading-terminal/backend/venv/bin/python -u -m app.workers.csma_demand_paper_worker
+Restart=on-failure
+RestartSec=15
+Nice=10
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
