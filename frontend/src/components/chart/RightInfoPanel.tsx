@@ -4,6 +4,8 @@ import type { RightPanelWorkspace } from "./right-panel/RightPanelTypes";
 import type { ChartState } from "./ChartState";
 import { getSharedExecutionGateway } from "../../trading/execution/ExecutionGateway";
 
+const PaperBotWorkspacePanel = lazy(() => import("./right-panel/workspaces/PaperBotWorkspacePanel"));
+
 const ChartWorkspacePanel = lazy(
   () => import("./right-panel/workspaces/ChartWorkspacePanel"),
 );
@@ -40,6 +42,7 @@ type Props = {
 
 const WORKSPACES: { id: RightPanelWorkspace; label: string }[] = [
   { id: "trade", label: "Trading" },
+  { id: "paperbot", label: "Paper Bot" },
   { id: "watchlists", label: "Lists" },
   { id: "chart", label: "Chart" },
   { id: "news", label: "News" },
@@ -346,6 +349,7 @@ export default function RightInfoPanel({
           {workspace === "coach" && <div style={{ zoom: coachZoom }}><CoachWorkspacePanel symbol={symbol} /></div>}
 
           {workspace === "level2" && <Level2WorkspacePanel symbol={symbol} />}
+          {workspace === "paperbot" && <PaperBotWorkspacePanel />}
         </Suspense>
       </div>
     </aside>

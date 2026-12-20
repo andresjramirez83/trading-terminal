@@ -104,6 +104,8 @@ app.add_middleware(
 
 # Professional auto-trade API: shared SQLite state + dedicated worker execution.
 # Registered before legacy in-main endpoints so web workers never own trade state.
+from app.routes.paper_bot_dashboard import router as paper_bot_dashboard_router
+app.include_router(paper_bot_dashboard_router)
 app.include_router(professional_auto_trade_router)
 app.include_router(vwap3_coach_router)
 app.include_router(symbol_intelligence_router)
