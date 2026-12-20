@@ -1,0 +1,24 @@
+[Unit]
+Description=Adaline Market Behavior Analyst - offline research only
+After=adaline-market-archive.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/trading-terminal/backend
+ExecStart=/opt/trading-terminal/backend/venv/bin/python -u -m app.workers.market_analyst_worker
+Restart=on-failure
+RestartSec=30
+Nice=15
+CPUQuota=20%
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/adaline-market-research
+RestrictAddressFamilies=AF_UNIX
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
