@@ -1,11 +1,11 @@
 [Unit]
-Description=Adaline Market Behavior Analyst - offline research only
+Description=Adaline Market Behavior Analyst - offline research V2 only
 After=adaline-market-archive.service
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/trading-terminal/backend
-ExecStart=/opt/trading-terminal/backend/venv/bin/python -u -m app.workers.market_analyst_worker
+ExecStart=/opt/trading-terminal/backend/venv/bin/python -u -m app.workers.market_analyst_v2
 Restart=on-failure
 RestartSec=30
 Nice=15
