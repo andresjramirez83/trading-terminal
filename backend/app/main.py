@@ -106,6 +106,8 @@ app.add_middleware(
 # Registered before legacy in-main endpoints so web workers never own trade state.
 from app.routes.paper_bot_dashboard import router as paper_bot_dashboard_router
 app.include_router(paper_bot_dashboard_router)
+from app.routes.market_research import router as market_research_router
+app.include_router(market_research_router)
 app.include_router(professional_auto_trade_router)
 app.include_router(vwap3_coach_router)
 app.include_router(symbol_intelligence_router)
