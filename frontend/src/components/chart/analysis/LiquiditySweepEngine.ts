@@ -1396,55 +1396,83 @@ export function findChartLiquidityCampaignStart(bars:readonly CleanBar[],last:nu
   return origin;
 }
 
-// Vela-only: a liquidity block requires an ordered inducement and trap.
-// The structural reference is locked before the sweep; candle color never sets its price boundaries.
+// Vela only: canonical swing hierarchy, one locked pullback per fresh inducement.
 function detectInducementLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
   const last=Math.min(bars.length-2,snapshot.asOfIndex),eps=1e-9;
   const points=snapshot.confirmedPoints.filter(p=>p.index>=0&&p.index<=last&&p.confirmationIndex<=last&&Number.isFinite(p.wickPrice)).sort((a,b)=>a.index-b.index||a.confirmationIndex-b.confirmationIndex);
-  const chosen=new Map<string,ChartLiquidityBlock>();
-  for(const layer of ["major","external","internal"] as const){
-    const pivots=points.filter(p=>p.layer===layer);
-    for(const bull of [true,false]){
-      const refs=pivots.filter(p=>p.side===(bull?"low":"high"));
-      const opposites=pivots.filter(p=>p.side===(bull?"high":"low"));
-      const breached=(bar:CleanBar,price:number)=>bull?bar.low<price-eps:bar.high>price+eps;
-      const induced=(bar:CleanBar,price:number)=>bull?bar.high>price+eps:bar.low<price-eps;
-      for(let k=0;k<refs.length;k++){
-        const ref=refs[k];
-        const opposite=opposites.filter(p=>p.index<ref.index).at(-1);
-        if(!opposite||!bars[ref.index]||!bars[opposite.index])continue;
-        // An already-taken opposite pivot cannot supply fresh inducement.
-        if(bars.slice(opposite.index+1,ref.index+1).some(b=>b.volume>0&&induced(b,opposite.wickPrice)))continue;
-        const known=Math.max(ref.confirmationIndex,opposite.confirmationIndex);
-        const newer=refs.slice(k+1).find(p=>p.index>ref.index);
-        let induction=-1,sweep=-1,edge=0;
-        for(let i=ref.index+1;i<=last;i++){
-          const b=bars[i];if(!(b.volume>0))continue;
-          if(sweep<0){
-            if(induction<0&&newer&&newer.confirmationIndex<i)break;
-            // A single OHLC bar cannot prove which side was taken first.
-            if(breached(b,ref.wickPrice)){
-              if(induction<0||induction>=i||known>=i)break;
-              sweep=i;edge=bull?b.low:b.high;
-              continue;
-            }
-            if(induction<0&&induced(b,opposite.wickPrice))induction=i;
-            continue;
-          }
-          const extreme=bull?b.low:b.high;
-          // Keep the original structural reference through a deeper sweep.
-          if(bull?extreme<edge-eps:extreme>edge+eps){sweep=i;edge=extreme;continue;}
-          // Preserve the existing completed directional reaction requirement.
-          if(!(bull?b.close>b.open:b.close<b.open))continue;
-          const block:ChartLiquidityBlock={side:bull?"sell-side":"buy-side",layer:layer==="internal"?"internal":"external",price:ref.wickPrice,originIndex:ref.index,breakIndex:induction,sweepIndex:sweep,confirmationIndex:i,structureConfirmationIndex:i,legRole:layer==="internal"?"continuation":"origin",zoneLow:Math.min(ref.wickPrice,edge),zoneHigh:Math.max(ref.wickPrice,edge)};
-          const key=block.side+":"+sweep,old=chosen.get(key);
-          if(!old||(old.layer==="internal"&&block.layer!=="internal")||(old.layer===block.layer&&block.originIndex>old.originIndex))chosen.set(key,block);
-          break;
-        }
-      }
+  type Pivot=typeof points[number];
+  type Candidate={bull:boolean;layer:"external"|"internal";opposite:Pivot;ref:Pivot;induction:number};
+  type Pending=Candidate&{sweep:number;edge:number};
+  const candidates=new Map<string,Candidate>();
+  const wick=(b:CleanBar,bull:boolean)=>bull?b.low:b.high;
+  const crosses=(b:CleanBar,p:number,bull:boolean)=>bull?b.high>p+eps:b.low<p-eps;
+  const swept=(b:CleanBar,p:number,bull:boolean)=>bull?b.low<p-eps:b.high>p+eps;
+  const add=(opposite:Pivot,i:number,layer:Candidate["layer"])=>{
+    const bull=opposite.side==="high",bar=bars[i];
+    if(!bar||bar.volume<=0||opposite.index>=i-1||opposite.confirmationIndex>i||!crosses(bar,opposite.wickPrice,bull))return;
+    // The pullback must be the actual extreme of THIS leg, not an arbitrary old pivot.
+    let edge=bull?Infinity:-Infinity;
+    for(let j=opposite.index+1;j<i;j++)if(bars[j].volume>0)edge=bull?Math.min(edge,bars[j].low):Math.max(edge,bars[j].high);
+    if(!Number.isFinite(edge)||swept(bar,edge,bull))return; // outside bar: ordering unknown
+    const ref=points.filter(p=>p.layer===layer&&p.side!==opposite.side&&p.index>opposite.index&&p.index<i&&p.confirmationIndex<=i&&Math.abs(p.wickPrice-edge)<=eps&&bars[p.index].volume>0).at(-1);
+    if(!ref)return;
+    const c:Candidate={bull,layer,opposite,ref,induction:i};
+    const key=(bull?"bull":"bear")+":"+i,old=candidates.get(key);
+    // A single inducement candle cannot arm multiple blocks of the same direction.
+    // A real native external break takes precedence over an internal wick crossing.
+    if(!old||(old.layer==="internal"&&layer==="external")||(old.layer===layer&&opposite.index>old.opposite.index))candidates.set(key,c);
+  };
+  // Main LB: use the exact reference of a native external structural break.
+  // A major-only or internal point cannot promote a consolidation sweep to LB.
+  const usedExternal=new Set<string>();
+  const breaks=snapshot.breaks.filter(b=>b.layer==="external"&&(b.label==="BOS"||b.label==="CHoCH")&&b.index<=last).sort((a,b)=>a.index-b.index);
+  for(const br of breaks){
+    const key=br.side+":"+br.referenceIndex;
+    if(usedExternal.has(key))continue;
+    usedExternal.add(key);
+    const opposite=points.find(p=>p.layer==="external"&&p.side===br.side&&p.index===br.referenceIndex&&p.confirmationIndex<=br.index);
+    if(!opposite||!bars[br.index])continue;
+    const bull=br.side==="high";
+    if(!(bull?bars[br.index].close>opposite.wickPrice+eps:bars[br.index].close<opposite.wickPrice-eps))continue;
+    add(opposite,br.index,"external");
+  }
+  // Internal continuation may use a wick inducement; no extra BOS/reclaim rule.
+  for(const p of points){
+    if(p.layer!=="internal")continue;
+    const bull=p.side==="high";
+    for(let i=p.index+1;i<=last;i++){
+      const bar=bars[i];if(bar.volume<=0||!crosses(bar,p.wickPrice,bull))continue;
+      if(p.confirmationIndex<=i)add(p,i,"internal");
+      break; // the first crossing consumes this structural level, valid or not
     }
   }
-  return [...chosen.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex||a.sweepIndex-b.sweepIndex);
+  const pending=new Map<string,Pending>(),out=new Map<string,ChartLiquidityBlock>();
+  const lane=(bull:boolean,layer:Candidate["layer"])=>(bull?"bull":"bear")+":"+layer;
+  for(let i=0;i<=last;i++){
+    const bar=bars[i];if(bar.volume<=0)continue;
+    for(const [key,p] of pending){
+      const extreme=wick(bar,p.bull);
+      if(p.sweep<0){
+        if(swept(bar,p.ref.wickPrice,p.bull)){p.sweep=i;p.edge=extreme;}
+        continue;
+      }
+      if(p.bull?extreme<p.edge-eps:extreme>p.edge+eps){p.sweep=i;p.edge=extreme;continue;}
+      if(!(p.bull?bar.close>bar.open:bar.close<bar.open))continue;
+      const block:ChartLiquidityBlock={side:p.bull?"sell-side":"buy-side",layer:p.layer,price:p.ref.wickPrice,originIndex:p.ref.index,breakIndex:p.induction,sweepIndex:p.sweep,confirmationIndex:i,structureConfirmationIndex:i,legRole:p.layer==="internal"?"continuation":"origin",zoneLow:Math.min(p.ref.wickPrice,p.edge),zoneHigh:Math.max(p.ref.wickPrice,p.edge)};
+      const id=block.side+":"+block.sweepIndex,old=out.get(id);
+      if(!old||(old.layer==="internal"&&block.layer==="external"))out.set(id,block);
+      pending.delete(key); // one completed trap consumes the inducement
+    }
+    for(const bull of [true,false]){
+      const c=candidates.get((bull?"bull":"bear")+":"+i);if(!c)continue;
+      const key=lane(bull,c.layer),old=pending.get(key);
+      // Lock an already-swept block until its reaction; otherwise a fresh valid
+      // inducement replaces the older pending pair, never adds a second one.
+      if(old&&old.sweep>=0)continue;
+      pending.set(key,{...c,sweep:-1,edge:0});
+    }
+  }
+  return [...out.values()].sort((a,b)=>a.confirmationIndex-b.confirmationIndex||a.sweepIndex-b.sweepIndex);
 }
 
 export function buildGapCampaignLiquidityBlocks(bars:readonly CleanBar[],snapshot:ReturnType<typeof buildCanonicalStructureSnapshot>):ChartLiquidityBlock[]{
