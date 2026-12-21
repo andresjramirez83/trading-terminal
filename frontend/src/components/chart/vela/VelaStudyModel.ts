@@ -61,34 +61,13 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       }
       return Number.isFinite(end)?end:undefined;
     };
-    const firstProjectionTouch=(b:typeof blocks[number]):number|undefined=>{
-      const low=b.zoneLow,high=b.zoneHigh;
-      if(low==null||high==null||!Number.isFinite(low)||!Number.isFinite(high)||high<=low)return undefined;
-      const eps=1e-9,bull=b.side==="sell-side";
-      let boundary=b.sweepIndex+1;
-      while(boundary<=closedLast&&!(bars[boundary].volume>0))boundary++;
-      if(boundary>closedLast)return undefined;
-      const confirmed=Math.max(boundary,confirmedAt(b));
-      if(confirmed>closedLast)return undefined;
-      // The formation candles are not entry retests. Require departure first.
-      const left=(bar:CleanBar)=>bull?bar.close>high+eps:bar.close<low-eps;
-      let departed=left(bars[confirmed]);
-      for(let i=confirmed+1;i<=closedLast;i++){
-        const bar=bars[i];if(!(bar.volume>0))continue;
-        const through=bull?bar.high<low-eps:bar.low>high+eps;
-        if(through)return i;
-        if(departed&&bar.low<=high+eps&&bar.high>=low-eps)return i;
-        if(left(bar))departed=true;
-      }
-      return undefined;
-    };
     for(const b of blocks){
       sweepLabelKeys.add(b.side+":"+b.sweepIndex);
       const color=b.side==="sell-side"?"#22c55e":"#ef4444", label=b.layer==="internal"?"ILB":"LB";
       const historical=campaignStart<0||b.sweepIndex<campaignStart;
-      const nextEnd=nextProjectionEnd(b),touchEnd=historical?undefined:firstProjectionTouch(b);
+      const nextEnd=nextProjectionEnd(b);
       const invalidation=b.zoneInvalidationIndex!=null&&b.zoneInvalidationIndex<=closedLast?b.zoneInvalidationIndex:undefined;
-      const end=historical?Math.min(b.zoneEndIndex??Infinity,b.zoneInvalidationIndex??Infinity):Math.min(nextEnd??Infinity,touchEnd??Infinity,invalidation??Infinity);
+      const end=historical?Math.min(b.zoneEndIndex??Infinity,b.zoneInvalidationIndex??Infinity):Math.min(nextEnd??Infinity,invalidation??Infinity);
       const active=!Number.isFinite(end);
       const stop=Math.min(rightIndex,end);
       const sweep=bars[b.sweepIndex]; if(!sweep||stop<b.sweepIndex)continue;
