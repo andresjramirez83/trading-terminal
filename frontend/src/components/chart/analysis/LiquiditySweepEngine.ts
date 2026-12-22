@@ -1401,22 +1401,52 @@ function detectInducementLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retur
   const last=Math.min(bars.length-2,snapshot.asOfIndex),eps=1e-9;
   const points=snapshot.confirmedPoints.filter(p=>p.index>=0&&p.index<=last&&p.confirmationIndex<=last&&Number.isFinite(p.wickPrice)).sort((a,b)=>a.index-b.index||a.confirmationIndex-b.confirmationIndex);
   type Pivot=typeof points[number];
-  type Candidate={bull:boolean;layer:"external"|"internal";opposite:Pivot;ref:Pivot;induction:number};
+  type Candidate={bull:boolean;layer:"external"|"internal";opposite:Pivot;ref:Pivot;induction:number;outerLimit?:number};
   type Pending=Candidate&{sweep:number;edge:number};
   const candidates=new Map<string,Candidate>();
   const wick=(b:CleanBar,bull:boolean)=>bull?b.low:b.high;
   const crosses=(b:CleanBar,p:number,bull:boolean)=>bull?b.high>p+eps:b.low<p-eps;
   const swept=(b:CleanBar,p:number,bull:boolean)=>bull?b.low<p-eps:b.high>p+eps;
+  // Internal structures belong to one external structural leg. A native BOS/CHoCH
+  // starts a new leg even if it cannot itself qualify as a main liquidity block.
+  const breaks=snapshot.breaks.filter(b=>b.layer==="external"&&(b.label==="BOS"||b.label==="CHoCH")&&b.index>=0&&b.index<=last).sort((a,b)=>a.index-b.index);
+  const externalBreakBars=new Set(breaks.map(b=>b.index));
+  const lastExternalAt:number[]=[];
+  let lastExternal=-1;
+  for(let i=0;i<=last;i++){if(externalBreakBars.has(i))lastExternal=i;lastExternalAt[i]=lastExternal;}
+  // Cache the first genuine crossing of each outer swing. A future crossing is
+  // used only as a chronological cutoff, never as a future-known pivot.
+  const outerTakenAt=new Map<Pivot,number>();
+  for(const p of points){
+    if(p.layer==="internal")continue;
+    let first=Infinity;
+    for(let j=p.index+1;j<=last;j++){
+      const b=bars[j];if(b.volume>0&&swept(b,p.wickPrice,p.side==="low")){first=j;break;}
+    }
+    outerTakenAt.set(p,first);
+  }
+  const outerLimitFor=(ref:Pivot,i:number,bull:boolean):number|undefined=>{
+    let limit:number|undefined;
+    for(const [p,first] of outerTakenAt){
+      if(p.side!==ref.side||p.index>=i||p.confirmationIndex>i||first<=i)continue;
+      // An equal-priced live outer level is also external liquidity, not ILB.
+      if(bull?p.wickPrice>ref.wickPrice+eps:p.wickPrice<ref.wickPrice-eps)continue;
+      if(limit===undefined||(bull?p.wickPrice>limit:p.wickPrice<limit))limit=p.wickPrice;
+    }
+    return limit;
+  };
   const add=(opposite:Pivot,i:number,layer:Candidate["layer"])=>{
     const bull=opposite.side==="high",bar=bars[i];
     if(!bar||bar.volume<=0||opposite.index>=i-1||opposite.confirmationIndex>i||!crosses(bar,opposite.wickPrice,bull))return;
+    // Do not fall back to an internal inducement across a new external break.
+    if(layer==="internal"&&lastExternalAt[i]>opposite.index)return;
     // The pullback must be the actual extreme of THIS leg, not an arbitrary old pivot.
     let edge=bull?Infinity:-Infinity;
     for(let j=opposite.index+1;j<i;j++)if(bars[j].volume>0)edge=bull?Math.min(edge,bars[j].low):Math.max(edge,bars[j].high);
     if(!Number.isFinite(edge)||swept(bar,edge,bull))return; // outside bar: ordering unknown
     const ref=points.filter(p=>p.layer===layer&&p.side!==opposite.side&&p.index>opposite.index&&p.index<i&&p.confirmationIndex<=i&&Math.abs(p.wickPrice-edge)<=eps&&bars[p.index].volume>0).at(-1);
     if(!ref)return;
-    const c:Candidate={bull,layer,opposite,ref,induction:i};
+    const c:Candidate={bull,layer,opposite,ref,induction:i,outerLimit:layer==="internal"?outerLimitFor(ref,i,bull):undefined};
     const key=(bull?"bull":"bear")+":"+i,old=candidates.get(key);
     // A single inducement candle cannot arm multiple blocks of the same direction.
     // A real native external break takes precedence over an internal wick crossing.
@@ -1425,7 +1455,6 @@ function detectInducementLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retur
   // Main LB: use the exact reference of a native external structural break.
   // A major-only or internal point cannot promote a consolidation sweep to LB.
   const usedExternal=new Set<string>();
-  const breaks=snapshot.breaks.filter(b=>b.layer==="external"&&(b.label==="BOS"||b.label==="CHoCH")&&b.index<=last).sort((a,b)=>a.index-b.index);
   for(const br of breaks){
     const key=br.side+":"+br.referenceIndex;
     if(usedExternal.has(key))continue;
@@ -1447,13 +1476,26 @@ function detectInducementLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retur
     }
   }
   const pending=new Map<string,Pending>(),out=new Map<string,ChartLiquidityBlock>();
+  const consumedRefs=new Set<string>();
+  const refId=(c:Candidate)=>c.layer+":"+c.ref.side+":"+c.ref.index;
   const lane=(bull:boolean,layer:Candidate["layer"])=>(bull?"bull":"bear")+":"+layer;
   for(let i=0;i<=last;i++){
     const bar=bars[i];if(bar.volume<=0)continue;
     for(const [key,p] of pending){
+      // If outer structure changes or the sweep reaches live outer liquidity,
+      // an old internal pair cannot own the move. Only a separately qualified
+      // external pair may print an LB. Never convert that move into a huge ILB.
+      const newlyKnownOuter=p.layer==="internal"&&swept(bar,p.ref.wickPrice,p.bull)?outerLimitFor(p.ref,i-1,p.bull):undefined;
+      if(p.layer==="internal"&&(lastExternalAt[i]>p.induction||(p.outerLimit!==undefined&&swept(bar,p.outerLimit,p.bull))||(newlyKnownOuter!==undefined&&swept(bar,newlyKnownOuter,p.bull)))){
+        if(swept(bar,p.ref.wickPrice,p.bull))consumedRefs.add(refId(p));
+        pending.delete(key);continue;
+      }
       const extreme=wick(bar,p.bull);
       if(p.sweep<0){
-        if(swept(bar,p.ref.wickPrice,p.bull)){p.sweep=i;p.edge=extreme;}
+        if(swept(bar,p.ref.wickPrice,p.bull)){
+          if(consumedRefs.has(refId(p))){pending.delete(key);continue;}
+          consumedRefs.add(refId(p));p.sweep=i;p.edge=extreme;
+        }
         continue;
       }
       if(p.bull?extreme<p.edge-eps:extreme>p.edge+eps){p.sweep=i;p.edge=extreme;continue;}
@@ -1465,10 +1507,12 @@ function detectInducementLiquidityBlocks(bars:readonly CleanBar[],snapshot:Retur
     }
     for(const bull of [true,false]){
       const c=candidates.get((bull?"bull":"bear")+":"+i);if(!c)continue;
+      if(consumedRefs.has(refId(c)))continue;
       const key=lane(bull,c.layer),old=pending.get(key);
-      // Lock an already-swept block until its reaction; otherwise a fresh valid
-      // inducement replaces the older pending pair, never adds a second one.
-      if(old&&old.sweep>=0)continue;
+      // Keep the existing external LB reaction rule. For an internal setup,
+      // fresh structure supersedes an older pending pair, even after its sweep.
+      // Its original swept reference is consumed and cannot be armed again.
+      if(old&&old.sweep>=0&&c.layer==="external")continue;
       pending.set(key,{...c,sweep:-1,edge:0});
     }
   }
