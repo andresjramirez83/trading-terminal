@@ -703,32 +703,18 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        rendererSet("autoScale",autoPriceRef.current);
        const savedRange=preservedRange.current;preservedRange.current=null;
        if(savedRange){try{chart.setVisibleRange(savedRange);}catch(e){console.warn("[Vela view restore]",e);}}
-       if(host.current){
-         const plot=host.current;
-         let press:{id:number;x:number;y:number}|null=null,unlocked=false;
-         const syncPriceMode=()=>{
-           const value=chart?.renderer?.get?.("autoScale");
-           if(typeof value==="boolean"){autoPriceRef.current=value;if(!dead)setAutoPrice(value);}
-         };
-         const down=(e:PointerEvent)=>{
-           if(e.button!==0||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||!e.isPrimary||!freePanRef.current)return;
-           if(!(e.target instanceof Element)||!e.target.closest("canvas")||chart.drawings?.getTool?.()||chart.drawings?.getMode?.()||selectedIds.length)return;
-           press={id:e.pointerId,x:e.clientX,y:e.clientY};unlocked=false;
-         };
-         const move=(e:PointerEvent)=>{
-           if(!press||e.pointerId!==press.id||!(e.buttons&1)||unlocked)return;
-           if(Math.abs(e.clientY-press.y)>=5){
-             // Native free-pan does the positioning. Only unlock its auto-scale
-             // once per actual vertical drag; never consume pointer events.
-             unlocked=true;
-             if(chart.renderer?.get?.("autoScale")!==false)rendererSet("autoScale",false);
-           }
-         };
-         const up=()=>{press=null;unlocked=false;queueMicrotask(()=>{if(!dead)syncPriceMode();});};
-         plot.addEventListener("pointerdown",down,true);
-         window.addEventListener("pointermove",move,true);window.addEventListener("pointerup",up,true);window.addEventListener("pointercancel",up,true);
-         disposers.push(()=>{plot.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",up,true);});
-       }
+       // Vela's native free-pan owns scale changes. Do not run a parallel
+       // pointermove handler that could switch the scale underneath a broker
+       // order drawing during its native drag. The explicit AUTO/MANUAL control
+       // and price-only autoscale remain available.
+       const syncPriceMode=()=>queueMicrotask(()=>{
+         if(dead)return;
+         const value=chart?.renderer?.get?.("autoScale");
+         if(typeof value==="boolean"){autoPriceRef.current=value;setAutoPrice(value);}
+       });
+       window.addEventListener("pointerup",syncPriceMode,true);
+       window.addEventListener("pointercancel",syncPriceMode,true);
+       disposers.push(()=>{window.removeEventListener("pointerup",syncPriceMode,true);window.removeEventListener("pointercancel",syncPriceMode,true);});
        if(host.current)disposers.push(installAdalineBoxZoom(host.current,chart,report));
        if(typeof chart.renderer?.onCrosshairMove==="function"){
          const resetCrosshair=()=>{hoveredTime=null;publishCrosshair();};

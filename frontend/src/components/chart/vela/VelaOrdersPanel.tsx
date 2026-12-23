@@ -6,6 +6,7 @@ import type { VelaFeed } from "./VelaFeed";
 const DISPLAY = "adaline.orders.display.v1";
 const PREVIEW = "adaline.orders.preview.v1";
 const PLAN = "adaline.orders.quick-limit.v1";
+const PENDING = "adaline.orders.pending-price.v1";
 type QuickLimit = { entry: number; stop: number; target: number };
 const emptyPlan=():QuickLimit=>({entry:0,stop:0,target:0});
 // Pure state transition. The first click is entry, subsequent clicks must
@@ -23,6 +24,11 @@ const geometry=new Map<string,PlotGeometry>();
 let sequence=0;
 const levels = ["entry", "stop", "target"] as const;
 const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
+// Check anchors in price-tick space, never a rounded anchor against an
+// unrounded broker price. Broker identity and snapshot checks stay exact.
+const sameDragTick=(a:unknown,b:unknown):boolean=>valid(a)&&valid(b)&&(
+  Math.abs(a-b)<=1e-8||Math.abs(roundToTick(a)-roundToTick(b))<=1e-8
+);
 const fmt = (p: number) => p < 1 ? p.toFixed(4) : p.toFixed(2);
 const color = (s: Snapshot, l: Level) => l === "entry" ? (s.entryIsLive ? "#facc15" : "#60a5fa") : l === "stop" ? (s.entryIsLive || s.stopIsLive ? "#ef4444" : "#f59e0b") : (s.entryIsLive || s.targetIsLive ? "#22c55e" : "#eab308");
 export function registerVelaOrderDrawings(define: (definition: any) => unknown) {
@@ -65,15 +71,24 @@ export function registerVelaOrderDrawings(define: (definition: any) => unknown) 
     }
     return out;
   }});
+  define({type:PENDING,label:"Pending broker price change",group:"annotations",toolbar:false,anchors:1,autoscale:false,timeExtent:()=>"all",props:{label:"ORDER"},shapes:(c:any)=>{
+    const price=c.anchors?.[0]?.price;
+    if(!valid(price))return [];
+    const y=c.y(price);if(!Number.isFinite(y))return [];
+    return [
+      {kind:"line",from:[0,y],to:[c.width,y],stroke:{color:"#facc15",width:2,dash:"dashed"},hit:false},
+      {kind:"text",at:[Math.max(8,c.width-10),y+4],text:`PENDING ${c.props.label} ${fmt(price)} — awaiting confirmation`,color:"#facc15",size:12,align:"right",baseline:"top",front:true,hit:false}
+    ];
+  }});
   define({type:PREVIEW,label:"Draggable broker order level",group:"annotations",toolbar:false,anchors:1,autoscale:false,timeExtent:()=>"all",style:{lineColor:"#f8fafc",lineWidth:2},props:{label:"ORDER",original:0,color:"#f8fafc"},shapes:(c:any)=>{
     const price=c.anchors?.[0]?.price;
     if(!valid(price))return [];
     const y=c.y(price);if(!Number.isFinite(y))return [];
-    const moved=Math.abs(price-Number(c.props.original))>1e-8;
+    const moved=!sameDragTick(price,Number(c.props.original));
     const ink=moved?"#f8fafc":c.props.color;
     return [
-      {kind:"line",from:[0,y],to:[c.width,y],stroke:{color:ink,width:moved?3:2,dash:moved?"dashed":"solid"}},
-      {kind:"text",at:[Math.max(8,c.width-10),y+4],text:moved?`DRAFT ${c.props.label} ${fmt(price)} — release to modify`:`↕ DRAG ${c.props.label}`,color:ink,size:12,align:"right",baseline:"top",front:true,hit:false}
+      {kind:"line",from:[0,y],to:[c.width,y],stroke:{color:ink,width:moved?3:3,dash:moved?"dashed":"solid"},hit:true},
+      {kind:"text",at:[Math.max(8,c.width-10),y+4],text:moved?`DRAFT ${c.props.label} ${fmt(price)} — release to modify`:`↕ DRAG ${c.props.label}`,color:ink,size:12,align:"right",baseline:"top",front:true,hit:true}
     ];
   }});
 }
@@ -132,6 +147,21 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     let pointerInPlot=false;
     let lastClickAt=0;
     let quickPointer:{id:number;x:number;y:number}|null=null;
+    let pendingPreview:{id:string;level:Level;price:number;mode:string;accepted:boolean;until:number}|null=null;
+    const clearPendingPreview=()=>{
+      const preview=pendingPreview;pendingPreview=null;
+      if(preview)mutate(()=>{try{chart.drawings.remove(preview.id);}catch{}});
+    };
+    const showPendingPreview=(h:Handle,price:number)=>{
+      clearPendingPreview();
+      const b=feed.snapshot(symbol,timeframe).at(-1);if(!b)return;
+      try{mutate(()=>{
+        const d=chart.drawings.add(PENDING,{paneId:"price",anchors:[{time:b.time,price}],props:{label:h.level.toUpperCase()}});
+        if(!d)return;
+        pendingPreview={id:d.id,level:h.level,price,mode:h.mode,accepted:false,until:0};
+        chart.drawings.lock(d.id);
+      });}catch(e){console.warn("[VelaOrders] Pending price preview unavailable",e);}
+    };
     const plotHost=()=>root.current?.closest('[data-adaline-vela="true"]')?.querySelector<HTMLElement>('[data-adaline-vela-plot="true"]')??null;
     const isPlotTarget=(target:EventTarget|null)=>{const host=plotHost();return !!host&&target instanceof Node&&host.contains(target);};
     const isControl=(target:EventTarget|null)=>target instanceof Element&&!!target.closest('button,input,textarea,select,[role="menu"],[role="dialog"],[contenteditable="true"]');
@@ -195,6 +225,14 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       // Loss of editability, symbol/position or mode still invalidates immediately.
       // Any other broker change is checked against the captured snapshot on release.
       if(gesture.current&&s&&next.editable&&next.mode===baseline.current.mode)return;
+      if(pendingPreview){
+        const p=pendingPreview;
+        if(!s||next.mode!==p.mode){clearPendingPreview();}
+        else if(p.accepted&&sameDragTick(s[p.level],p.price)){clearPendingPreview();}
+        else if(p.accepted&&performance.now()>=p.until){
+          clearPendingPreview();setMessage("No matching broker confirmation yet. Check the confirmed order price before dragging again.");
+        }
+      }
       if(quick&&(!quickAllowed()||chart.drawings.getTool?.()||chart.drawings.getMode?.()||(quickId&&!chart.drawings.all().some((d:any)=>d.id===quickId&&d.type===PLAN))))clearQuick("Limit draft discarded: order or drawing state changed.");
       setView(old=>old.mode===next.mode&&old.editable===next.editable&&sameOrderSnapshot(old.snapshot,s)?old:next);
       const changed=baseline.current.mode!==next.mode||baseline.current.editable!==next.editable||!sameOrderSnapshot(baseline.current.snapshot,s);
@@ -206,13 +244,13 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
         }
         // Undo, deletion and drawing imports must not restore a stale actionable line.
         const known=new Set(handles.current.map(h=>h.id));
-        mutate(()=>{for(const x of chart.drawings.all())if((x.type===PREVIEW&&!known.has(x.id))||(x.type===DISPLAY&&x.id!==displayId.current)||(x.type===PLAN&&x.id!==quickId))chart.drawings.remove(x.id);});
+        mutate(()=>{for(const x of chart.drawings.all())if((x.type===PREVIEW&&!known.has(x.id))||(x.type===DISPLAY&&x.id!==displayId.current)||(x.type===PLAN&&x.id!==quickId)||(x.type===PENDING&&x.id!==pendingPreview?.id))chart.drawings.remove(x.id);});
         const existing=chart.drawings.all().find((x:any)=>x.id===displayId.current&&x.type===DISPLAY);
         if(!s){geometry.delete(geometryKey.current);if(existing)mutate(()=>chart.drawings.remove(existing.id));displayId.current=null;lastPaint.current="";return;}
         const key=JSON.stringify([next.mode,s]);const b=feed.snapshot(symbol,timeframe).at(-1);if(!b)return;
         if(!existing){mutate(()=>{const line=chart.drawings.add(DISPLAY,{paneId:"price",anchors:[{time:b.time,price:s.entry}],props:{snapshot:s,geometryKey:geometryKey.current,mode:next.mode}});if(!line)throw Error("Order overlay unavailable");displayId.current=line.id;chart.drawings.lock(line.id);lastPaint.current=key;});}
         else if(key!==lastPaint.current){mutate(()=>chart.drawings.update(existing.id,{props:{snapshot:s,geometryKey:geometryKey.current,mode:next.mode}}));lastPaint.current=key;}
-        if(next.editable&&!pending.current){
+        if(next.editable&&!pending.current&&!pendingPreview){
           for(const level of levels){
             if(!canEditVelaLevel(s,level)||handles.current.some(h=>h.level===level))continue;
             mutate(()=>{const line=chart.drawings.add(PREVIEW,{paneId:"price",anchors:[{time:b.time,price:s[level]}],props:{label:`${next.mode.toUpperCase()} ${level.toUpperCase()}`,original:s[level],color:color(s,level)}});if(!line)throw Error("Draggable order line unavailable");handles.current.push({id:line.id,level,expected:{...s},mode:next.mode});});
@@ -232,7 +270,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       if(missingHandles()){gesture.current=null;removeHandles();setMessage("Drawing removed; no order changed.");}
       if(!gesture.current&&!pending.current&&handles.current.length){
         const rows=records();
-        for(const h of handles.current){const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;if(valid(p)&&roundToTick(p)!==h.expected[h.level])resetHandle(h);}
+        for(const h of handles.current){const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;if(valid(p)&&!sameDragTick(p,h.expected[h.level]))resetHandle(h);}
       }
       if(!gesture.current)lastPaint.current="";
     };
@@ -248,7 +286,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       if(chart.drawings.getTool?.()||chart.drawings.getMode?.())return;
       const now=readCurrent();if(!now.editable||!now.snapshot||!handles.current.length)return;
       const rows=records();
-      if(handles.current.some(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return h.mode!==now.mode||!sameOrderSnapshot(h.expected,now.snapshot)||!valid(p)||roundToTick(p)!==h.expected[h.level];})){discard();return;}
+      if(handles.current.some(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return h.mode!==now.mode||!sameOrderSnapshot(h.expected,now.snapshot)||!sameDragTick(p,h.expected[h.level]);})){discard();return;}
       gesture.current={pointer:event.pointerId,x:event.clientX,y:event.clientY,moved:false,edited:new Set(),released:false,handles:[...handles.current]};
     };
     const move=(event:PointerEvent)=>{
@@ -263,27 +301,44 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       const g=gesture.current;if(!g||g.released||event.pointerId!==g.pointer||!event.isTrusted)return;
       if(!inside(event)||!g.moved||Math.abs(event.clientY-g.y)<3){abort();return;}
       g.released=true;
-      // Let Vela finish its native pointerup and anchor update before inspecting.
-      requestAnimationFrame(()=>{
+      // Native Vela can deliver its last drawing edit just after pointerup.
+      // Wait briefly for that edit, but never submit without a trusted gesture,
+      // one changed handle, one native edit and the exact current broker snapshot.
+      let settlingFrames=0;
+      const finish=()=>{
         if(dead||gesture.current!==g)return;
         const now=readCurrent();
         const rows=records();
-        const changed=g.handles.filter(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return valid(p)&&roundToTick(p)!==h.expected[h.level];});
+        const changed=g.handles.filter(h=>{const p=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;return valid(p)&&!sameDragTick(p,h.expected[h.level]);});
+        if(!pending.current&&now.editable&&g.edited.size<=1&&settlingFrames<3&&
+           (changed.length===0||(changed.length===1&&!g.edited.has(changed[0].id)))){
+          settlingFrames++;requestAnimationFrame(finish);return;
+        }
         if(pending.current||!now.editable||changed.length!==1||changed[0]?.mode!==now.mode||!g.edited.has(changed[0]?.id)||g.edited.size!==1||!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot)){
           if(changed.length===1&&!sameOrderSnapshot(changed[0]?.expected??null,now.snapshot))setMessage("Broker order changed during drag; original price retained. Drag again.");
           else if(changed.length>0)setMessage("Drag could not be validated; no order changed.");
           discard();return;
         }
         const h=changed[0];const raw=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;const price=valid(raw)?roundToTick(raw):0;
-        if(!valid(price)||!canEditVelaLevel(h.expected,h.level)||price===h.expected[h.level]){discard();return;}
+        if(!valid(price)||!canEditVelaLevel(h.expected,h.level)||sameDragTick(price,h.expected[h.level])){discard();return;}
         gesture.current=null;
         pending.current=true;setBusy(true);setMessage(`Submitting ${h.mode.toUpperCase()} change...`);removeHandles();
+        // Keep the confirmed line unchanged until the broker reconciles; show
+        // the requested price as an explicitly NON-executable pending line.
+        showPendingPreview(h,price);
         void (async()=>{
-          try{const ok=await portRef.current.apply(h.expected,h.level,price,h.mode);if(liveChart.current===chart)setMessage(ok?`${h.mode.toUpperCase()} price updated; reconciling broker state.`:"Change rejected or order changed. Original level restored.");}
-          catch(e){if(liveChart.current===chart)setMessage(`Order change failed: ${String(e)}`);}
-          finally{pending.current=false;if(liveChart.current===chart)setBusy(false);}
+          try{
+            const ok=await portRef.current.apply(h.expected,h.level,price,h.mode);
+            if(liveChart.current===chart&&!dead){
+              if(ok&&pendingPreview){pendingPreview.accepted=true;pendingPreview.until=performance.now()+5000;}
+              else if(!ok)clearPendingPreview();
+              setMessage(ok?`${h.mode.toUpperCase()} change accepted; reconciling broker state.`:"Change rejected or order changed. Original level restored.");
+            }
+          }catch(e){if(liveChart.current===chart&&!dead){clearPendingPreview();setMessage(`Order change failed: ${String(e)}`);}}
+          finally{pending.current=false;if(liveChart.current===chart&&!dead){setBusy(false);read();}}
         })();
-      });
+      };
+      requestAnimationFrame(finish);
     };
     const off=[chart.on("drawing:edited",edited),chart.on("drawing:removed",invalidate),chart.on("drawing:history",invalidate),chart.on("drawing:replaced",invalidate)];
     // Vela exposes a direct onClick callback, not a typed "click" event.
@@ -318,7 +373,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       frame=requestAnimationFrame(layout);
     };
     const timer=window.setInterval(read,200);read();frame=requestAnimationFrame(layout);
-    return()=>{dead=true;clearQuick();window.removeEventListener("keydown",quickKey,true);window.removeEventListener("pointercancel",abortQuickPointer,true);window.removeEventListener("blur",abortQuickPointer);liveChart.current=null;gesture.current=null;window.clearInterval(timer);cancelAnimationFrame(frame);geometry.delete(geometryKey.current);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",abort,true);window.removeEventListener("blur",abort);window.removeEventListener("keydown",abort,true);window.removeEventListener("wheel",abort,true);for(const f of off)try{f();}catch{};removeHandles();const id=displayId.current;displayId.current=null;if(id)try{chart.drawings.remove(id);}catch{};};
+    return()=>{dead=true;clearQuick();clearPendingPreview();window.removeEventListener("keydown",quickKey,true);window.removeEventListener("pointercancel",abortQuickPointer,true);window.removeEventListener("blur",abortQuickPointer);liveChart.current=null;gesture.current=null;window.clearInterval(timer);cancelAnimationFrame(frame);geometry.delete(geometryKey.current);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",abort,true);window.removeEventListener("blur",abort);window.removeEventListener("keydown",abort,true);window.removeEventListener("wheel",abort,true);for(const f of off)try{f();}catch{};removeHandles();const id=displayId.current;displayId.current=null;if(id)try{chart.drawings.remove(id);}catch{};};
   },[chart,symbol,timeframe,feed]);
   const cancel=async(expected:Snapshot,expectedMode:string)=>{
     const now=readCurrent();const s=now.snapshot;
