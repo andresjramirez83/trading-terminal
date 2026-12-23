@@ -2954,7 +2954,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
               <ChartViewport ref={containerRef} liveStatus={liveStatus} />
             </div>
-            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}:${velaRetry}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);}}/>}
+            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}:${velaRetry}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onAlertDraft={setChartAlertDraft} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);}}/>}
           </div>
         </div>
 

@@ -30,6 +30,7 @@ export class VelaFeed {
   history(symbol:string,timeframe:string,bars:readonly CleanBar[]) {
     if (this.key!==keyOf(symbol,timeframe)) return;
     const ordered=[...new Map(bars.map(toVelaBar).filter(valid).map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time);
+    const previous=this.bars;
     this.bars=ordered.slice(-1500);
     // Keep older already-loaded 1m history for AAM only; chart cap is unchanged.
     if(["1m","1min"].includes(timeframe.toLowerCase())){
@@ -38,6 +39,24 @@ export class VelaFeed {
       const older=(this.studyContext.adaptiveMirrorPrefix??[]).filter(b=>Number(b.time)*1000<boundary);
       this.studyContext={...this.studyContext,adaptiveMirrorPrefix:[...new Map([...older,...prefix].map(b=>[Number(b.time),b])).values()].sort((a,b)=>Number(a.time)-Number(b.time)).slice(-4000)};
       this.contextVersion++;
+    }
+    // A refresh with the same timeline, plus a changed forming candle or
+    // a few new bars, is a stream update, not a new chart. Full replacements
+    // and historical corrections still take the existing history path.
+    const next=this.bars,oldTail=previous.at(-1)?.time;
+    if(previous.length&&next.length&&oldTail!==undefined&&next[0].time>=previous[0].time&&next.at(-1)!.time>=oldTail){
+      const oldOverlap=previous.filter(b=>b.time>=next[0].time);
+      const newOverlap=next.filter(b=>b.time<=oldTail);
+      const sameTimeline=oldOverlap.length===newOverlap.length&&oldOverlap.length>0&&oldOverlap.every((b,i)=>b.time===newOverlap[i].time);
+      if(sameTimeline){
+        const oldByTime=new Map(previous.map(b=>[b.time,b]));
+        const changed=next.filter(b=>{const old=oldByTime.get(b.time);return !old||old.open!==b.open||old.high!==b.high||old.low!==b.low||old.close!==b.close||old.volume!==b.volume;});
+        if(changed.length<=20&&changed.every(b=>b.time>=oldTail)){
+          for(const bar of changed)this.emit("bar",bar);
+          if(!changed.length)this.emit("context");
+          return;
+        }
+      }
     }
     this.emit("history");
   }

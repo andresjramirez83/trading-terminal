@@ -8,10 +8,12 @@ const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Mone
 import { VelaFeed, type VelaBar } from "./VelaFeed";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 import { fetchBars } from "../../../services/api";
+import type { ChartAlertDraft } from "../ChartAlertDialog";
+import { velaAlertGeometry, velaAlertDraft, loadVelaAlertGeometries, saveVelaAlertGeometry, removeVelaAlertGeometry, type VelaAlertGeometry } from "./VelaDrawingAlerts";
 import VelaOrdersPanel, { registerVelaOrderDrawings } from "./VelaOrdersPanel";
 import type { VelaOrderPort } from "./VelaOrderPolicy";
 
-type Props={symbol:string;timeframe:string;visibility:StudyVisibility;chartSettings:ChartSettings;onChartSettingsChange:(settings:ChartSettings)=>void;feed:VelaFeed;orders:VelaOrderPort;onCrosshairInfo:(info:CrosshairInfo|null)=>void;onFailure:(message:string)=>void};
+type Props={symbol:string;timeframe:string;visibility:StudyVisibility;chartSettings:ChartSettings;onChartSettingsChange:(settings:ChartSettings)=>void;feed:VelaFeed;orders:VelaOrderPort;onAlertDraft:(draft:ChartAlertDraft)=>void;onCrosshairInfo:(info:CrosshairInfo|null)=>void;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
 // Pine uses canonical D/W and minute-count intervals; Adaline uses 1d/1w.
 function velaInterval(tf:string):string{
@@ -259,7 +261,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  }});
  registered=true;
 }
-export default function VelaViewport({symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onCrosshairInfo,onFailure}:Props){
+export default function VelaViewport({symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onAlertDraft,onCrosshairInfo,onFailure}:Props){
  const reversalStatus=useReversalProjection(feed,symbol,timeframe,!!visibility.reversalProjection);
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
@@ -290,6 +292,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  const [freePan,setFreePan]=useState(true);
  const freePanRef=useRef(true);
  const [revision,setRevision]=useState(0);
+ const autoPriceRef=useRef(true);
+ const [autoPrice,setAutoPrice]=useState(true);
+ const preservedRange=useRef<any>(null);
  useEffect(()=>{visibilityRef.current=visibility;refreshRef.current?.();},[visibility]);
  useEffect(()=>{if(!pineBusy)refreshRef.current?.();},[pineBusy]);
  useEffect(()=>{failureRef.current=onFailure;},[onFailure]);
@@ -297,6 +302,10 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let dead=false, ready=false, workspace:any=null, chart:any=null, worker:Worker|null=null, offFeed:(()=>void)|null=null, resize:ResizeObserver|null=null, saveTimer:number|undefined, timer:number|undefined, workTimer:number|undefined;
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];
    let selectedIds:string[]=[], repairQueued=false, overlayPainting=false;
+   let alertSyncTimer:number|undefined;
+   let alertQueue:Promise<void>=Promise.resolve();
+   const monitored=new Map<string,string|null>();
+   let knownLocal=new Set<string>();
     // Read the actual candle from the same Alpaca feed used by Vela.
     // Vela timestamps are milliseconds; Adaline CrosshairInfo uses seconds.
     let hoveredTime:number|null=null;
@@ -456,6 +465,46 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const fail=(message:string)=>{if(!dead){report(message);failureRef.current(message);}};
    const persist=()=>{if(!chart||!ready)return;try{const doc=chart.drawings.toJSON();if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d)&&d.id!==overlayId);localStorage.setItem(savedKey,JSON.stringify(doc));}}catch(e){console.warn("[Vela drawing save]",e);}};
    const scheduleSave=()=>{window.clearTimeout(saveTimer);saveTimer=window.setTimeout(persist,300);};
+   const drawingSnapshot=():any[]=>{
+     try{const doc=chart?.drawings?.toJSON?.();return Array.isArray(doc?.drawings)?doc.drawings:[];}catch{return [];}
+   };
+   const geometrySnapshot=()=>{
+     const geometries=drawingSnapshot().map(velaAlertGeometry).filter((g):g is VelaAlertGeometry=>g!==null);
+     return new Map(geometries.map(g=>[g.id,g]));
+   };
+   const enqueueAlert=(task:()=>Promise<void>)=>{
+     const step=alertQueue.then(task);
+     alertQueue=step.catch(e=>{console.warn("[Vela drawing alert]",e);report("Drawing alert: "+String(e));});
+     return step;
+   };
+   const openDrawingAlert=(drawing:any)=>{
+     const g=velaAlertGeometry(drawing);
+     if(!g){report("Select a price line, trendline, ray, box or Fibonacci retracement.");return;}
+     void enqueueAlert(async()=>{
+       // Save exact geometry before asking the backend to arm the alert.
+       await saveVelaAlertGeometry(symbol,g);
+       monitored.set(g.id,JSON.stringify(g));
+       if(!dead)onAlertDraft(velaAlertDraft(symbol,timeframe,g));
+     }).catch(()=>{});
+   };
+   const reconcileAlertGeometry=()=>{
+     if(!chart||!ready)return;
+     const current=geometrySnapshot(),previous=knownLocal;
+     knownLocal=new Set(current.keys());
+     // Never delete a remote record merely because another browser hasn't restored it.
+     // Only reconcile alert-linked drawings and explicit removal of a known local object.
+     void enqueueAlert(async()=>{
+       for(const [id,fingerprint] of monitored){
+         const g=current.get(id);
+         if(g&&JSON.stringify(g)!==fingerprint){
+           await saveVelaAlertGeometry(symbol,g);monitored.set(id,JSON.stringify(g));
+         }else if(!g&&previous.has(id)&&fingerprint!==null){
+           await removeVelaAlertGeometry(symbol,id);monitored.set(id,null);
+         }
+       }
+     }).catch(()=>{});
+   };
+   const scheduleAlertSync=()=>{window.clearTimeout(alertSyncTimer);alertSyncTimer=window.setTimeout(reconcileAlertGeometry,220);};
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
      overlayPainting=true;
@@ -500,7 +549,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const rendererSet=(key:string,value:unknown)=>{
      const renderer=chart?.renderer;
      if(typeof renderer?.set!=="function"||(typeof renderer.supports==="function"&&!renderer.supports(key)))return false;
-     renderer.set(key,value);return true;
+     renderer.set(key,value);
+     if(key==="autoScale"&&typeof value==="boolean"){autoPriceRef.current=value;if(!dead)setAutoPrice(value);}
+     return true;
    };
    const action=(id:string)=>{
      if(dead||!ready||!chart)return;
@@ -525,6 +576,14 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          return;
        }
        if(id==="auto-scale"){rendererSet("autoScale",true);return;}
+       if(id==="toggle-price-scale"){
+         const active=chart.renderer?.get?.("autoScale");
+         rendererSet("autoScale",!(typeof active==="boolean"?active:autoPriceRef.current));return;
+       }
+       if(id==="drawing-alert"){
+         const drawing=selectedIds.length===1?drawingSnapshot().find(d=>d.id===selectedIds[0]):undefined;
+         openDrawingAlert(drawing);return;
+       }
        if(id==="free-pan"){
          const next=!freePanRef.current;
          if(rendererSet("freePan",next?freePanGesture:false)){freePanRef.current=next;setFreePan(next);}
@@ -579,7 +638,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    refreshRef.current=()=>{syncIndicators();run();void syncLuxStructure();};
    const boot=async()=>{
      try{
-       const [{VelaWorkspace},{defineDrawing}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
+       const [{VelaWorkspace},{defineDrawing,registerDrawingAction}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
        if(dead||!host.current)return;setupOverlay(defineDrawing as unknown as (definition:any)=>unknown);
        const normalize=velaInterval;
        const matches=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)===symbol.toUpperCase()&&normalize(tf)===normalize(timeframe);
@@ -616,6 +675,14 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          const existing=feed.snapshot(symbol,timeframe);if(existing.length)return Promise.resolve(get());
          return new Promise<VelaBar[]>(resolve=>{let done=false;let stop:()=>void=()=>{};const finish=()=>{if(done)return;done=true;stop();window.clearTimeout(wait);resolve(dead?[]:get());};const wait=window.setTimeout(finish,12000);stop=feed.subscribe(symbol,timeframe,(kind)=>{if(kind==="history")finish();});disposers.push(finish);});
        },subscribe(ticker:string,tf:string,onBar:(bar:VelaBar)=>void){if(!matches(ticker,tf))return ()=>{};return feed.subscribe(symbol,timeframe,(kind,b)=>{if(!dead&&kind==="bar"&&b)onBar(b);});}};
+       // Register with Vela's native toolbar, settings and right-click menu before
+       // creating the shell. A fallback in Adaline Tools remains available.
+       try{disposers.push(registerDrawingAction({
+         id:"adaline.create-drawing-alert",icon:"bell",label:"Create Alert",
+         surfaces:["toolbar","settings","menu"],
+         when:d=>velaAlertGeometry(d)!==null,
+         run:(_ctx,d)=>openDrawingAlert(d)
+       }));}catch(e){console.warn("[Vela drawing action]",e);}
        workspace=new VelaWorkspace(host.current,{layout:false,symbol:`ALPACA:${symbol}`,timeframe,theme:"dark",bars:1000,live:true,session:"extended",volume:false,nativeBackend:"auto",freePan:freePanRef.current?freePanGesture:false,drawings:true,providers:{alpaca:()=>provider},timezone:"America/Los_Angeles",persist:false,topbar:{left:["style","indicators","undo-redo"],right:["panels","screenshot"]}} as any);
        chart=workspace.chart;
        if(!chart)throw Error("Vela workspace has no active chart");
@@ -631,7 +698,37 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
     toolRef.current=action;
        pineRunRef.current=runPine;pineRemoveRef.current=removePine;csmaToggleRef.current=toggleCsma;
        rendererSet("freePan",freePanRef.current?freePanGesture:false);
-       rendererSet("zoomAnchor","cursor"); rendererSet("autoScale",true); rendererSet("scalePriceOnly",true);
+       rendererSet("zoomAnchor","cursor");rendererSet("scalePriceOnly",true);
+       // Re-enter the user's chosen price mode, not a forced auto-fit.
+       rendererSet("autoScale",autoPriceRef.current);
+       const savedRange=preservedRange.current;preservedRange.current=null;
+       if(savedRange){try{chart.setVisibleRange(savedRange);}catch(e){console.warn("[Vela view restore]",e);}}
+       if(host.current){
+         const plot=host.current;
+         let press:{id:number;x:number;y:number}|null=null,unlocked=false;
+         const syncPriceMode=()=>{
+           const value=chart?.renderer?.get?.("autoScale");
+           if(typeof value==="boolean"){autoPriceRef.current=value;if(!dead)setAutoPrice(value);}
+         };
+         const down=(e:PointerEvent)=>{
+           if(e.button!==0||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||!e.isPrimary||!freePanRef.current)return;
+           if(!(e.target instanceof Element)||!e.target.closest("canvas")||chart.drawings?.getTool?.()||chart.drawings?.getMode?.()||selectedIds.length)return;
+           press={id:e.pointerId,x:e.clientX,y:e.clientY};unlocked=false;
+         };
+         const move=(e:PointerEvent)=>{
+           if(!press||e.pointerId!==press.id||!(e.buttons&1)||unlocked)return;
+           if(Math.abs(e.clientY-press.y)>=5){
+             // Native free-pan does the positioning. Only unlock its auto-scale
+             // once per actual vertical drag; never consume pointer events.
+             unlocked=true;
+             if(chart.renderer?.get?.("autoScale")!==false)rendererSet("autoScale",false);
+           }
+         };
+         const up=()=>{press=null;unlocked=false;queueMicrotask(()=>{if(!dead)syncPriceMode();});};
+         plot.addEventListener("pointerdown",down,true);
+         window.addEventListener("pointermove",move,true);window.addEventListener("pointerup",up,true);window.addEventListener("pointercancel",up,true);
+         disposers.push(()=>{plot.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",up,true);});
+       }
        if(host.current)disposers.push(installAdalineBoxZoom(host.current,chart,report));
        if(typeof chart.renderer?.onCrosshairMove==="function"){
          const resetCrosshair=()=>{hoveredTime=null;publishCrosshair();};
@@ -651,9 +748,15 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        void (async()=>{
          if(csmaEnabledRef.current)await runPine(CSMA_SOURCE,true,true);
          if(!dead&&pineActiveSource.current)await runPine(pineActiveSource.current,true);
-         if(!dead)await syncLuxStructure(); if(!dead){rendererSet("autoScale",true); chart.renderer.applyConfig({priceScale:{priceOnly:true}});}
+         // Pine may finish well after the user has panned. Never re-enable
+         // autoscaling or reapply the entire scale configuration at that point.
+         if(!dead)await syncLuxStructure();
        })();
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
+       knownLocal=new Set(geometrySnapshot().keys());
+       void enqueueAlert(async()=>{
+         for(const g of await loadVelaAlertGeometries(symbol))if(!monitored.has(g.id))monitored.set(g.id,JSON.stringify(g));
+       }).then(()=>{if(!dead)reconcileAlertGeometry();}).catch(()=>{});
        for(const event of ["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced","drawing:defaults","drawing:templates","drawing:groups"]){
          disposers.push(chart.on(event,(e:any)=>{
            if(overlayPainting)return;
@@ -667,6 +770,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
              try{if(chart.drawings.all().some((d:any)=>d.id===e.id&&String(d.type??"").startsWith("adaline.orders.")))return;}catch{}
            }
            scheduleSave();repairOverlay();
+           if(["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced"].includes(event))scheduleAlertSync();
            if(event==="drawing:removed"||event==="drawing:history"||event==="drawing:replaced")updateSelection(selectedIds);
          }));
        }
@@ -674,7 +778,15 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        disposers.push(chart.on("drawing:tool",syncTool));
        syncTool();
        resize=new ResizeObserver(()=>{if(!dead)chart?.resize();});if(host.current)resize.observe(host.current);
-       offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;publishCrosshair();if(kind==="history"){persist();setRevision(x=>x+1);}else{if(sessionSettingsRef.current.enabled&&feed.snapshot(symbol,timeframe).at(-1)?.time!==sessionTail)paint();run();}});
+       offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;publishCrosshair();if(kind==="history"){
+         // True history replacement, not ordinary streaming updates.
+         try{
+           const range=chart.getVisibleRange?.()??chart.renderer?.getVisibleRange?.();
+           if(range&&Number.isFinite(range.from)&&Number.isFinite(range.to))preservedRange.current=range;
+           const mode=chart.renderer?.get?.("autoScale");if(typeof mode==="boolean")autoPriceRef.current=mode;
+         }catch{}
+         persist();setRevision(x=>x+1);
+       }else{if(sessionSettingsRef.current.enabled&&feed.snapshot(symbol,timeframe).at(-1)?.time!==sessionTail)paint();run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
        worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
@@ -682,8 +794,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
-   return()=>{persist();dead=true;setOrderChart(null);pineRunRef.current=null;pineRemoveRef.current=null;csmaToggleRef.current=null;refreshRef.current=null;sessionRefreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
- },[symbol,timeframe,feed,revision,onCrosshairInfo]);
+   return()=>{window.clearTimeout(alertSyncTimer);if(ready&&chart)reconcileAlertGeometry();persist();dead=true;setOrderChart(null);pineRunRef.current=null;pineRemoveRef.current=null;csmaToggleRef.current=null;refreshRef.current=null;sessionRefreshRef.current=null;toolRef.current=null;window.clearTimeout(timer);window.clearTimeout(workTimer);window.clearTimeout(saveTimer);worker?.terminate();offFeed?.();resize?.disconnect();for(const off of disposers){try{off();}catch{}}try{workspace?.destroy();}catch(e){console.warn("[Vela dispose]",e);}if(host.current)host.current.replaceChildren();};
+ },[symbol,timeframe,feed,revision,onCrosshairInfo,onAlertDraft]);
  const buttonStyle={textAlign:"left" as const,padding:"7px 9px",background:"#202631",color:"#e2e8f0",border:0,borderRadius:3,cursor:"pointer"};
  const menuAction=(id:string)=>{toolRef.current?.(id);setToolsOpen(false);};
  return <div data-adaline-vela="true" style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",background:"#101318",minHeight:0}}>
@@ -715,7 +827,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("undo")} style={buttonStyle}>Undo drawing change</button>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>NAVIGATION</div>
        <button type="button" onClick={()=>menuAction("free-pan")} style={buttonStyle}>Free pan: {freePan?"ON":"OFF"}</button>
-       <button type="button" onClick={()=>menuAction("auto-scale")} style={buttonStyle}>Auto-scale price</button>
+       <button type="button" onClick={()=>menuAction("drawing-alert")} disabled={selectedCount!==1} style={{...buttonStyle,opacity:selectedCount===1?1:0.45}}>Create Alert on selected drawing</button>
+       <button type="button" onClick={()=>menuAction("toggle-price-scale")} style={buttonStyle}>Price scale: {autoPrice?"AUTO":"MANUAL"}</button>
+       <button type="button" onClick={()=>menuAction("auto-scale")} style={buttonStyle}>Auto-fit price</button>
        <button type="button" onClick={()=>menuAction("reset-view")} style={buttonStyle}>Fit all loaded candles</button>
      </div>}
    </div>

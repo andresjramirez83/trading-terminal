@@ -889,7 +889,7 @@ def _clean_chart_object_alert_payload(payload: ChartObjectAlertCreatePayload) ->
 
 def _chart_object_alert_drawings(symbol: str, timeframe: str) -> List[Dict[str, Any]]:
     by_id: Dict[str, Dict[str, Any]] = {}
-    for scope in ("shared", timeframe):
+    for scope in ("shared", timeframe, "vela-alerts"):
         try:
             rows = _read_chart_document_cached(symbol, scope, "drawings").get("items") or []
         except Exception:
@@ -941,7 +941,7 @@ def _drawing_level_at_time(drawing: Dict[str, Any], chart_time_s: int) -> Option
     start_time = min(t1, t2)
     end_time = max(t1, t2)
     style = drawing.get("style") if isinstance(drawing.get("style"), dict) else {}
-    if float(chart_time_s) < start_time:
+    if float(chart_time_s) < start_time and not bool(style.get("extendLeft", False)):
         return None
     if float(chart_time_s) > end_time and not bool(style.get("extendRight", True)):
         return None
@@ -981,7 +981,7 @@ def _rectangle_zone_prices(
         start_time = min(time1, time2)
         end_time = max(time1, time2)
         style = drawing.get("style") if isinstance(drawing.get("style"), dict) else {}
-        if float(chart_time_s) < start_time:
+        if float(chart_time_s) < start_time and not bool(style.get("extendLeft", False)):
             return None, None
         if float(chart_time_s) > end_time and not bool(style.get("extendRight", True)):
             return None, None
