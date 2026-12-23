@@ -358,7 +358,7 @@ export async function loadLiquidityContextBars(params:{symbol:string;asOf:number
       const history=await loadHistoricalBars({symbol:params.symbol,timeframe:request.timeframe,lookback:request.lookback,limit:request.limit,signal:params.signal});
       const sorted=history.filter(bar=>Number.isFinite(Number(bar.time))&&bar.volume>0&&bar.low>0&&bar.high>=bar.low).sort((a,b)=>Number(a.time)-Number(b.time));
       const unique=sorted.filter((bar,index)=>index===0||Number(bar.time)!==Number(sorted[index-1].time));
-      const bars=unique.slice(0,-1).map(bar=>({bar,closedAt:Number(bar.time)+request.seconds})).filter(item=>item.closedAt<=params.asOf);
+      const bars=unique.map(bar=>({bar,closedAt:Number(bar.time)+request.seconds})).filter(item=>item.closedAt<=params.asOf);
       return {timeframe:request.timeframe,bars};
     }catch(error){
       if(params.signal?.aborted) throw error;
@@ -391,7 +391,9 @@ function aggregateLiquidityHistory(input:LiquidityContextHistory["bars"],timefra
     const dayStart=time-(hour-4)*3600;
     const start=timeframe==="4h"?time-(hour%4)*3600:timeframe==="1d"?dayStart:dayStart-(weekday-1)*86400;
     const end=start+(timeframe==="4h"?14400:timeframe==="1d"?57600:403200);
-    if(end>asOf||end>coveredThrough||item.closedAt>end) continue;
+    // Daily liquidity is locked by the exchange session close, even if
+    // there were no trades in the last hour (or no overnight trades yet).
+    if(end>asOf||(timeframe!=="1d"&&end>coveredThrough)||item.closedAt>end) continue;
     const existing=groups.get(start);
     if(existing){
       existing.bar.high=Math.max(existing.bar.high,item.bar.high);

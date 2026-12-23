@@ -90,20 +90,13 @@ class HistoryAggregation:
         bars: Iterable[HistoryBar],
     ) -> List[HistoryBar]:
         buckets = OrderedDict()
-
         for bar in sorted(bars, key=lambda item: item.time):
             dt = datetime.fromtimestamp(bar.time / 1000, ET)
-
-            bucket = datetime(
-                dt.year,
-                dt.month,
-                dt.day,
-                tzinfo=ET,
-            )
-
+            if not 4 <= dt.hour < 20:
+                continue
+            bucket = dt.replace(hour=4, minute=0, second=0, microsecond=0)
             ts = int(bucket.timestamp() * 1000)
             HistoryAggregation._merge_bucket(buckets, ts, bar)
-
         return list(buckets.values())
 
     @staticmethod

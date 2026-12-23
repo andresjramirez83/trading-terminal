@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from typing import List
+from zoneinfo import ZoneInfo
 
 from app.history.history_types import HistoryBar
 from app.services.alpaca_market_service import AlpacaMarketService
@@ -39,8 +40,18 @@ class AlpacaHistoryProvider:
         start = datetime.fromtimestamp(start_ms / 1000, timezone.utc)
         end = datetime.fromtimestamp(end_ms / 1000, timezone.utc)
 
+        # Native daily SIP and BOATS bars have different trade-date semantics.
+        # Build exact 04:00-20:00 ET candles from SIP hourly data instead.
+        daytime_daily = alpaca_timeframe == "1Day" and normalized_session == "extended"
+        if daytime_daily:
+            alpaca_timeframe = "1Hour"
+            start = start.astimezone(ZoneInfo("America/New_York")).replace(
+                hour=4, minute=0, second=0, microsecond=0
+            ).astimezone(timezone.utc)
+
         should_fetch_overnight = (
             self._alpaca.include_overnight
+            and not daytime_daily
             and normalized_session in {"extended", "overnight"}
             and self._alpaca.overnight_feed
             and self._alpaca.overnight_feed != self._alpaca.feed
@@ -81,7 +92,10 @@ class AlpacaHistoryProvider:
             overnight_rows = []
 
         rows = self._alpaca._merge_rows(overnight_rows, sip_rows)
-        rows = self._alpaca._filter_session(rows, normalized_session)
+        if daytime_daily:
+            rows = self._alpaca._aggregate_daily(rows, "extended")
+        else:
+            rows = self._alpaca._filter_session(rows, normalized_session)
 
         bars: List[HistoryBar] = []
 

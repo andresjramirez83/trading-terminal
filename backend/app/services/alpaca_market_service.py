@@ -798,23 +798,23 @@ class AlpacaMarketService:
 
             if session == "regular" and not (930 <= hhmm < 1600):
                 continue
-            if (
-                session == "extended"
-                and not self.include_overnight
-                and not (400 <= hhmm < 2000)
-            ):
+            # Daily extended candles cover premarket, RTH and after-hours only.
+            # Overnight remains available on intraday charts and separate requests.
+            if session == "extended" and not (400 <= hhmm < 2000):
                 continue
 
-            # BOATS timestamps between 20:00 and midnight belong to the next
-            # trading session. Assign them to the following calendar date so a
-            # full overnight + premarket + RTH + AH candle remains together.
+            # Only explicit overnight-only aggregates use the next trade date.
             trading_day = dt.date()
-            if hhmm >= 2000 and session in {"extended", "overnight"}:
+            if hhmm >= 2000 and session == "overnight":
                 trading_day = trading_day + timedelta(days=1)
 
             start_hour = 9
             start_minute = 30
-            if session in {"extended", "overnight"}:
+            if session == "extended":
+                start_hour = 4
+                start_minute = 0
+                open_date = trading_day
+            elif session == "overnight":
                 start_hour = 20 if self.include_overnight else 4
                 start_minute = 0
                 open_date = (
@@ -935,6 +935,7 @@ class AlpacaMarketService:
 
         should_fetch_overnight = (
             self.include_overnight
+            and not (aggregate_minutes == -1 and normalized_session == "extended")
             and normalized_session in {"extended", "overnight"}
             and self.overnight_feed
             and self.overnight_feed != self.feed

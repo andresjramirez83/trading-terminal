@@ -10,6 +10,15 @@ export type VelaBar = { time:number; open:number; high:number; low:number; close
 const keyOf = (symbol:string, timeframe:string) => `${symbol.toUpperCase()}|${timeframe.toLowerCase()}`;
 export const toVelaBar = (bar:CleanBar):VelaBar => ({...bar,time:Number(bar.time)*1000});
 const valid = (bar:VelaBar) => [bar.time,bar.open,bar.high,bar.low,bar.close,bar.volume].every(Number.isFinite) && bar.low>0 && bar.high>=bar.low;
+const dailySessionClock=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",hourCycle:"h23"});
+function dailySessionTickAllowed(timeframe:string,barTime:number,now:number=Date.now()):boolean{
+  if(!["1d","day","daily","d"].includes(timeframe.toLowerCase())) return true;
+  const part=(ms:number)=>Object.fromEntries(dailySessionClock.formatToParts(new Date(ms)).map(p=>[p.type,p.value]));
+  const current=part(now);
+  const bar=part(barTime);
+  const hour=Number(current.hour);
+  return hour>=4&&hour<20&&current.year===bar.year&&current.month===bar.month&&current.day===bar.day;
+}
 // One market-data source: the existing Adaline history and websocket. No second broker subscription.
 export class VelaFeed {
   private key = "";
@@ -35,6 +44,8 @@ export class VelaFeed {
   tick(symbol:string,timeframe:string,bar:CleanBar) {
     if(this.key!==keyOf(symbol,timeframe)||!this.bars.length)return;
     let next=toVelaBar(bar); if(!valid(next))return;
+    // An overnight quote/bar must never mutate or create a daytime daily candle.
+    if(!dailySessionTickAllowed(timeframe,next.time))return;
     const last=this.bars.at(-1)!;
     if(next.time<last.time)return;
     if(next.time===last.time){next={...next,open:last.open,high:Math.max(last.high,next.high,next.open,next.close),low:Math.min(last.low,next.low,next.open,next.close),volume:Math.max(last.volume,next.volume)};this.bars[this.bars.length-1]=next;}
