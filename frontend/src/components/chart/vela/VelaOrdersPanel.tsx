@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DraggablePositionOverlayLevel as Level, PositionOverlaySnapshot as Snapshot } from "../PositionOverlayManager";
 import { canCancelVelaOrder, canEditVelaLevel, sameOrderSnapshot, type VelaOrderPort, type VelaOrderView } from "./VelaOrderPolicy";
-import { roundToTick } from "../../../trading/pricing/TickSizeManager";
+import { roundToTick, getTickSize } from "../../../trading/pricing/TickSizeManager";
 import type { VelaFeed } from "./VelaFeed";
 const DISPLAY = "adaline.orders.display.v1";
 const PREVIEW = "adaline.orders.preview.v1";
@@ -29,6 +29,16 @@ const valid = (n: unknown): n is number => typeof n === "number" && Number.isFin
 const sameDragTick=(a:unknown,b:unknown):boolean=>valid(a)&&valid(b)&&(
   Math.abs(a-b)<=1e-8||Math.abs(roundToTick(a)-roundToTick(b))<=1e-8
 );
+const ORDER_DRAG_MIN_PX=0.5;
+// An adjacent tradable tick, including the $1.00 precision boundary.
+// No order is changed by this calculation.
+function stepTargetPrice(price:number,direction:-1|1):number{
+  const current=roundToTick(price);
+  if(!valid(current))return 0;
+  const tick=direction<0&&current===1?getTickSize(0.9999):getTickSize(current);
+  const next=roundToTick(current+direction*tick);
+  return valid(next)?next:current;
+}
 const fmt = (p: number) => p < 1 ? p.toFixed(4) : p.toFixed(2);
 const color = (s: Snapshot, l: Level) => l === "entry" ? (s.entryIsLive ? "#facc15" : "#60a5fa") : l === "stop" ? (s.entryIsLive || s.stopIsLive ? "#ef4444" : "#f59e0b") : (s.entryIsLive || s.targetIsLive ? "#22c55e" : "#eab308");
 export function registerVelaOrderDrawings(define: (definition: any) => unknown) {
@@ -101,6 +111,9 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
   const [view,setView]=useState<VelaOrderView>(empty);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const [awaitingConfirmation,setAwaitingConfirmation]=useState(false);
+  const [precision,setPrecision]=useState<{expected:Snapshot;mode:string;price:string}|null>(null);
+  const precisionApplyRef=useRef<((expected:Snapshot,mode:string,price:number)=>Promise<boolean>)|null>(null);
   const root=useRef<HTMLDivElement|null>(null);
   const cancelRef=useRef<HTMLButtonElement|null>(null);
   const geometryKey=useRef("");
@@ -139,7 +152,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
   };
   useEffect(()=>{
     if(!chart)return;
-    liveChart.current=chart;baseline.current=empty;lastPaint.current="";setView(empty);setMessage("");setBusy(pending.current);gesture.current=null;
+    liveChart.current=chart;baseline.current=empty;lastPaint.current="";setView(empty);setMessage("");setBusy(pending.current);setAwaitingConfirmation(false);setPrecision(null);gesture.current=null;
     let dead=false;
     let quick:QuickLimit|null=null;
     let clickAvailable=false;
@@ -149,7 +162,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     let quickPointer:{id:number;x:number;y:number}|null=null;
     let pendingPreview:{id:string;level:Level;price:number;mode:string;accepted:boolean;until:number}|null=null;
     const clearPendingPreview=()=>{
-      const preview=pendingPreview;pendingPreview=null;
+      const preview=pendingPreview;pendingPreview=null;if(!dead)setAwaitingConfirmation(false);
       if(preview)mutate(()=>{try{chart.drawings.remove(preview.id);}catch{}});
     };
     const showPendingPreview=(h:Handle,price:number)=>{
@@ -158,7 +171,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       try{mutate(()=>{
         const d=chart.drawings.add(PENDING,{paneId:"price",anchors:[{time:b.time,price}],props:{label:h.level.toUpperCase()}});
         if(!d)return;
-        pendingPreview={id:d.id,level:h.level,price,mode:h.mode,accepted:false,until:0};
+        pendingPreview={id:d.id,level:h.level,price,mode:h.mode,accepted:false,until:0};if(!dead)setAwaitingConfirmation(true);
         chart.drawings.lock(d.id);
       });}catch(e){console.warn("[VelaOrders] Pending price preview unavailable",e);}
     };
@@ -258,6 +271,44 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
         }
       }catch(e){setMessage(`Order controls unavailable: ${String(e)}`);}
     };
+    // Both a verified native drag and the explicit Apply button use this
+    // one guarded path. Retain the precise order snapshot/mode/identity checks.
+    const submitPriceChange=async(h:Handle,requestedPrice:number):Promise<boolean>=>{
+      const now=readCurrent(),price=roundToTick(requestedPrice);
+      if(dead||pending.current||Boolean(pendingPreview)||gesture.current||!now.editable||
+         now.mode!==h.mode||!sameOrderSnapshot(h.expected,now.snapshot)||
+         !canEditVelaLevel(h.expected,h.level)||!valid(price)||sameDragTick(price,h.expected[h.level])){
+        if(!dead){discard();setMessage("Order changed, price is unchanged, or another update is pending. No modification submitted.");}
+        return false;
+      }
+      pending.current=true;setBusy(true);setMessage(`Submitting ${h.mode.toUpperCase()} change...`);removeHandles();
+      showPendingPreview(h,price);
+      try{
+        const ok=await portRef.current.apply(h.expected,h.level,price,h.mode);
+        if(liveChart.current===chart&&!dead){
+          if(ok&&pendingPreview){pendingPreview.accepted=true;pendingPreview.until=performance.now()+5000;}
+          else if(!ok)clearPendingPreview();
+          setMessage(ok?`${h.mode.toUpperCase()} change accepted; reconciling broker state.`:"Change rejected or order changed. Original level restored.");
+        }
+        return ok;
+      }catch(e){
+        if(liveChart.current===chart&&!dead){clearPendingPreview();setMessage(`Order change failed: ${String(e)}`);}
+        return false;
+      }finally{
+        pending.current=false;if(liveChart.current===chart&&!dead){setBusy(false);read();}
+      }
+    };
+    precisionApplyRef.current=async(expected,mode,price)=>{
+      const now=readCurrent();
+      if(dead||pending.current||pendingPreview||gesture.current||quick||!now.editable||
+         now.mode!==mode||!sameOrderSnapshot(expected,now.snapshot)||!canEditVelaLevel(expected,"target")){
+        if(!dead)setMessage("Target changed or is not currently editable. No modification submitted.");
+        return false;
+      }
+      const h=handles.current.find(h=>h.level==="target"&&h.mode===mode&&sameOrderSnapshot(h.expected,expected));
+      if(!h){setMessage("Target is not available for editing; wait for broker reconciliation.");return false;}
+      return submitPriceChange(h,price);
+    };
     const edited=(e:any)=>{
       if(dead||painting.current||pending.current)return;
       const h=handles.current.find(x=>x.id===e?.id);if(!h)return;
@@ -293,13 +344,15 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       pointerInPlot=inside(event)&&!isControl(event.target);
       if(quickPointer&&(Math.abs(event.clientX-quickPointer.x)>4||Math.abs(event.clientY-quickPointer.y)>4))quickPointer=null;
       const g=gesture.current;if(!g||g.released||!event.isTrusted||event.pointerId!==g.pointer)return;
-      if(Math.abs(event.clientY-g.y)>=3)g.moved=true;
+      if(Math.abs(event.clientY-g.y)>=ORDER_DRAG_MIN_PX)g.moved=true;
     };
     const abort=()=>{if(gesture.current){discard();setMessage("Drag discarded; no order changed.");}};
     const up=(event:PointerEvent)=>{
       if(quick){const p=quickPointer;quickPointer=null;lastClickAt=p&&event.isTrusted&&event.pointerId===p.id&&inside(event)&&Math.abs(event.clientX-p.x)<=4&&Math.abs(event.clientY-p.y)<=4?performance.now():0;return;}
       const g=gesture.current;if(!g||g.released||event.pointerId!==g.pointer||!event.isTrusted)return;
-      if(!inside(event)||!g.moved||Math.abs(event.clientY-g.y)<3){abort();return;}
+      const verticalTravel=Math.abs(event.clientY-g.y);
+      if(!inside(event)||verticalTravel<ORDER_DRAG_MIN_PX){abort();return;}
+      g.moved=g.moved||verticalTravel>=ORDER_DRAG_MIN_PX;
       g.released=true;
       // Native Vela can deliver its last drawing edit just after pointerup.
       // Wait briefly for that edit, but never submit without a trusted gesture,
@@ -322,21 +375,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
         const h=changed[0];const raw=rows.find(d=>d.id===h.id)?.anchors?.[0]?.price;const price=valid(raw)?roundToTick(raw):0;
         if(!valid(price)||!canEditVelaLevel(h.expected,h.level)||sameDragTick(price,h.expected[h.level])){discard();return;}
         gesture.current=null;
-        pending.current=true;setBusy(true);setMessage(`Submitting ${h.mode.toUpperCase()} change...`);removeHandles();
-        // Keep the confirmed line unchanged until the broker reconciles; show
-        // the requested price as an explicitly NON-executable pending line.
-        showPendingPreview(h,price);
-        void (async()=>{
-          try{
-            const ok=await portRef.current.apply(h.expected,h.level,price,h.mode);
-            if(liveChart.current===chart&&!dead){
-              if(ok&&pendingPreview){pendingPreview.accepted=true;pendingPreview.until=performance.now()+5000;}
-              else if(!ok)clearPendingPreview();
-              setMessage(ok?`${h.mode.toUpperCase()} change accepted; reconciling broker state.`:"Change rejected or order changed. Original level restored.");
-            }
-          }catch(e){if(liveChart.current===chart&&!dead){clearPendingPreview();setMessage(`Order change failed: ${String(e)}`);}}
-          finally{pending.current=false;if(liveChart.current===chart&&!dead){setBusy(false);read();}}
-        })();
+        void submitPriceChange(h,price);
       };
       requestAnimationFrame(finish);
     };
@@ -373,7 +412,7 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
       frame=requestAnimationFrame(layout);
     };
     const timer=window.setInterval(read,200);read();frame=requestAnimationFrame(layout);
-    return()=>{dead=true;clearQuick();clearPendingPreview();window.removeEventListener("keydown",quickKey,true);window.removeEventListener("pointercancel",abortQuickPointer,true);window.removeEventListener("blur",abortQuickPointer);liveChart.current=null;gesture.current=null;window.clearInterval(timer);cancelAnimationFrame(frame);geometry.delete(geometryKey.current);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",abort,true);window.removeEventListener("blur",abort);window.removeEventListener("keydown",abort,true);window.removeEventListener("wheel",abort,true);for(const f of off)try{f();}catch{};removeHandles();const id=displayId.current;displayId.current=null;if(id)try{chart.drawings.remove(id);}catch{};};
+    return()=>{dead=true;precisionApplyRef.current=null;clearQuick();clearPendingPreview();window.removeEventListener("keydown",quickKey,true);window.removeEventListener("pointercancel",abortQuickPointer,true);window.removeEventListener("blur",abortQuickPointer);liveChart.current=null;gesture.current=null;window.clearInterval(timer);cancelAnimationFrame(frame);geometry.delete(geometryKey.current);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("pointercancel",abort,true);window.removeEventListener("blur",abort);window.removeEventListener("keydown",abort,true);window.removeEventListener("wheel",abort,true);for(const f of off)try{f();}catch{};removeHandles();const id=displayId.current;displayId.current=null;if(id)try{chart.drawings.remove(id);}catch{};};
   },[chart,symbol,timeframe,feed]);
   const cancel=async(expected:Snapshot,expectedMode:string)=>{
     const now=readCurrent();const s=now.snapshot;
@@ -382,9 +421,47 @@ export default function VelaOrdersPanel({chart,symbol,timeframe,feed,port}:{char
     pending.current=true;setBusy(true);removeHandles();gesture.current=null;
     try{const ok=await portRef.current.cancel(s,expectedMode);if(liveChart.current===chart)setMessage(ok?`${expectedMode.toUpperCase()} cancellation accepted; reconciling broker state.`:"Cancellation rejected or state changed.");}catch(e){if(liveChart.current===chart)setMessage(`Cancellation failed: ${String(e)}`);}finally{pending.current=false;if(liveChart.current===chart)setBusy(false);}
   };
+  // A draft is tied to the exact snapshot it was opened against: any
+  // actual price, mode, order or position change requires a new draft.
+  useEffect(()=>{
+    setPrecision(old=>old&&view.editable&&view.mode===old.mode&&sameOrderSnapshot(old.expected,view.snapshot)&&canEditVelaLevel(old.expected,"target")?old:null);
+  },[view]);
   const s=view.snapshot;
+  const targetEditable=!!s&&view.editable&&canEditVelaLevel(s,"target");
+  const locked=busy||awaitingConfirmation;
+  const openPrecision=()=>{
+    const now=readCurrent(),snapshot=now.snapshot;
+    if(locked||!s||!snapshot||!now.editable||now.mode!==view.mode||
+       !sameOrderSnapshot(s,snapshot)||!canEditVelaLevel(snapshot,"target"))return;
+    setPrecision({expected:{...snapshot},mode:now.mode,price:fmt(roundToTick(snapshot.target))});
+  };
+  const adjustPrecision=(direction:-1|1)=>{
+    setPrecision(old=>{
+      if(!old)return old;
+      const typed=Number(old.price),base=valid(typed)?typed:old.expected.target;
+      const price=stepTargetPrice(base,direction);
+      return valid(price)?{...old,price:fmt(price)}:old;
+    });
+  };
+  const proposed=Number(precision?.price??"");
+  const applyEnabled=!!precision&&!locked&&valid(proposed)&&valid(roundToTick(proposed))&&!sameDragTick(proposed,precision.expected.target);
+  const applyPrecision=()=>{
+    const draft=precision,apply=precisionApplyRef.current;
+    if(!draft||!applyEnabled||!apply)return;
+    void apply(draft.expected,draft.mode,proposed).then(ok=>{if(ok)setPrecision(old=>old===draft?null:old);});
+  };
   return <div ref={root} data-adaline-vela-orders="true" style={{position:"absolute",inset:0,zIndex:24,pointerEvents:"none",fontSize:11}}>
     {s&&view.editable&&canCancelVelaOrder(s)&&<button ref={cancelRef} aria-label={`Cancel ${view.mode.toUpperCase()} ${s.symbol} working order`} title={`Cancel ${view.mode.toUpperCase()} ${s.symbol} order at ${fmt(s.entry)}`} style={{...button,position:"absolute",right:76,bottom:45,width:22,height:22,padding:0,color:"#fca5a5",background:"#441d25",pointerEvents:"auto",fontSize:16,lineHeight:"20px"}} disabled={busy} onClick={e=>{if(e.nativeEvent.isTrusted)void cancel(s,view.mode);}}>×</button>}
+    {targetEditable&&<div aria-label="Precision target adjustment" style={{position:"absolute",right:82,bottom:72,display:"flex",alignItems:"center",gap:5,padding:5,border:"1px solid #48515e",borderRadius:6,background:"#171c24ee",color:"#e2e8f0",pointerEvents:"auto",boxShadow:"0 2px 8px #0008"}}>
+      {!precision?<button type="button" style={button} disabled={locked} onClick={e=>{if(e.nativeEvent.isTrusted)openPrecision();}} title="Fine tune the target by individual price ticks">Target {fmt(s!.target)} · Fine tune</button>:<>
+        <span style={{fontSize:10,color:"#94a3b8"}}>{precision.mode.toUpperCase()} TARGET</span>
+        <button type="button" style={{...button,padding:"4px 8px"}} disabled={locked} onClick={()=>adjustPrecision(-1)} aria-label="Decrease target by one tick" title="Decrease one price tick">−</button>
+        <input aria-label="Proposed target price" inputMode="decimal" type="text" value={precision.price} disabled={locked} onChange={e=>setPrecision(old=>old?{...old,price:e.target.value}:old)} style={{width:70,padding:"4px 5px",fontSize:12,textAlign:"right",background:"#11161d",color:"#f8fafc",border:"1px solid #48515e",borderRadius:4}}/>
+        <button type="button" style={{...button,padding:"4px 8px"}} disabled={locked} onClick={()=>adjustPrecision(1)} aria-label="Increase target by one tick" title="Increase one price tick">+</button>
+        <button type="button" style={{...button,background:applyEnabled?"#17613c":"#202631",opacity:applyEnabled?1:0.45}} disabled={!applyEnabled} onClick={e=>{if(e.nativeEvent.isTrusted)applyPrecision();}}>Apply</button>
+        <button type="button" style={{...button,padding:"4px 7px"}} disabled={locked} aria-label="Close target price editor" onClick={()=>setPrecision(null)}>×</button>
+      </>}
+    </div>}
     {message&&<span role="status" style={{position:"absolute",bottom:8,left:36,maxWidth:"70%",padding:"2px 5px",background:"#171c24d9",color:"#fbbf24",pointerEvents:"none"}}>{message}</span>}
   </div>;
 }
