@@ -725,7 +725,13 @@ def _coach_guidance(
         l2_entry = level2_context.get("score_at_entry")
         l2_post = level2_context.get("post_entry_max_score")
         l2_pre = level2_context.get("pre_entry_max_score")
-        if isinstance(l2_entry, (int, float)) and l2_entry >= 70:
+        if level2_context.get("pressure_version") == 2:
+            # The blended score alone cannot indicate a sustained confirmation.
+            if level2_context.get("confirmed_at_entry"):
+                positives.append(level2_context["summary"])
+            else:
+                guidance.append(level2_context["summary"])
+        elif isinstance(l2_entry, (int, float)) and l2_entry >= 70:
             positives.append(
                 f"Level 2 showed strong breakout pressure at entry ({l2_entry:.0f}/100)."
             )

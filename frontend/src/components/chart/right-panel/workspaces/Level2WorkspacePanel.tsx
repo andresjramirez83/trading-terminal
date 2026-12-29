@@ -27,7 +27,10 @@ type BreakoutMetrics = {
   aggressive_sell_volume_5s?: number;
   trade_pressure_5s?: number;
   ticker_prints_5s?: number;
-  ask_absorption_score?: number;
+  ask_absorption_score?: number | null;
+  bid_persistence_15s?: number | null;
+  ask_consumption_5s?: number | null;
+  seller_absorption?: boolean;
   upside_liquidity_ratio?: number | null;
   upside_path_thin?: boolean;
   bid_wall_moved_up?: boolean;
@@ -36,6 +39,11 @@ type BreakoutMetrics = {
 };
 
 type BreakoutContext = {
+  version?: number;
+  windows?: Record<string, number | null>;
+  confirmed?: boolean;
+  qualifying_seconds?: number | null;
+  below_seconds?: number | null;
   score: number;
   label: string;
   ready: boolean;
@@ -59,6 +67,7 @@ type Level2Snapshot = {
   name?: string;
   order_book_type?: string;
   received_at: number;
+  pressure_valid_ms?: number;
   server_bid_time?: string;
   server_ask_time?: string;
   depth: {
@@ -142,12 +151,21 @@ function pressureColor(value: number): string {
   return "#cbd5e1";
 }
 
-function breakoutColor(score: number, ready: boolean): string {
-  if (!ready) return "#f59e0b";
-  if (score >= 70) return "#22c55e";
-  if (score >= 50) return "#84cc16";
-  if (score >= 30) return "#f59e0b";
-  return "#ef4444";
+function windowScore(score?: number | null) {
+  return score == null ? "—" : score.toFixed(1);
+}
+
+function percent(value?: number | null) {
+  return value == null ? "—" : value.toFixed(0) + "%";
+}
+
+function pressureProgress(b: BreakoutContext) {
+  if (b.below_seconds != null) return `Below 55 · ${b.below_seconds.toFixed(1)} / 3s`;
+  if (b.qualifying_seconds != null) return `Confirming · ${b.qualifying_seconds.toFixed(1)} / 5s`;
+  if (b.label === "WARMING UP") return `History · ${Math.floor(b.history_span_seconds)} / 30s`;
+  if (b.confirmed) return "Pressure confirmed";
+  if (["NO TAPE", "INVALID BOOK", "WIDE SPREAD", "INVALIDATED"].includes(b.label)) return "Unconfirmed";
+  return "Needs 75+ for 5s";
 }
 
 function Metric({ label, value, valueColor }: { label: string; value: string; valueColor?: string }) {
@@ -225,22 +243,27 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
   const [error, setError] = useState<string>("");
   const [lastUpdate, setLastUpdate] = useState<number>(0);
   const reconnectRef = useRef<number | null>(null);
+  const [stale, setStale] = useState(true);
 
   useEffect(() => {
     const cleanSymbol = symbol.trim().toUpperCase();
+    setSnapshot(null);
+    setStale(true);
     if (!cleanSymbol) return;
+    let expiry: number | undefined;
 
     let disposed = false;
     let socket: WebSocket | null = null;
     let attempts = 0;
 
-    setSnapshot(null);
     setConnection("connecting");
     setError("");
 
     const connect = () => {
       if (disposed) return;
       setConnection("connecting");
+      setSnapshot(null);
+      setStale(true);
       const ws = new WebSocket(resolveLevel2WsUrl(cleanSymbol));
       socket = ws;
 
@@ -254,6 +277,12 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
         try {
           const payload = JSON.parse(String(event.data || "{}"));
           if (payload?.type === "level2") {
+            if (payload.symbol !== cleanSymbol.replace(/^US\./, "")) return;
+            // Heartbeats are not quotes. Expire even if the socket stays open.
+            window.clearTimeout(expiry);
+            const ttl = Math.min(3000, payload.pressure_valid_ms ?? 3000);
+            setStale(!(ttl > 0));
+            if (ttl > 0) expiry = window.setTimeout(() => setStale(true), ttl);
             setSnapshot(payload as Level2Snapshot);
             setLastUpdate(Date.now());
             setConnection("connected");
@@ -287,6 +316,7 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
 
     return () => {
       disposed = true;
+      window.clearTimeout(expiry);
       if (reconnectRef.current != null) {
         window.clearTimeout(reconnectRef.current);
         reconnectRef.current = null;
@@ -303,10 +333,15 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
 
   const connectionColor = connection === "connected" ? "#22c55e" : connection === "error" ? "#ef4444" : "#f59e0b";
   const pressure = snapshot?.analytics.book_pressure ?? 0;
-  const breakout = snapshot?.breakout;
-  const breakoutScore = breakout?.score ?? 0;
-  const breakoutReady = breakout?.ready ?? false;
-  const breakoutTone = breakoutColor(breakoutScore, breakoutReady);
+  const fresh = !stale && connection === "connected"
+    && snapshot?.symbol === symbol.trim().toUpperCase().replace(/^US\./, "");
+  const breakout = fresh && snapshot?.breakout?.version === 2 ? snapshot.breakout : undefined;
+  const breakoutScore = breakout?.ready ? breakout.score : null;
+  const breakoutTone = breakout?.below_seconds != null ? "#fbbf24"
+    : breakout?.confirmed ? "#4ade80"
+    : breakout?.label === "ARMED" ? "#fb923c"
+    : breakout?.label === "BUILDING" ? "#fbbf24"
+    : breakout?.label === "WEAK" || breakout?.label === "INVALIDATED" ? "#f87171" : "#94a3b8";
   const metrics = breakout?.metrics || {};
 
   return (
@@ -340,7 +375,11 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
       {snapshot && (
         <>
           <CollapsibleCard workspace="level2" id="breakout" title="Breakout Pressure">
-          {breakout && (
+          {!breakout ? (
+            <div role="status" style={{ padding: 10, color: "#fbbf24", fontSize: 11 }}>
+              {fresh ? "Waiting for updated pressure data" : "STALE · Waiting for fresh Level 2 quotes"}
+            </div>
+          ) : (
             <div
               style={{
                 border: `1px solid ${breakoutTone}55`,
@@ -351,24 +390,31 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
                 gap: 8,
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <strong role="status" style={{ color: breakoutTone, fontSize: 12 }}>{breakout.label}</strong>
+                <span style={{ color: "#cbd5e1", fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
+                  {pressureProgress(breakout)}
+                </span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontVariantNumeric: "tabular-nums" }}>
                 <div>
-                  <div style={{ color: "#f8fafc", fontSize: 11, fontWeight: 900 }}>BREAKOUT PRESSURE</div>
-                  <div style={{ color: "#64748b", fontSize: 9, marginTop: 2 }}>
-                    Dynamic Level 2 · ~{breakout.lookback_seconds.toFixed(0)}s lookback · research only
-                  </div>
+                  <div style={{ color: "#94a3b8", fontSize: 10 }}>Instant · 5s</div>
+                  <strong style={{ color: "#e2e8f0", fontSize: 17 }}>{windowScore(breakout.windows?.["5"])}</strong>
                 </div>
-                <div style={{ color: breakoutTone, fontSize: 11, fontWeight: 900, textAlign: "right" }}>
-                  {breakout.label}<br />
-                  <span style={{ fontSize: 16 }}>{breakoutScore.toFixed(0)}/100</span>
+                <div title="5s at 20%, 15s at 50%, 30s at 30%. Confirmation requires rising quotes and buying.">
+                  <div style={{ color: "#94a3b8", fontSize: 10 }}>Blended pressure</div>
+                  <strong style={{ color: breakoutTone, fontSize: 17 }}>{windowScore(breakoutScore)}</strong>
+                  <span style={{ color: "#94a3b8", fontSize: 10 }}> / 100</span>
                 </div>
               </div>
-
-              <div style={{ height: 7, borderRadius: 999, background: "rgba(148,163,184,.14)", overflow: "hidden" }}>
-                <div style={{ height: "100%", width: `${Math.max(2, breakoutScore)}%`, background: breakoutTone, transition: "width 140ms linear" }} />
+              <div style={{ height: 5, borderRadius: 4, background: "rgba(148,163,184,.14)", overflow: "hidden" }}>
+                <div style={{ height: "100%", width: `${breakoutScore ?? 0}%`, background: breakoutTone, transition: "width 140ms linear" }} />
               </div>
-
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px 10px" }}>
+                <Metric label="15s" value={windowScore(breakout.windows?.["15"])} />
+                <Metric label="30s" value={windowScore(breakout.windows?.["30"])} />
+                <Metric label="Bid support 15s" value={percent(metrics.bid_persistence_15s)} />
+                <Metric label="Est. ask fills 5s" value={percent(metrics.ask_consumption_5s)} />
                 <Metric label="Bid Stack" value={formatSigned(metrics.bid_stacking_pct, "%")} valueColor="#4ade80" />
                 <Metric label="Ask Pull" value={formatSigned(metrics.ask_pulling_pct, "%")} valueColor="#4ade80" />
                 <Metric label="Pressure Δ" value={formatSigned(metrics.book_pressure_change)} />
@@ -376,16 +422,16 @@ export default function Level2WorkspacePanel({ symbol }: { symbol: string }) {
                 <Metric label="Agg Buy 5s" value={formatSize(metrics.aggressive_buy_volume_5s)} valueColor="#4ade80" />
                 <Metric label="Agg Sell 5s" value={formatSize(metrics.aggressive_sell_volume_5s)} valueColor="#f87171" />
                 <Metric label="Tape Pressure" value={formatSigned(metrics.trade_pressure_5s, "%")} />
-                <Metric label="Ask Absorption" value={metrics.ask_absorption_score == null ? "—" : `${metrics.ask_absorption_score.toFixed(0)}/100`} />
+                <Metric label="Seller absorption" value={metrics.seller_absorption ? "Possible" : metrics.ask_absorption_score == null ? "—" : "Low"} valueColor={metrics.seller_absorption ? "#fbbf24" : undefined} />
                 <Metric label="Bid Wall Rising" value={metrics.bid_wall_moved_up ? "YES" : "No"} valueColor={metrics.bid_wall_moved_up ? "#4ade80" : undefined} />
                 <Metric label="Upside Path" value={metrics.upside_path_thin ? "THIN" : "Normal"} valueColor={metrics.upside_path_thin ? "#4ade80" : undefined} />
               </div>
 
               <SignalList items={breakout.signals || []} tone="positive" />
-              <SignalList items={breakout.cautions || []} tone="caution" />
+              <SignalList items={(breakout.cautions || []).filter((item) => item !== breakout.coach?.summary)} tone="caution" />
 
               <div style={{ borderTop: "1px solid rgba(148,163,184,.12)", paddingTop: 7 }}>
-                <div style={{ color: "#93c5fd", fontSize: 9, fontWeight: 900, letterSpacing: 0.6 }}>AI COACH · L2 BREAKOUT</div>
+                <div style={{ color: "#93c5fd", fontSize: 9, fontWeight: 900, letterSpacing: 0.6 }}>L2 BREAKOUT · RESEARCH ONLY</div>
                 <div style={{ color: "#cbd5e1", fontSize: 10, lineHeight: 1.45, marginTop: 4 }}>
                   {breakout.coach?.summary || "Waiting for breakout behavior analysis."}
                 </div>

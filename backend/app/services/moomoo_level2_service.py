@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from .breakout_pressure import MAX_GAP, Pressure
+
 ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
 
@@ -85,7 +87,7 @@ class MoomooLevel2Service:
         self.depth = max(1, min(60, _safe_int(os.getenv("MOOMOO_LEVEL2_DEPTH", "60"), 60)))
         self.max_symbols = max(1, min(100, _safe_int(os.getenv("MOOMOO_LEVEL2_MAX_SYMBOLS", "20"), 20)))
 
-        self.history_seconds = max(10.0, min(120.0, _safe_float(os.getenv("MOOMOO_LEVEL2_HISTORY_SECONDS", "30"), 30.0)))
+        self.history_seconds = max(30.0, min(120.0, _safe_float(os.getenv("MOOMOO_LEVEL2_HISTORY_SECONDS", "30"), 30.0)))
         self.analysis_lookback_seconds = max(2.0, min(20.0, _safe_float(os.getenv("MOOMOO_LEVEL2_BREAKOUT_LOOKBACK_SECONDS", "5"), 5.0)))
         self.ticker_enabled = _env_bool("MOOMOO_LEVEL2_TICKER_ENABLED", True)
 
@@ -104,7 +106,7 @@ class MoomooLevel2Service:
         self._versions: Dict[str, int] = {}
         self._subscriptions: Dict[str, _Subscription] = {}
         self._history: Dict[str, Deque[Dict[str, Any]]] = {}
-        self._trades: Dict[str, Deque[Dict[str, Any]]] = {}
+        self._pressure: Dict[str, Pressure] = {}
         self._research_symbols: set[str] = set()
         self._last_persist_at: Dict[str, float] = {}
         self._last_cleanup_day: Optional[str] = None
@@ -144,6 +146,7 @@ class MoomooLevel2Service:
                 "research_enabled": self.research_enabled,
                 "research_symbols": sorted(self._research_symbols),
                 "research_max_symbols": self.research_max_symbols,
+                "pressure_version": 2,
                 "record_interval_seconds": self.record_interval_seconds,
                 "record_dir": str(self.record_dir),
                 "connected_at": self._connected_at,
@@ -296,11 +299,9 @@ class MoomooLevel2Service:
                 elif best_bid > 0 and price <= best_bid + max(0.000001, best_bid * 0.00001):
                     side = "sell"
 
-                queue = self._trades.setdefault(symbol, deque())
-                queue.append({"ts": now, "price": price, "volume": volume, "side": side})
-                cutoff = now - self.history_seconds
-                while queue and _safe_float(queue[0].get("ts")) < cutoff:
-                    queue.popleft()
+                state = self._pressure.get(symbol)
+                if state is not None and self._history.get(symbol):
+                    state.trade(now, side, price, volume, book)
 
     def _ingest_book(self, data: Any) -> None:
         if not isinstance(data, dict):
@@ -329,20 +330,41 @@ class MoomooLevel2Service:
         persist_sample: Optional[Dict[str, Any]] = None
         with self._lock:
             history = self._history.setdefault(symbol, deque())
-            trades = list(self._trades.get(symbol) or [])
-            breakout = self._breakout_context(snapshot, list(history), trades)
+            now = snapshot["received_at"]
+            previous = self._pressure.get(symbol)
+            active = bool(previous and previous.gate.confirmed)
+            valid = bool(bids and asks and bids[0]["price"] < asks[0]["price"]
+                         and all(level["size"] > 0 for level in bids[:5] + asks[:5]))
+            last_quote = self._books.get(symbol, {}).get("received_at", now)
+            if not valid or not 0 <= now - last_quote <= MAX_GAP:
+                history.clear()
+                self._pressure.pop(symbol, None)
+            if symbol not in self._pressure:
+                self._pressure[symbol] = Pressure()
+            state = self._pressure[symbol]
+            compact = self._compact_history_sample(snapshot)
+            breakout = self._breakout_context(snapshot, list(history), compact, state)
+            if not valid:
+                breakout["label"] = "INVALID BOOK"
+                breakout["coach"].update(headline="L2 Breakout · INVALID BOOK",
+                                         summary="Waiting for a valid two-sided book.")
+            if active and not breakout["confirmed"]:
+                breakout["event"] = "cleared"
             snapshot["breakout"] = breakout
-            snapshot["analytics"].update(breakout.get("metrics") or {})
+            snapshot["analytics"].update(breakout["metrics"])
 
             self._books[symbol] = snapshot
             self._versions[symbol] = self._versions.get(symbol, 0) + 1
             self._last_error = None
 
-            compact = self._compact_history_sample(snapshot)
-            history.append(compact)
-            cutoff = _safe_float(snapshot.get("received_at")) - self.history_seconds
-            while history and _safe_float(history[0].get("ts")) < cutoff:
-                history.popleft()
+            # Score every quote and process every print. Bound only the depth
+            # history used to estimate persistence, at up to 10 samples/second.
+            if valid and (not history or now - history[-1]["ts"] >= 0.1 - 1e-6):
+                history.append(compact)
+                # Keep the quote in force at the 30s boundary between irregular updates.
+                cutoff = now - self.history_seconds
+                while len(history) > 1 and history[1]["ts"] <= cutoff:
+                    history.popleft()
 
             sub = self._subscriptions.get(symbol)
             should_record = bool(
@@ -351,9 +373,12 @@ class MoomooLevel2Service:
             )
             if should_record:
                 last_persist = self._last_persist_at.get(symbol, 0.0)
-                if compact["ts"] - last_persist >= self.record_interval_seconds:
-                    self._last_persist_at[symbol] = compact["ts"]
+                outcomes = state.outcomes(now, snapshot["mid"], breakout["event"]) if valid else []
+                if breakout["event"] or outcomes or now - last_persist >= self.record_interval_seconds:
+                    self._last_persist_at[symbol] = now
                     persist_sample = self._compact_record_sample(snapshot)
+                    if outcomes:
+                        persist_sample["outcomes"] = outcomes
 
         if persist_sample is not None:
             self._persist_sample(symbol, persist_sample)
@@ -458,45 +483,14 @@ class MoomooLevel2Service:
         if not history:
             return None
         target = now - self.analysis_lookback_seconds
-        candidates = [row for row in history if _safe_float(row.get("ts")) <= target]
-        if candidates:
-            return candidates[-1]
-        return history[0]
-
-    @staticmethod
-    def _trade_stats(trades: Iterable[Dict[str, Any]], now: float, seconds: float = 5.0) -> Dict[str, float]:
-        cutoff = now - seconds
-        buy = 0.0
-        sell = 0.0
-        neutral = 0.0
-        prints = 0
-        for item in trades:
-            if _safe_float(item.get("ts")) < cutoff:
-                continue
-            volume = _safe_float(item.get("volume"))
-            side = str(item.get("side") or "neutral")
-            prints += 1
-            if side == "buy":
-                buy += volume
-            elif side == "sell":
-                sell += volume
-            else:
-                neutral += volume
-        total_directional = buy + sell
-        pressure = ((buy - sell) / total_directional * 100.0) if total_directional > 0 else 0.0
-        return {
-            "buy": round(buy, 2),
-            "sell": round(sell, 2),
-            "neutral": round(neutral, 2),
-            "prints": float(prints),
-            "pressure": round(pressure, 1),
-        }
+        return next((row for row in reversed(history) if row["ts"] <= target), history[0])
 
     def _breakout_context(
         self,
         snapshot: Dict[str, Any],
         history: List[Dict[str, Any]],
-        trades: List[Dict[str, Any]],
+        compact: Dict[str, Any],
+        state: Pressure,
     ) -> Dict[str, Any]:
         now = _safe_float(snapshot.get("received_at"), time.time())
         analytics = snapshot.get("analytics") or {}
@@ -537,116 +531,21 @@ class MoomooLevel2Service:
         bid_wall_moved_up = bool(reference and bid_wall_price > ref_bid_wall_price + epsilon and ref_bid_wall_price > 0)
         ask_wall_moved_down = bool(reference and ask_wall_price + epsilon < ref_ask_wall_price and ask_wall_price > 0)
 
-        trade5 = self._trade_stats(trades, now, 5.0)
-        directional_volume = trade5["buy"] + trade5["sell"]
-        buy_share = trade5["buy"] / directional_volume if directional_volume > 0 else 0.0
-        ask_depletion = min(100.0, ask_pulling)
-        absorption_score = 0.0
-        if directional_volume > 0:
-            absorption_score = _clamp((buy_share * 65.0) + (ask_depletion * 0.35), 0.0, 100.0)
-
         upside_liquidity_ratio = (top10_ask / top10_bid) if top10_bid > 0 else 999.0
         upside_path_thin = bool(top10_bid > 0 and top10_ask > 0 and upside_liquidity_ratio <= 0.70 and top5_ratio >= 1.25)
 
         spread = _safe_float(snapshot.get("spread"))
         spread_pct = (spread / mid * 100.0) if spread > 0 and mid > 0 else 0.0
 
-        history_span = 0.0
-        if history:
-            history_span = max(0.0, now - _safe_float(history[0].get("ts")))
-        ready = history_span >= min(4.0, self.analysis_lookback_seconds * 0.8)
-
-        score = 0.0
-        positive_signals: List[str] = []
-        cautions: List[str] = []
-
-        if bid_stacking >= 8:
-            points = min(15.0, 4.0 + bid_stacking * 0.35)
-            score += points
-            positive_signals.append(f"Bid liquidity stacking +{bid_stacking:.0f}% over ~{self.analysis_lookback_seconds:.0f}s")
-        if bid_wall_moved_up:
-            score += 10
-            positive_signals.append("Largest bid wall moved higher with price")
-        if ask_pulling >= 8:
-            points = min(15.0, 4.0 + ask_pulling * 0.35)
-            score += points
-            positive_signals.append(f"Near ask liquidity pulled/depleted {ask_pulling:.0f}%")
-        if absorption_score >= 45:
-            score += min(15.0, 5.0 + (absorption_score - 45.0) * 0.18)
-            positive_signals.append(f"Ask absorption/aggressive buying score {absorption_score:.0f}/100")
-        if top5_ratio >= 1.5 and top5_momentum >= 0.20:
-            score += 10
-            positive_signals.append(f"Top-5 imbalance accelerating to {top5_ratio:.2f}x")
-        elif top5_ratio >= 2.5:
-            score += 5
-            positive_signals.append(f"Top-5 book is bid-heavy at {top5_ratio:.2f}x")
-        if top10_ratio >= 1.3 and top10_momentum >= 0.15:
-            score += 10
-            positive_signals.append(f"Top-10 imbalance strengthening to {top10_ratio:.2f}x")
-        if pressure >= 10 and pressure_change >= 10:
-            score += 10
-            positive_signals.append(f"Book pressure accelerated {ref_pressure:+.0f} → {pressure:+.0f}")
-        if directional_volume > 0 and trade5["pressure"] >= 25:
-            score += 10
-            positive_signals.append(f"Aggressive prints favor buyers ({buy_share * 100:.0f}% buy-side volume)")
-        if upside_path_thin:
-            score += 10
-            positive_signals.append("Upside path is thin versus nearby bid liquidity")
-
-        if bid_pulling >= 15:
-            score -= min(20.0, 6.0 + bid_pulling * 0.35)
-            cautions.append(f"Bid liquidity pulling {bid_pulling:.0f}%")
-        if ask_stacking >= 15:
-            score -= min(15.0, 5.0 + ask_stacking * 0.30)
-            cautions.append(f"Ask liquidity stacking +{ask_stacking:.0f}%")
-        if ask_wall_moved_down:
-            score -= 8
-            cautions.append("Largest ask wall moved closer/down toward price")
-        if pressure <= -25 and pressure_change <= 0:
-            score -= 10
-            cautions.append(f"Book pressure remains bearish at {pressure:+.0f}")
-        if trade5["pressure"] <= -30 and directional_volume > 0:
-            score -= 10
-            cautions.append("Aggressive prints favor sellers")
-        if spread_pct >= 1.5:
-            score -= 12
-            cautions.append(f"Spread is wide at {spread_pct:.2f}% of mid")
-        elif spread_pct >= 0.75:
-            score -= 6
-            cautions.append(f"Spread is elevated at {spread_pct:.2f}% of mid")
-
-        score = round(_clamp(score, 0.0, 100.0), 1)
-        if not ready:
-            label = "WARMING UP"
-        elif score >= 85:
-            label = "BREAKOUT PRESSURE"
-        elif score >= 70:
-            label = "STRONG"
-        elif score >= 50:
-            label = "BUILDING"
-        elif score >= 30:
-            label = "NEUTRAL"
-        else:
-            label = "WEAK"
-
-        history_confidence = _clamp(history_span / max(self.analysis_lookback_seconds, 1.0), 0.0, 1.0)
-        tape_confidence = 1.0 if directional_volume > 0 else 0.0
-        confidence = round((history_confidence * 0.75) + (tape_confidence * 0.25), 2)
-
-        if not ready:
-            coach_summary = "Collecting several seconds of Level 2 history before judging breakout pressure."
-        elif score >= 85:
-            coach_summary = "Multiple order-flow signals are aligning for a potential upside break: demand is strengthening while nearby supply is thinning. Watch price structure for the actual trigger."
-        elif score >= 70:
-            coach_summary = "Level 2 is showing strong bullish breakout behavior, but price still needs to confirm through the nearby structure/resistance level."
-        elif score >= 50:
-            coach_summary = "Bullish pressure is building, but the book is not yet one-sided enough to treat it as a high-confidence breakout condition."
-        elif score >= 30:
-            coach_summary = "The order book is mixed. Wait for clearer bid stacking, ask depletion, and pressure acceleration before using Level 2 as confirmation."
-        else:
-            coach_summary = "Level 2 is not showing convincing upside breakout pressure right now. Avoid treating a static bid wall by itself as a breakout signal."
-
-        metrics = {
+        history_span = now - history[0]["ts"] if history else 0.0
+        result = state.update(compact, history, spread_pct)
+        result.update({
+            "lookback_seconds": self.analysis_lookback_seconds,
+            "history_span_seconds": round(history_span, 1),
+            # Data coverage, not a probability of a breakout.
+            "confidence": round(min(1.0, history_span / 30) * min(1.0, state.tapes[5].classified / 3), 2),
+        })
+        result["metrics"].update({
             "bid_stacking_pct": round(bid_stacking, 1),
             "bid_pulling_pct": round(bid_pulling, 1),
             "ask_pulling_pct": round(ask_pulling, 1),
@@ -654,39 +553,17 @@ class MoomooLevel2Service:
             "top5_imbalance_momentum": round(top5_momentum, 3),
             "top10_imbalance_momentum": round(top10_momentum, 3),
             "book_pressure_change": round(pressure_change, 1),
-            "aggressive_buy_volume_5s": trade5["buy"],
-            "aggressive_sell_volume_5s": trade5["sell"],
-            "trade_pressure_5s": trade5["pressure"],
-            "ticker_prints_5s": int(trade5["prints"]),
-            "ask_absorption_score": round(absorption_score, 1),
             "upside_liquidity_ratio": round(upside_liquidity_ratio, 3) if upside_liquidity_ratio < 999 else None,
             "upside_path_thin": upside_path_thin,
             "bid_wall_moved_up": bid_wall_moved_up,
             "ask_wall_moved_down": ask_wall_moved_down,
             "spread_pct": round(spread_pct, 3),
-        }
-
-        return {
-            "score": score,
-            "label": label,
-            "ready": ready,
-            "confidence": confidence,
-            "lookback_seconds": self.analysis_lookback_seconds,
-            "history_span_seconds": round(history_span, 1),
-            "signals": positive_signals[:6],
-            "cautions": cautions[:5],
-            "metrics": metrics,
-            "coach": {
-                "headline": f"L2 Breakout · {label}",
-                "summary": coach_summary,
-                "research_only": True,
-            },
-        }
+        })
+        return result
 
     @staticmethod
     def _compact_history_sample(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         analytics = snapshot.get("analytics") or {}
-        breakout = snapshot.get("breakout") or {}
         bid_wall = analytics.get("bid_wall") or {}
         ask_wall = analytics.get("ask_wall") or {}
         return {
@@ -704,7 +581,7 @@ class MoomooLevel2Service:
             "bid_wall_size": _safe_float(bid_wall.get("size")),
             "ask_wall_price": _safe_float(ask_wall.get("price")),
             "ask_wall_size": _safe_float(ask_wall.get("size")),
-            "score": _safe_float(breakout.get("score")),
+            "ask_size": snapshot["asks"][0]["size"] if snapshot["asks"] else 0.0,
         }
 
     @staticmethod
@@ -733,6 +610,14 @@ class MoomooLevel2Service:
             "aws": _safe_float(ask_wall.get("size")),
             "score": _safe_float(breakout.get("score")),
             "label": str(breakout.get("label") or ""),
+            "pressure_version": 2,
+            "confirmed": breakout["confirmed"],
+            "ready": breakout["ready"],
+            "windows": breakout["windows"],
+            "event": breakout["event"],
+            "persistent_bid_pct": metrics["bid_persistence_15s"],
+            "consumed_ask_pct": metrics["ask_consumption_5s"],
+            "seller_absorption": metrics["seller_absorption"],
             "bst": _safe_float(metrics.get("bid_stacking_pct")),
             "bpl": _safe_float(metrics.get("bid_pulling_pct")),
             "apl": _safe_float(metrics.get("ask_pulling_pct")),
@@ -852,9 +737,19 @@ class MoomooLevel2Service:
 
         pre = [row for row in rows if _safe_float(row.get("ts")) <= entry_ts]
         post = [row for row in rows if _safe_float(row.get("ts")) > entry_ts]
-        nearest = min(rows, key=lambda row: abs(_safe_float(row.get("ts")) - entry_ts))
-        nearest_delta = abs(_safe_float(nearest.get("ts")) - entry_ts)
-        entry_row = nearest if nearest_delta <= max(5.0, self.record_interval_seconds * 2.5) else None
+        # Never use a later quote to describe a trade at entry.
+        entry_row = pre[-1] if pre and entry_ts - pre[-1]["ts"] <= MAX_GAP else None
+        version2 = any(row.get("pressure_version") == 2 for row in rows)
+
+        def confirmed(row: Dict[str, Any]) -> bool:
+            if row.get("pressure_version") == 2:
+                return row.get("confirmed") is True
+            return _safe_float(row.get("score")) >= 85
+
+        def strong(row: Dict[str, Any]) -> bool:
+            if row.get("pressure_version") == 2:
+                return confirmed(row) and row.get("label") == "STRONG"
+            return _safe_float(row.get("score")) >= 70
 
         def max_score(items: List[Dict[str, Any]]) -> Optional[float]:
             values = [_safe_float(row.get("score"), -1.0) for row in items]
@@ -863,9 +758,9 @@ class MoomooLevel2Service:
 
         pre_max = max_score(pre)
         post_max = max_score(post)
-        entry_score = _safe_float(entry_row.get("score")) if entry_row else None
-        first_strong = next((row for row in rows if _safe_float(row.get("score")) >= 70.0), None)
-        first_breakout = next((row for row in rows if _safe_float(row.get("score")) >= 85.0), None)
+        entry_score = _safe_float(entry_row.get("score")) if entry_row and entry_row.get("ready", True) else None
+        first_strong = next((row for row in rows if strong(row)), None)
+        first_breakout = next((row for row in rows if confirmed(row)), None)
 
         first_strong_seconds = (
             round(_safe_float(first_strong.get("ts")) - entry_ts, 1)
@@ -882,7 +777,18 @@ class MoomooLevel2Service:
         peak_score = _safe_float(peak.get("score"))
         peak_seconds = round(_safe_float(peak.get("ts")) - entry_ts, 1)
 
-        if entry_score is not None and entry_score >= 70 and (pre_max or 0) >= 70:
+        if version2:
+            if entry_row is None:
+                summary = "No recent Level 2 sample was available at entry."
+            elif confirmed(entry_row):
+                summary = "Level 2 pressure was confirmed at entry."
+            elif any(confirmed(row) for row in post):
+                summary = "Level 2 pressure was unconfirmed at entry and confirmed later."
+            elif any(confirmed(row) for row in pre):
+                summary = "Level 2 pressure had lost confirmation by entry."
+            else:
+                summary = "Level 2 pressure did not confirm in the recorded window."
+        elif entry_score is not None and entry_score >= 70 and (pre_max or 0) >= 70:
             summary = "Level 2 breakout pressure was already strong before the entry and remained strong at the entry."
         elif entry_score is not None and entry_score < 50 and (post_max or 0) >= 70:
             delay = first_strong_seconds if first_strong_seconds is not None and first_strong_seconds > 0 else None
@@ -898,8 +804,8 @@ class MoomooLevel2Service:
         else:
             summary = "The recorded Level 2 book did not show convincing bullish breakout behavior around entry."
 
-        entry_signals = list((entry_row or peak).get("signals") or [])[:5]
-        entry_cautions = list((entry_row or peak).get("cautions") or [])[:4]
+        entry_signals = list((entry_row or {}).get("signals") or [])[:5]
+        entry_cautions = list((entry_row or {}).get("cautions") or [])[:4]
 
         return {
             "available": True,
@@ -908,7 +814,9 @@ class MoomooLevel2Service:
             "window_before_seconds": before_seconds,
             "window_after_seconds": after_seconds,
             "score_at_entry": round(entry_score, 1) if entry_score is not None else None,
-            "state_at_entry": self._record_state_label(entry_score),
+            "pressure_version": 2 if version2 else 1,
+            "confirmed_at_entry": confirmed(entry_row) if entry_row else None,
+            "state_at_entry": (entry_row or {}).get("label") or self._record_state_label(entry_score),
             "pre_entry_max_score": round(pre_max, 1) if pre_max is not None else None,
             "post_entry_max_score": round(post_max, 1) if post_max is not None else None,
             "peak_score": round(peak_score, 1),
@@ -1083,14 +991,24 @@ class MoomooLevel2Service:
                 self._books.pop(normalized, None)
                 self._versions.pop(normalized, None)
                 self._history.pop(normalized, None)
-                self._trades.pop(normalized, None)
+                self._pressure.pop(normalized, None)
+                self._last_persist_at.pop(normalized, None)
                 self._ticker_errors.pop(normalized, None)
 
     def get_snapshot(self, symbol: str) -> Optional[Dict[str, Any]]:
         normalized, _ = _normalize_symbol(symbol)
         with self._lock:
             book = self._books.get(normalized)
-            return dict(book) if book is not None else None
+            if book is None:
+                return None
+            age = time.time() - book["received_at"]
+            if 0 <= age <= MAX_GAP:
+                return dict(book, pressure_valid_ms=int((MAX_GAP - age) * 1000))
+            # A reconnect can receive a cached quote before the first fresh push.
+            stale = dict(book["breakout"], ready=False, confirmed=False, label="STALE",
+                         score=0, signals=[], cautions=[], event="", qualifying_seconds=None,
+                         below_seconds=None, windows={}, coach={"summary": "Waiting for a fresh quote."})
+            return dict(book, breakout=stale, pressure_valid_ms=0)
 
     def get_version(self, symbol: str) -> int:
         normalized, _ = _normalize_symbol(symbol)
@@ -1107,7 +1025,8 @@ class MoomooLevel2Service:
             self._versions.clear()
             self._subscriptions.clear()
             self._history.clear()
-            self._trades.clear()
+            self._pressure.clear()
+            self._last_persist_at.clear()
             self._research_symbols.clear()
         if ctx is not None:
             try:
