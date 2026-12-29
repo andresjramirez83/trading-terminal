@@ -1,6 +1,7 @@
 import CollapsibleCard from "../CollapsibleCard";
 import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 import AccountWidget from "./AccountWidget";
+import { formatTickPrice } from "../../../../../trading/pricing/TickSizeManager";
 import QuickOrderWidget from "./QuickOrderWidget";
 import CurrentPositionWidget from "./CurrentPositionWidget";
 import OrdersCenterWidget from "./OrdersCenterWidget";
@@ -241,7 +242,7 @@ export default function TradingWorkspacePanel({
         <div className="vr-price-box" style={styles.priceBox}>
           <div className="vr-kicker" style={styles.priceLabel}>Last</div>
           <div className="vr-price" style={styles.price}>
-            {safePrice > 0 ? `$${safePrice.toFixed(2)}` : "—"}
+            {safePrice > 0 ? `$${formatTickPrice(safePrice)}` : "—"}
           </div>
         </div>
       </div>
@@ -413,6 +414,8 @@ export default function TradingWorkspacePanel({
           {activeTab === "quick" && (
             <QuickOrderWidget
               order={store.quickOrder}
+              mode={store.executionMode}
+              notice={store.quickNotice}
               currentPrice={safePrice}
               onChange={store.updateQuickOrder}
               onSubmit={store.submitQuickOrder}

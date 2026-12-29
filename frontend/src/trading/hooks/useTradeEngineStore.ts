@@ -1,6 +1,7 @@
 // src/trading/hooks/useTradeEngineStore.ts
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatTickPrice } from "../pricing/TickSizeManager";
 import { getSharedTradeEngine } from "../engine/TradeEngineRuntime";
 import type { TradeDirection, TradeObject } from "../engine/TradeTypes";
 import { getSharedExecutionGateway } from "../execution/ExecutionGateway";
@@ -402,6 +403,57 @@ function findPositionForSymbol(
   );
 }
 
+// Keep the last quick order reply separate from normal account polling.
+type QuickNotice = {
+  state: "sending" | "reported" | "error" | "unknown";
+  text: string;
+};
+
+function quickReply(result: { ok: boolean; error?: string; order?: any }, practice: boolean): QuickNotice {
+  const raw = String(result.error ?? "").trim();
+  const status = String(result.order?.status ?? "").toLowerCase();
+  const id = String(result.order?.id ?? result.order?.order_id ?? result.order?.orderId ?? "").trim();
+  if (status === "rejected") {
+    const reason = result.order?.reject_reason ?? "Check the order details.";
+    return { state: "error", text: "Rejected. " + String(reason).slice(0, 240) };
+  }
+  if (result.ok && (id || practice)) {
+    const state = status.replace(/_/g, " ") || (practice ? "a simulated order" : "an order ID");
+    const reference = id ? " · " + id.slice(-8) : "";
+    return {
+      state: "reported",
+      text: (practice ? "Practice" : "Alpaca") + " reported " + state + reference + ". Check Orders for updates.",
+    };
+  }
+
+  // FastAPI wraps upstream Alpaca client errors in a 502 response.
+  let detail = raw;
+  const failed = raw.match(/^Request failed: (\d+)\s+([\s\S]*)$/i);
+  if (failed) {
+    try {
+      const parsed = JSON.parse(failed[2]);
+      detail = String(parsed?.detail ?? parsed?.message ?? "");
+    } catch {
+      detail = "";
+    }
+  }
+  const alpaca = detail.match(/Alpaca API error \((4\d\d)\):\s*(.*)/i);
+  const reason = alpaca?.[2]?.match(/['"]message['"]:\s*['"](.+?)['"](?:\s*[,}]|$)/)?.[1];
+  const code = alpaca?.[1] ?? failed?.[1];
+  if (code && /^4\d\d$/.test(code) && code !== "408" && !/time[ -]?out|timed out/i.test(detail)) {
+    const message = reason || alpaca?.[2] || detail || "Check the trading session and order details.";
+    return { state: "error", text: "Order refused (" + code + "). " + message.slice(0, 300) };
+  }
+  if (/^(Symbol is required|Estimated shares|Limit price|Standalone stop|Bracket order needs|For (long|short) brackets)/.test(raw)) {
+    return { state: "error", text: "Not sent. " + raw.slice(0, 240) };
+  }
+  return {
+    state: "unknown",
+    text: practice ? "Check practice orders. Result unknown." :
+      "No confirmation. Check Alpaca orders, fills and positions. If uncertain, contact Alpaca before sending again.",
+  };
+}
+
 export function useTradeEngineStore(symbol: string, currentPrice: number) {
   const safeSymbol = (symbol || "—").trim().toUpperCase();
   const tradeEngine = getSharedTradeEngine();
@@ -422,6 +474,8 @@ export function useTradeEngineStore(symbol: string, currentPrice: number) {
     executionService.getMode(),
   );
 
+  const [quickNotice, setQuickNotice] = useState<QuickNotice | null>(null);
+  const quickSending = useRef(false);
   const [quickOrder, setQuickOrder] = useState<QuickOrderState>({
     symbol: safeSymbol,
     side: "buy",
@@ -1126,7 +1180,12 @@ export function useTradeEngineStore(symbol: string, currentPrice: number) {
 
   const submitQuickOrder = useCallback(
     async (estimatedShares: number) => {
-      if (estimatedShares <= 0) return;
+      if (estimatedShares <= 0 || quickSending.current) return;
+      const mode = executionService.getMode();
+      if (executionMode !== mode) {
+        setQuickNotice({ state: "error", text: "Not sent. Trading mode changed. Review this ticket." });
+        return;
+      }
 
       const estimate = calculateQuickOrderEstimate(
         {
@@ -1140,18 +1199,27 @@ export function useTradeEngineStore(symbol: string, currentPrice: number) {
         currentPrice,
       );
 
-      await executionService.submitQuickOrder(
-        {
-          ...quickOrder,
-          symbol: safeSymbol,
-        },
-        {
-          ...estimate,
-          estimatedShares,
-        },
-      );
+      const clock = new Date().toLocaleTimeString("en-US", {
+        timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+      });
+      const price = quickOrder.orderType === "limit" ? " @ $" + formatTickPrice(quickOrder.limitPrice) : " market";
+      const ticket = [clock, "PT", mode.toUpperCase(), safeSymbol, quickOrder.side.toUpperCase(), estimatedShares].join(" ") + price;
+      const report = (value: QuickNotice) => setQuickNotice({ ...value, text: ticket + " · " + value.text });
+      quickSending.current = true;
+      report({ state: "sending", text: "Sending order…" });
+      try {
+        const result = await executionService.submitQuickOrder(
+          { ...quickOrder, symbol: safeSymbol },
+          { ...estimate, estimatedShares },
+        );
+        report(quickReply(result, mode === "practice"));
+      } catch {
+        report(quickReply({ ok: false }, mode === "practice"));
+      } finally {
+        quickSending.current = false;
+      }
     },
-    [currentPrice, executionService, quickOrder, safeSymbol],
+    [currentPrice, executionMode, executionService, quickOrder, safeSymbol],
   );
 
   const submitTradePlan = useCallback(async () => {
@@ -1579,6 +1647,7 @@ export function useTradeEngineStore(symbol: string, currentPrice: number) {
       submitTradePlan,
 
       quickOrder: { ...quickOrder, symbol: safeSymbol },
+      quickNotice,
       updateQuickOrder,
       submitQuickOrder,
 
@@ -1655,6 +1724,7 @@ export function useTradeEngineStore(symbol: string, currentPrice: number) {
       positionProtectionOwner,
       positionStage,
       quickOrder,
+      quickNotice,
       refreshTradingData,
       safeSymbol,
       selectedTrade,

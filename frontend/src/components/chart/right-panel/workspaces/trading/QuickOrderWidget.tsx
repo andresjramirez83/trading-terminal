@@ -1,4 +1,5 @@
 import { calculateQuickOrderEstimate } from "./OrderCalculator";
+import { formatTickPrice, roundToTick } from "../../../../../trading/pricing/TickSizeManager";
 import TradingNumberInput from "./TradingNumberInput";
 import type { OrderType, QuickOrderState } from "./TradingTypes";
 
@@ -6,6 +7,8 @@ type QuickOrderWidgetProps = {
   order: QuickOrderState;
   currentPrice: number;
   onChange: (patch: Partial<QuickOrderState>) => void;
+  mode?: "live" | "paper" | "practice";
+  notice?: { state: "sending" | "reported" | "error" | "unknown"; text: string } | null;
   onSubmit: (estimatedShares: number) => void | Promise<void>;
 };
 
@@ -15,6 +18,21 @@ function money(value: number): string {
     currency: "USD",
     maximumFractionDigits: 2,
   });
+}
+
+function limitStopWarning(order: QuickOrderState): string | null {
+  if (order.orderType !== "limit" || !order.bracketEnabled || !(order.bracketStop > 0) || !(order.limitPrice > 0)) {
+    return null;
+  }
+  // Compare actual submission ticks in integer $0.0001 units so exactly one cent passes.
+  const entry = Math.round(roundToTick(order.limitPrice) * 10000);
+  const stop = Math.round(roundToTick(order.bracketStop) * 10000);
+  const buy = order.side === "buy";
+  const gap = buy ? entry - stop : stop - entry;
+  if (gap >= 100) return null;
+  const side = buy ? "below" : "above";
+  const issue = gap >= 0 ? "Stop gap $" + (gap / 10000).toFixed(4) + "." : "Stop is on the wrong side.";
+  return issue + " Alpaca requires the stop at least $0.01 " + side + " the limit and also checks the market price.";
 }
 
 function getSubmitWarning(order: QuickOrderState, currentPrice: number, estimatedShares: number): string | null {
@@ -33,11 +51,16 @@ export default function QuickOrderWidget({
   currentPrice,
   onChange,
   onSubmit,
+  mode,
+  notice,
 }: QuickOrderWidgetProps) {
   const estimate = calculateQuickOrderEstimate(order, currentPrice);
   const isBuy = order.side === "buy";
-  const warning = getSubmitWarning(order, currentPrice, estimate.estimatedShares);
-  const canSubmit = !warning;
+  const warning = getSubmitWarning(order, currentPrice, estimate.estimatedShares)
+    ?? (mode === "live" || mode === "paper" ? limitStopWarning(order) : null);
+  const sending = notice?.state === "sending";
+  const canSubmit = !warning && !sending;
+  const modeName = mode === "live" ? "Live " : mode === "paper" ? "Paper " : mode === "practice" ? "Practice " : "";
 
   async function handleSubmit() {
     console.log("[QuickOrderWidget] submit clicked", {
@@ -109,7 +132,7 @@ export default function QuickOrderWidget({
 
       <div className="vr-price-strip" style={styles.priceStrip}>
         <span>Last Price</span>
-        <strong>{currentPrice > 0 ? money(currentPrice) : "—"}</strong>
+        <strong>{currentPrice > 0 ? "$" + formatTickPrice(currentPrice) : "—"}</strong>
       </div>
 
       <div className="vr-segments" style={styles.tabs}>
@@ -230,7 +253,23 @@ export default function QuickOrderWidget({
         <Stat label="R Multiple" value={`${estimate.rMultiple.toFixed(2)}R`} />
       </div>
 
-      {warning && <div style={styles.warning}>{warning}</div>}
+      {order.orderType === "limit" && order.limitPrice > 0 && (
+        <div className="vr-price-strip" style={{ ...styles.priceStrip, marginTop: 8 }}>
+          <span>Limit entry</span>
+          <strong>{"$" + formatTickPrice(order.limitPrice)}</strong>
+        </div>
+      )}
+      {warning && <div role="alert" style={styles.warning}>{warning}</div>}
+      {notice && (
+        <div role="status" aria-live="polite" style={{
+          ...styles.warning, lineHeight: 1.45, overflowWrap: "anywhere",
+          ...(notice.state === "reported" || sending
+            ? { background: "#13283d", borderColor: "#345372", color: "#d2e9ff" } : {}),
+        }}>
+          <div style={{ fontWeight: 500, marginBottom: 3 }}>{sending ? "Sending" : "Last submission"}</div>
+          {notice.text}
+        </div>
+      )}
 
       <button
         type="button"
@@ -241,17 +280,19 @@ export default function QuickOrderWidget({
           event.stopPropagation();
           void handleSubmit();
         }}
+        disabled={!canSubmit}
+        aria-busy={sending}
         className="vr-submit" data-side={isBuy ? "buy" : "sell"}
         style={{
           ...styles.submit,
           opacity: canSubmit ? 1 : 0.65,
-          cursor: "pointer",
+          cursor: canSubmit ? "pointer" : "not-allowed",
           background: isBuy
             ? "linear-gradient(135deg, #16a34a, #22c55e)"
             : "linear-gradient(135deg, #dc2626, #ef4444)",
         }}
       >
-        Send Live {isBuy ? "Buy" : "Sell"} Order · {estimate.estimatedShares} Shares
+        {sending ? "Sending…" : "Send " + modeName + (isBuy ? "Buy" : "Sell") + " Order · " + estimate.estimatedShares + " Shares"}
       </button>
 
       <div style={styles.footer}>
