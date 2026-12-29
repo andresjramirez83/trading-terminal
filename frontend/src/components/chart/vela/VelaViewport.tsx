@@ -9,7 +9,8 @@ const JUNS_TRACE_PINE = "\n// JUNS diagnostic only. These values observe the con
 const junsTraceEnabled=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)==="JUNS"&&["1","1m","1min"].includes(String(tf).toLowerCase())&&new URLSearchParams(window.location.search).get("traceJuns")==="1";
 
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
-import { VelaFeed, type VelaBar } from "./VelaFeed";
+import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
+import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 import { fetchBars } from "../../../services/api";
 import type { ChartAlertDraft } from "../ChartAlertDialog";
@@ -178,6 +179,7 @@ type SessionSettings = ChartSettings["sessionBands"] & {
   labels?: boolean;
   levels?: boolean;
   sweeps?: boolean;
+  significantSweeps?: boolean;
   closed?: boolean;
   asia?: boolean;
   london?: boolean;
@@ -291,7 +293,7 @@ function makeSessionPaint(bars:readonly VelaBar[],tf:string,settings:SessionSett
   }
   return times.length ? {times,segments,settings} : null;
 }
-function sessionBandShapes(c:any,paint:SessionPaint|null|undefined):any[] {
+function sessionBandShapes(c:any,paint:SessionPaint|null|undefined,events:readonly Sweep[]=[]):any[] {
   if(!paint?.settings.enabled) return [];
   const width=Number(c.width), height=Number(c.height??c.view?.height);
   if(!Number.isFinite(width) || !Number.isFinite(height) || width<=0 || height<=0) return [];
@@ -352,7 +354,8 @@ function sessionBandShapes(c:any,paint:SessionPaint|null|undefined):any[] {
         const label=room>full.length*6.4+12?full:(z.approx?"~":"")+code;
         if(room>label.length*6.4+10) caption(x1+label.length*3.2+6,y+(high?-9:9),label,textColor);
       }
-      if(s.sweeps!==false && swept!==undefined && finish>=0 && finish<=width) {
+      if(s.sweeps!==false && swept!==undefined && finish>=0 && finish<=width &&
+         !events.some(e=>e.time===swept && e.hits.some(h=>h.label===code && h.price===price))) {
         const sign=high?-1:1;
         const ink=high?"#fda4af":"#6ee7b7";
         out.push({kind:"line",from:[finish,y-4],to:[finish,y+4],stroke:{color:ink,width:2},hit:false,front:true});
@@ -370,8 +373,10 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null},shapes:(c:any)=>{
-   const out:any[]=sessionBandShapes(c,c.props.sessionBands);
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null,significantSweeps:[]},shapes:(c:any)=>{
+   const events:Sweep[]=c.props.significantSweeps??[];
+   const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
+   out.push(...sweepShapes(c,events));
    const items=c.props.items as PaintItem[]|undefined;
    if(!items)return out;
    for(const item of items){
@@ -407,7 +412,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  const [toolsOpen,setToolsOpen]=useState(false);
  const [settingsOpen,setSettingsOpen]=useState(false);
  const sessionOptions:SessionSettings=chartSettings.sessionBands;
- const sessionSettingsRef=useRef(chartSettings.sessionBands);
+ const [sweepRows,setSweepRows]=useState<Sweep[]>([]);
+ const sessionSettingsRef=useRef<SessionSettings>(chartSettings.sessionBands);
  const sessionRefreshRef=useRef<(()=>void)|null>(null);
  const updateSessionSettings=(patch:Partial<SessionSettings>)=>onChartSettingsChange({...chartSettings,sessionBands:{...chartSettings.sessionBands,...patch}});
  useEffect(()=>{sessionSettingsRef.current=chartSettings.sessionBands;sessionRefreshRef.current?.();},[chartSettings.sessionBands]);
@@ -459,6 +465,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
     };
    let sessionPaint:SessionPaint|null=null,sessionTail:number|undefined,sessionFirst:number|undefined,sessionCount=-1,sessionConfig:SessionSettings|undefined;
    let sessionHigh:number|undefined,sessionLow:number|undefined;
+   let readSweeps:ReturnType<typeof prepareSweeps>|undefined, sweepVersion=-1;
+   let significantSweeps:Sweep[]=[], traded=false;
+   setSweepRows([]);
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
    let pineHandle:any=null, csmaHandle:any=null, luxStructureHandle:any=null, pineEngineReady=false, pineRunning=false;
    let luxStructureAttempted=false;
@@ -662,13 +671,27 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        // Include available lead-in bars for the previous range. Never add candles to the chart.
        const sessionBars=bars.slice(-1500), lastSessionBar=sessionBars.at(-1);
        const tail=lastSessionBar?.time,head=sessionBars[0]?.time,config=sessionSettingsRef.current;
-       if(sessionConfig!==config || sessionTail!==tail || sessionFirst!==head || sessionCount!==sessionBars.length ||
-          sessionHigh!==lastSessionBar?.high || sessionLow!==lastSessionBar?.low) {
+       const context=feed.context(symbol,timeframe);
+       const reset=sessionTail!==tail || sessionFirst!==head || sessionCount!==sessionBars.length;
+       const wick=reset || sessionHigh!==lastSessionBar?.high || sessionLow!==lastSessionBar?.low ||
+         traded!==!!lastSessionBar?.volume;
+       if(sessionConfig!==config || wick || sweepVersion!==context.version) {
+         if(config.significantSweeps!==false && lastSessionBar) {
+           if(reset || !readSweeps || sweepVersion!==context.version) {
+             readSweeps=prepareSweeps(sessionBars,Number(velaInterval(timeframe)),context.data,sessionStamp);
+           }
+           const next=readSweeps(lastSessionBar);
+           if(next!==significantSweeps) {significantSweeps=next;setSweepRows(next);}
+         } else if(readSweeps) {
+           readSweeps=undefined; significantSweeps=[]; setSweepRows([]);
+         }
+         traded=!!lastSessionBar?.volume;
+         sweepVersion=context.version;
          sessionPaint=makeSessionPaint(sessionBars,timeframe,config);
          sessionConfig=config; sessionTail=tail; sessionFirst=head; sessionCount=sessionBars.length;
          sessionHigh=lastSessionBar?.high; sessionLow=lastSessionBar?.low;
        }
-       const overlayProps={items:latest,sessionBands:sessionPaint};
+       const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
        overlayId=existing?.id;
        if(!overlayId){
@@ -762,7 +785,10 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      const bars=data.map(b=>({...b,time:b.time/1000 as CleanBar["time"]}));
      // The original LuxAlgo Pine indicator is the only visible market structure overlay in Vela.
      // Adaline custom studies still use their existing port pending a validated Pine event bridge.
-     worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:context.data});
+     // The extra reference bars are only needed on the chart thread.
+     const studyContext:VelaStudyContext={...context.data};
+     delete studyContext.historicalSourceBars;
+     worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
    };
    const handles=new Map<string,any>();
@@ -926,14 +952,15 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
            const mode=chart.renderer?.get?.("autoScale");if(typeof mode==="boolean")autoPriceRef.current=mode;
          }catch{}
          persist();setRevision(x=>x+1);
-       }else{if(sessionSettingsRef.current.enabled && kind==="bar"){
+       }else{if(kind==="context" && sessionSettingsRef.current.significantSweeps!==false) paint();
+       if(kind==="bar" && (sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)){
          const lastBar=feed.snapshot(symbol,timeframe).at(-1);
-         if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow)) paint();
+         if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow || !!lastBar.volume!==traded)) paint();
        }run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
        worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
-       report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(sessionSettingsRef.current.enabled)paint();run();
+       report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)paint();run();
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
    };
    void boot();
@@ -949,9 +976,13 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      {settingsOpen&&<section aria-label="Vela chart settings" onKeyDown={e=>{e.stopPropagation();if(e.key==="Escape")setSettingsOpen(false);}} onKeyUp={e=>e.stopPropagation()} style={{position:"absolute",top:34,left:0,width:254,maxHeight:"65vh",overflowY:"auto",padding:12,display:"flex",flexDirection:"column",gap:9,background:"#1b2028",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008",fontSize:12,zIndex:25}}>
        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}><strong>Chart Settings</strong><button type="button" onClick={()=>setSettingsOpen(false)} style={buttonStyle} aria-label="Close settings">Close</button></div>
        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-         <strong style={{fontSize:11,color:"#cbd5e1"}}>SESSION BANDS</strong>
+         <strong style={{fontSize:11,color:"#cbd5e1"}}>SESSIONS &amp; SWEEPS</strong>
          <span style={{color:"#94a3b8",fontSize:11}}>Pacific · AM/PM</span>
        </div>
+       <label style={{display:"flex",alignItems:"center",gap:6}}>
+         <input type="checkbox" checked={sessionOptions.significantSweeps!==false} onChange={e=>updateSessionSettings({significantSweeps:e.target.checked})}/>
+         Significant sweeps and left list
+       </label>
        <label style={{display:"flex",alignItems:"center",gap:6}}>
          <input type="checkbox" checked={sessionOptions.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>
          Show session bands
@@ -1016,7 +1047,17 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        <button type="button" onClick={()=>menuAction("reset-view")} style={buttonStyle}>Fit all loaded candles</button>
      </div>}
    </div>
-   <div ref={host} data-adaline-vela-plot="true" style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}/>
+   <div style={{flex:1,minHeight:0,minWidth:0,position:"relative",overflow:"hidden"}}>
+     <div ref={host} data-adaline-vela-plot="true" style={{position:"absolute",inset:0,overflow:"hidden"}}/>
+     {orderChart && sessionOptions.significantSweeps!==false && <SweepList events={sweepRows} locate={time=>{
+       const bars=feed.snapshot(symbol,timeframe).slice(-1000);
+       const i=bars.findIndex(b=>b.time===time);
+       if(i<0 || bars.length<2) return;
+       const left=Math.max(0,Math.min(i-40,bars.length-81));
+       const right=Math.min(bars.length-1,left+80);
+       orderChart.setVisibleRange?.({from:bars[left]!.time,to:bars[right]!.time});
+     }}/>}
+   </div>
    {orderChart&&<VelaOrdersPanel chart={orderChart} symbol={symbol} timeframe={timeframe} feed={feed} port={orders}/>}
    {pineOpen&&<section aria-label="Pine Editor" onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()} style={{display:"flex",flexDirection:"column",gap:6,height:"min(300px, 40%)",flexShrink:0,minHeight:130,padding:8,background:"#171c24",borderTop:"1px solid #48515e",color:"#e2e8f0"}}>
      <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>

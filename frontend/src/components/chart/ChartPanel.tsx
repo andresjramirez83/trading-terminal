@@ -2556,7 +2556,12 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
                 const fifteen=histories.find(h=>h.timeframe==="15m"&&!h.error);
                 const historicalRanges=hourly&&fifteen?detectHistoricalRanges(hourly.bars.map(x=>x.bar),fifteen.bars.map(x=>x.bar),asOf):[];
                 engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones,historicalRanges);
-                velaFeed.updateContext(symbol,timeframe,{levels,historicalBattleZones,historicalRanges});
+                velaFeed.updateContext(symbol,timeframe,{levels,historicalBattleZones,historicalRanges,
+                  historicalSourceBars:{
+                    "1H":hourly?.bars.map(item=>item.bar)??[],
+                    "4H":histories.find(h=>h.timeframe==="4h"&&!h.error)?.bars.map(item=>item.bar)??[]
+                  }
+                });
                 commitChartState(engine,"liquidity-context-refreshed");
               }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
             };
