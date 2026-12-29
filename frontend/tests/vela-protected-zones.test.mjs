@@ -1,0 +1,227 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { PineTS } from 'pinets'
+import { LUXALGO_STRUCTURE_SOURCE } from '../src/components/chart/vela/LuxAlgoStructureSource.ts'
+import { PROTECTED_STRUCTURE_SOURCE } from '../src/components/chart/vela/ProtectedStructureSource.ts'
+
+// Inject deterministic pivots and break alerts at the boundary between the two
+// studies. Use the real protected-zone Pine code and PineTS drawing objects.
+const inputStudy = `//@version=6
+indicator("Zone replay", overlay=true, max_boxes_count=500)
+BULLISH = 1
+BEARISH = -1
+swingsLengthInput = 50
+type pivot
+    float currentLevel = na
+    float lastLevel = na
+    int barTime = na
+type trend
+    int bias = 0
+type alerts
+    bool internalBullishCHoCH = false
+    bool internalBearishCHoCH = false
+    bool internalBullishBOS = false
+    bool internalBearishBOS = false
+    bool swingBullishCHoCH = false
+    bool swingBearishCHoCH = false
+    bool swingBullishBOS = false
+    bool swingBearishBOS = false
+var pivot internalLow = pivot.new()
+var pivot internalHigh = pivot.new()
+var pivot swingLow = pivot.new()
+var pivot swingHigh = pivot.new()
+var trend swingTrend = trend.new()
+alerts currentAlerts = alerts.new()
+`
+
+function bars(rows) {
+  return rows.map(([low, high, close], index) => {
+    const openTime = 1700000000000 + index * 300000
+    return { openTime, closeTime: openTime + 300000 - 1,
+      low, high, open: close, close, volume: 100 }
+  })
+}
+
+async function replay(rows, events, source = PROTECTED_STRUCTURE_SOURCE) {
+  const engine = new PineTS(bars(rows), 'TEST', '5')
+  const result = await engine.run(inputStudy + events + '\n' + source + '\nplot(adzZones.size(), title="zones")\n')
+  return {
+    counts: result.plots.zones.data.map(v => v.value),
+    boxes: result.plots.__boxes__.data[0].value.filter(b => !b._deleted),
+  }
+}
+
+const highSetup = `
+if bar_index == 0
+    internalHigh.currentLevel := 0.157
+    internalHigh.barTime := time
+    internalLow.currentLevel := 0.140
+    internalLow.barTime := time
+currentAlerts.internalBearishCHoCH := bar_index == 3
+currentAlerts.internalBearishBOS := bar_index == 4
+`
+
+const high = 'Internal Protected High (IPH)'
+const low = 'Internal Protected Low (IPL)'
+const majorLow = 'Protected Low Zone (PL)'
+const wick = [[.145,.157,.15], [.15,.164,.156], [.144,.161,.15], [.13,.155,.135], [.11,.13,.12]]
+
+function summary(result) {
+  return result.boxes.map(b => [b.text, b.bottom, b.top])
+}
+
+test('a breakout followed by a reversal cannot turn the whole rally into an IPH', async () => {
+  const rally = [[.145,.157,.15], [.15,.27,.25], [.23,.6569,.58], [.13,.59,.135], [.11,.13,.12]]
+  assert.deepEqual((await replay(rally, highSetup)).counts, [0,0,0,0,0])
+  // Isolate the first close, with no later higher wick.
+  assert.deepEqual(summary(await replay(wick.with(1, [.15,.164,.16]), highSetup)), [])
+})
+
+test('a rejected high waits for CHoCH and later BOS and keeps the original wick', async () => {
+  const result = await replay(wick, highSetup)
+  assert.deepEqual(result.counts, [0,0,0,0,1])
+  assert.deepEqual(summary(result), [[high,.157,.164]])
+  assert.equal(result.boxes[0].left, bars(wick)[1].openTime)
+  assert.deepEqual(summary(await replay(wick, highSetup.replace('bar_index == 3','false'))), [])
+})
+
+test('a deeper pending wick or a close through the reference cancels the setup', async () => {
+  for (const second of [[.144,.17,.15], [.144,.163,.162]]) {
+    assert.deepEqual(summary(await replay(wick.with(2, second), highSetup)), [])
+  }
+})
+
+test('a breakdown cannot become an IPL, a reclaimed sweep can', async () => {
+  const events = highSetup.replaceAll('internalBearish', 'internalBullish')
+  const dip = [[.14,.157,.15], [.133,.15,.142], [.134,.155,.15], [.15,.168,.16], [.158,.19,.18]]
+  assert.deepEqual(summary(await replay(dip, events)), [[low,.133,.14]])
+  assert.deepEqual(summary(await replay(dip.with(1, [.133,.15,.135]), events)), [])
+  assert.deepEqual(summary(await replay(dip.with(2, [.115,.155,.15]), events)), [])
+})
+
+test('one- and two-bar pivots cannot reintroduce a rejected internal breakout', async () => {
+  const events = `
+if bar_index == 0
+    internalLow.currentLevel := 0.12
+    internalLow.barTime := time
+currentAlerts.internalBearishCHoCH := bar_index == 0
+currentAlerts.internalBearishBOS := bar_index == 7
+`
+  const pullback = [[.13,.145,.14], [.14,.15,.145], [.14,.157,.15], [.14,.15,.145],
+    [.14,.149,.145], [.15,.164,.156], [.14,.155,.15], [.105,.13,.11]]
+  for (const disable of ['adzShowShort', 'adzShowOneBar']) {
+    const source = PROTECTED_STRUCTURE_SOURCE.replace(disable + ' = input.bool(true', disable + ' = input.bool(false')
+    assert.deepEqual(summary(await replay(pullback, events, source)), [[high,.157,.164]])
+    assert.deepEqual(summary(await replay(pullback.with(5,[.15,.164,.16]), events, source)), [])
+    assert.deepEqual(summary(await replay(pullback.with(6,[.14,.27,.15]), events, source)), [])
+  }
+})
+
+test('a close under the swept low disqualifies a post-BOS IPL even with relaxed sweep settings', async () => {
+  const source = PROTECTED_STRUCTURE_SOURCE
+    .replace('adzSwFilter = input.string("Major or internal"', 'adzSwFilter = input.string("None"')
+    .replace('adzSwReclaim = input.bool(true', 'adzSwReclaim = input.bool(false')
+  const events = `
+if bar_index == 0
+    internalHigh.currentLevel := 9
+    internalHigh.barTime := time
+currentAlerts.internalBullishBOS := bar_index == 1
+`
+  const move = [[7,9,8], [10,13,12], [9,12,11], [11,15,14]]
+  assert.deepEqual(summary(await replay(move, events, source)), [[low,9,10]])
+  assert.deepEqual(summary(await replay(move.with(2,[9,12,9.5]), events, source)), [])
+})
+
+test('native major sweep handling stays independent', async () => {
+  const events = highSetup.replaceAll('internal', 'swing')
+  const result = await replay(wick.with(1,[.15,.164,.16]).with(2,[.15,.171,.16]), events)
+  assert.deepEqual(summary(result), [['Protected High Zone (PH)',.157,.171]])
+})
+
+// Isolate selection from pivot timing. Feed confirmations at the normal
+// creation boundary, before promotion and rendering on each closed bar.
+const seed = `
+if bar_index == 1
+    adzCreate(true, 8.0, 7.0, time[1] - 300000, 3, true)
+    adzCreate(true, 10.0, 9.0, time[1], 2, false)
+if bar_index == 2
+    adzCreate(false, 13.0, 14.0, time[1], 2, false)
+`
+function seeded(conditions = seed, source = PROTECTED_STRUCTURE_SOURCE) {
+  const point = 'adzAutoPromote = input.bool'
+  assert.ok(source.includes(point))
+  return source.replace(point, conditions + '\n' + point)
+}
+const sequence = [
+  [9, 12, 11], [11, 14, 12], [9.5, 12, 11], // Defended low outranks the new high
+  [11, 13.5, 13.1], // Inside high, no rejection yet
+  [11, 14, 12], // High holds on an equal touch of the extreme
+  [10.5, 14.1, 12], // High breached, restore intact low
+  [8.8, 12, 11], // Low breached, leave major only
+]
+
+test('show one internal across both sides, switch only on a hold or breach, retain major', async () => {
+  const source = seeded()
+  const expected = [low, low, low, high, low, null]
+  for (let end = 2; end <= sequence.length; end++) {
+    const result = await replay(sequence.slice(0, end), '', source)
+    const internal = expected[end - 2]
+    assert.deepEqual(result.boxes.map(b => b.text), internal ? [majorLow, internal] : [majorLow])
+    assert.equal(result.counts.at(-1), [2,3,3,3,2,1][end - 2])
+  }
+})
+
+test('use newest confirmation before a retest, and allow promotion of a hidden zone', async () => {
+  const rows = sequence.slice(0,3).with(2,[11,12,11])
+  const result = await replay(rows, '', seeded())
+  assert.deepEqual(summary(result), [[majorLow,7,8], [high,13,14]])
+  const promote = seed + `
+if bar_index == 3
+    adzPromote(true, time[3] - 1, 9.0)
+`
+  const upgraded = await replay([...rows, [11,12,11]], '', seeded(promote))
+  assert.deepEqual(summary(upgraded), [[majorLow,7,8], [high,13,14], [majorLow,9,10]])
+})
+
+test('opt-out restores all boxes and history, hiding internals still leaves majors', async () => {
+  const all = seeded().replace('adzFocus = input.bool(true','adzFocus = input.bool(false')
+  const history = await replay(sequence, '', all)
+  assert.deepEqual(history.boxes.map(b => b.text), [majorLow, low, high])
+  assert.equal(history.counts.at(-1), 1)
+  const hidden = seeded().replace('adzShowInternal = input.bool(true','adzShowInternal = input.bool(false')
+  assert.deepEqual(summary(await replay(sequence.slice(0,4), '', hidden)), [[majorLow,7,8]])
+})
+
+test('full native study keeps exactly one visible internal when multiple survive', async () => {
+  // A deterministic price path with no injected pivots or structure events.
+  let seed = 42
+  function random() {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  let price = 10
+  const data = Array.from({length: 1000}, (_, i) => {
+    const open = price
+    price += (random() - .5) * .5
+    const openTime = 1700000000000 + i * 3600000
+    return {openTime, closeTime: openTime + 3599999, open, close: price,
+      high: Math.max(open,price) + random() * .3,
+      low: Math.min(open,price) - random() * .3, volume: 15}
+  })
+  const engine = new PineTS(data, 'TEST', '60')
+  const result = await engine.run(LUXALGO_STRUCTURE_SOURCE + PROTECTED_STRUCTURE_SOURCE + `
+int internalCount = 0
+int shownCount = 0
+for zone in adzZones
+    if not zone.major
+        internalCount += 1
+        if not na(zone.drawing)
+            shownCount += 1
+plot(internalCount, title="tracked")
+plot(shownCount, title="visible")
+`)
+  const counts = result.plots.tracked.data.map(v => v.value)
+  assert.equal(counts.length, data.length)
+  assert.ok(counts.some(count => count > 1))
+  assert.deepEqual(result.plots.visible.data.map(v => v.value), counts.map(n => Math.min(n, 1)))
+})
