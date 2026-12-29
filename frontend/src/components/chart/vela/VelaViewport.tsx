@@ -172,64 +172,198 @@ function installAdalineBoxZoom(host:HTMLElement,chart:any,report:(message:string
   return ()=>{dead=true;clear();try{off?.();}catch{}window.removeEventListener("pointermove",move,true);window.removeEventListener("pointerdown",down,true);window.removeEventListener("pointerup",up,true);window.removeEventListener("mousedown",compat,true);window.removeEventListener("mouseup",compat,true);window.removeEventListener("click",compat,true);window.removeEventListener("pointercancel",cancel,true);window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key,true);window.removeEventListener("wheel",wheel,true);};
 }
 
-// Session bands use the same saved ChartPanel preferences as the legacy renderer.
-type SessionKey = "premarket" | "regular" | "afterHours" | "closed";
-type SessionSettings = ChartSettings["sessionBands"];
-const SESSION_COLORS = {premarket:"#3b82f6", regular:"#94a3b8", afterHours:"#a855f7", closed:"#c0c0c0"} as const;
-const SESSION_COLOR_KEYS = {premarket:"premarketColor", regular:"regularColor", afterHours:"afterHoursColor", closed:"closedColor"} as const;
-const sessionClock = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
-type SessionSegment = {key:SessionKey;day:string;first:number;last:number};
-type SessionPaint = {times:number[];segments:SessionSegment[];settings:SessionSettings};
-function sessionColor(s:SessionSettings,key:SessionKey){
- const color=s[SESSION_COLOR_KEYS[key]];
- return typeof color==="string"&&/^#[0-9a-f]{6}$/i.test(color)?color:SESSION_COLORS[key];
+// Adaline PT sessions v1. Only the chart's display uses AM/PM.
+type SessionSettings = ChartSettings["sessionBands"] & {
+  sessionMode?: "us" | "global";
+  labels?: boolean;
+  levels?: boolean;
+  sweeps?: boolean;
+  closed?: boolean;
+  asia?: boolean;
+  london?: boolean;
+  newYork?: boolean;
+  asiaColor?: string;
+  londonColor?: string;
+  newYorkColor?: string;
+};
+const sessionDefs = {
+  closed:     ["Overnight", "ON", "5:00 PM - 1:00 AM",  "#c0c0c0"],
+  premarket:  ["Premarket", "PM", "1:00 AM - 6:30 AM",  "#3b82f6"],
+  regular:    ["Regular",   "RTH","6:30 AM - 1:00 PM",  "#94a3b8"],
+  afterHours: ["After hours","AH","1:00 PM - 5:00 PM",  "#a855f7"],
+  asia:       ["Asia",      "AS", "4:00 PM - 12:00 AM", "#a855f7"],
+  london:     ["London",    "LDN","12:00 AM - 8:00 AM", "#3b82f6"],
+  newYork:    ["New York",  "NY", "8:00 AM - 4:00 PM",  "#22c55e"],
+} as const;
+type SessionKey = keyof typeof sessionDefs;
+const usKeys: readonly SessionKey[] = ["closed","premarket","regular","afterHours"];
+const globalKeys: readonly SessionKey[] = ["asia","london","newYork"];
+const sessionKeys = (s:SessionSettings) => s.sessionMode==="global" ? globalKeys : usKeys;
+const sessionColorKey = (key:SessionKey) => `${key}Color` as const;
+function sessionColor(s:SessionSettings, key:SessionKey) {
+  const value=s[sessionColorKey(key)];
+  return typeof value==="string" && /^#[0-9a-f]{6}$/i.test(value) ? value : sessionDefs[key][3];
 }
-function sessionRgba(hex:string,alpha:number){
- return `rgba(${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)},${alpha})`;
+const sessionFill = (hex:string,alpha:number) =>
+  `rgba(${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)},${alpha})`;
+const sessionShaded = (s:SessionSettings, key:SessionKey) =>
+  key==="regular" ? s.regular===true : s[key]!==false;
+const sessionClock = new Intl.DateTimeFormat("en-US", {
+  timeZone:"America/Los_Angeles", year:"numeric", month:"2-digit", day:"2-digit",
+  hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+});
+// NYSE scheduled 1 PM Eastern closes. The feed determines which bars exist.
+const shortSessions = new Set([
+  "2025-07-03","2025-11-28","2025-12-24","2026-11-27","2026-12-24",
+  "2027-11-26","2028-07-03","2028-11-24","2029-07-03","2029-11-23","2029-12-24"
+]);
+type SessionStamp = { day:number; minute:number; early:boolean };
+const sessionStamps=new Map<number,SessionStamp>();
+function sessionStamp(time:number):SessionStamp {
+  const cached=sessionStamps.get(time);
+  if(cached) return cached;
+  const v:Record<string,string>={};
+  for(const part of sessionClock.formatToParts(time)) v[part.type]=part.value;
+  const stamp={
+    day:Date.UTC(+v.year,+v.month-1,+v.day)/86400000,
+    minute:(+v.hour%24)*60 + +v.minute,
+    early:shortSessions.has([v.year,v.month,v.day].join("-"))
+  };
+  if(sessionStamps.size>=6000) sessionStamps.clear();
+  sessionStamps.set(time,stamp);
+  return stamp;
 }
-function makeSessionPaint(bars:readonly VelaBar[],tf:string,settings:SessionSettings):SessionPaint|null{
- const minutes=Number(velaInterval(tf));
- if(!settings.enabled||!Number.isFinite(minutes)||minutes<=0||minutes>=1440||!bars.length)return null;
- const times:number[]=[],segments:SessionSegment[]=[];
- for(const b of bars){
-   if(!Number.isFinite(b.time))continue;
-   const parts=sessionClock.formatToParts(new Date(b.time));
-   const part=(name:string)=>parts.find(p=>p.type===name)?.value??"";
-   const minute=(Number(part("hour"))%24)*60+Number(part("minute"));
-   const day=`${part("year")}-${part("month")}-${part("day")}`;
-   const weekend=part("weekday")==="Sat"||part("weekday")==="Sun";
-   const key:SessionKey=weekend||minute<240||minute>=1200?"closed":minute<570?"premarket":minute<960?"regular":"afterHours";
-   times.push(b.time);
-   const previous=segments.at(-1);
-   if(previous&&previous.key===key&&previous.day===day)previous.last=b.time;
-   else segments.push({key,day,first:b.time,last:b.time});
- }
- return {times,segments,settings};
+function sessionSlot(time:number,global:boolean) {
+  const {day,minute,early}=sessionStamp(time);
+  // Use consecutive wall-clock slots so midnight stays inside one overnight band.
+  if(global) {
+    const i=Math.floor(minute/480);
+    return {key:globalKeys[(i+1)%3]!,id:day*3+i,elapsed:minute%480,left:480-minute%480};
+  }
+  const close=early?600:780;
+  const i=minute<60 ? 0 : minute<390 ? 1 : minute<close ? 2 : minute<1020 ? 3 : 4;
+  const start=[-420,60,390,close,1020][i]!;
+  const end=[60,390,close,1020,1500][i]!;
+  return {key:usKeys[i%4]!,id:day*4+i,elapsed:minute-start,left:end-minute};
 }
-function sessionBandShapes(c:any,paint:SessionPaint|null|undefined):any[]{
- if(!paint||!paint.settings.enabled)return [];
- const width=Number(c.width),height=Number(c.height??c.view?.height);
- if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return [];
- const out:any[]=[], {times,segments,settings}=paint;
- let half=3;
- for(let i=1;i<times.length;i++){
-   const a=c.x(times[i-1]),b=c.x(times[i]);
-   if(Number.isFinite(a)&&Number.isFinite(b)&&b>a){half=(b-a)/2;break;}
- }
- const opacity=Number.isFinite(settings.opacity)?Math.max(0,Math.min(.25,settings.opacity)):.08;
- for(let i=0;i<segments.length;i++){
-   const seg=segments[i],a=c.x(seg.first),b=c.x(seg.last);
-   if(!Number.isFinite(a)||!Number.isFinite(b))continue;
-   const left=Math.max(0,a-half),right=Math.min(width,b+half);
-   if(right<=left)continue;
-   const enabled=seg.key==="closed"||settings[seg.key];
-   const color=sessionColor(settings,seg.key);
-   if(enabled&&opacity>0)out.push({kind:"rect",from:[left,0],to:[right,height],fill:sessionRgba(color,opacity),stroke:{color:"transparent",width:1},hit:false,front:false});
-   const boundary=a-half;
-   if(settings.separators&&i>0&&boundary>=0&&boundary<=width)out.push({kind:"line",from:[boundary,0],to:[boundary,height],stroke:{color:sessionRgba(color,Math.max(.2,opacity*2)),width:1,dash:"dashed"},hit:false,front:false});
- }
- return out;
+type SessionSegment = {
+  id:number; key:SessionKey; first:number; last:number; startOffset:number; endOffset:number;
+  high:number; low:number; highAt:number; lowAt:number; partial:boolean; approx:boolean;
+  highSweep?:number; lowSweep?:number;
+};
+type SessionPaint = { times:number[]; segments:SessionSegment[]; settings:SessionSettings };
+function makeSessionPaint(bars:readonly VelaBar[],tf:string,settings:SessionSettings):SessionPaint|null {
+  const minutes=Number(velaInterval(tf));
+  if(!settings.enabled || !Number.isFinite(minutes) || minutes<=0 || minutes>=1440 || !bars.length) return null;
+  const times:number[]=[], segments:SessionSegment[]=[];
+  const global=settings.sessionMode==="global";
+  let seg:SessionSegment|undefined, prior:SessionSegment|undefined;
+  let prevLeft=0;
+  for(const b of bars) {
+    if(![b.time,b.high,b.low].every(Number.isFinite) || b.high<b.low) continue;
+    const slot=sessionSlot(b.time,global);
+    if(!seg || seg.id!==slot.id) {
+      prior=seg && slot.id===seg.id+1 ? seg : undefined;
+      // Anchor shading to the true boundary within a continuous coarse candle.
+      // OHLC cannot be split. Assign the price range by bar open and mark it.
+      let offset=0;
+      if(prior && prevLeft<minutes && b.time-prior.last===minutes*60000 && slot.elapsed===minutes-prevLeft) {
+        offset=prevLeft/minutes-1;
+        prior.endOffset=offset;
+        prior.approx=true;
+      }
+      seg={id:slot.id,key:slot.key,first:b.time,last:b.time,startOffset:offset,endOffset:0,
+        high:b.high,low:b.low,highAt:b.time,lowAt:b.time,
+        partial:times.length===0 && slot.elapsed>0,approx:offset!==0};
+      segments.push(seg);
+    }
+    times.push(b.time);
+    seg.last=b.time;
+    if(b.high>seg.high) {seg.high=b.high; seg.highAt=b.time;}
+    if(b.low<seg.low) {seg.low=b.low; seg.lowAt=b.time;}
+    if(slot.left<minutes) seg.approx=true;
+    prevLeft=slot.left;
+    // First strict wick break in the next slot only. Never promote truncated history.
+    if(prior && !prior.partial) {
+      if(b.high>prior.high && prior.highSweep===undefined) prior.highSweep=b.time;
+      if(b.low<prior.low && prior.lowSweep===undefined) prior.lowSweep=b.time;
+    }
+  }
+  return times.length ? {times,segments,settings} : null;
 }
+function sessionBandShapes(c:any,paint:SessionPaint|null|undefined):any[] {
+  if(!paint?.settings.enabled) return [];
+  const width=Number(c.width), height=Number(c.height??c.view?.height);
+  if(!Number.isFinite(width) || !Number.isFinite(height) || width<=0 || height<=0) return [];
+  const {times,segments,settings:s}=paint;
+  const out:any[]=[], captions:any[]=[];
+  let step=6;
+  for(let i=1;i<times.length;i++) {
+    const gap=c.x(times[i]!)-c.x(times[i-1]!);
+    if(Number.isFinite(gap) && gap>0) {step=gap; break;}
+  }
+  const opacity=Number.isFinite(s.opacity)?Math.min(.25,Math.max(0,s.opacity)):.08;
+  const edge=(z:SessionSegment)=>c.x(z.last)+step*(.5+z.endOffset);
+  const occupied:{l:number;r:number;y:number}[]=[];
+  function caption(x:number,y:number,text:string,color:string) {
+    const half=text.length*3.2+3;
+    if(!Number.isFinite(x+y) || x-half<1 || x+half>width-1 || y<6 || y>height-7) return;
+    if(x-half<Math.min(230,width*.38) && y<110) return;
+    if(occupied.some(t=>Math.abs(t.y-y)<13 && x+half>t.l && x-half<t.r)) return;
+    occupied.push({l:x-half,r:x+half,y});
+    captions.push({kind:"text",at:[x,y],text,color,size:10,align:"center",baseline:"middle",hit:false,front:true});
+  }
+  for(let i=0;i<segments.length;i++) {
+    const z=segments[i]!, raw=c.x(z.first)+step*(z.startOffset-.5), end=edge(z);
+    const left=Math.max(0,raw),right=Math.min(width,end);
+    if(!Number.isFinite(raw+end)) continue;
+    const color=sessionColor(s,z.key);
+    const [name,short]=sessionDefs[z.key];
+    const textColor=sessionFill(color,1);
+    if(right>left) {
+      if(sessionShaded(s,z.key) && opacity>0)
+        out.push({kind:"rect",from:[left,0],to:[right,height],fill:sessionFill(color,opacity),
+          stroke:{color:"transparent",width:1},front:false,hit:false});
+      if(s.separators && i>0 && raw>=0 && raw<=width)
+        out.push({kind:"line",from:[raw,0],to:[raw,height],stroke:{color:sessionFill(color,.35),width:1,dash:"dashed"},hit:false,front:false});
+      if(s.labels!==false) {
+        const l=Math.max(left,Math.min(235,width*.38)), span=right-l;
+        const label=span>name.length*6.6+12 ? name : short;
+        if(span>=label.length*6.4+8) caption((l+right)/2,12,label,textColor);
+      }
+    }
+    if(z.partial || (s.levels===false && s.sweeps===false)) continue;
+    const n=segments[i+1], next=n && n.id===z.id+1?n:undefined;
+    if(raw>width || (next?edge(next):end)<0) continue;
+    for(const high of [true,false]) {
+      const price=high?z.high:z.low, at=high?z.highAt:z.lowAt;
+      const swept=high?z.highSweep:z.lowSweep;
+      const y=c.y(price), x=c.x(at);
+      if(!Number.isFinite(x+y) || y<0 || y>height) continue;
+      const code=short+(high?"H":"L");
+      const finish=swept!==undefined?c.x(swept):next?edge(next):end;
+      if(!Number.isFinite(finish)) continue;
+      const x1=Math.max(0,x),x2=Math.min(width,finish);
+      if(s.levels!==false && x2>x1) {
+        out.push({kind:"line",from:[x1,y],to:[x2,y],stroke:{color:sessionFill(color,.64),width:1,dash:"dashed"},hit:false,front:false});
+        const priceText=price.toFixed(Math.abs(price)<1?4:2);
+        const full=(z.approx?"~":"")+code+" "+priceText;
+        const room=Math.min(width,end)-x1;
+        const label=room>full.length*6.4+12?full:(z.approx?"~":"")+code;
+        if(room>label.length*6.4+10) caption(x1+label.length*3.2+6,y+(high?-9:9),label,textColor);
+      }
+      if(s.sweeps!==false && swept!==undefined && finish>=0 && finish<=width) {
+        const sign=high?-1:1;
+        const ink=high?"#fda4af":"#6ee7b7";
+        out.push({kind:"line",from:[finish,y-4],to:[finish,y+4],stroke:{color:ink,width:2},hit:false,front:true});
+        const label=((z.approx || next?.approx)?"~":"")+code+" swept";
+        if(step>=3) caption(finish,y+sign*10,label,ink);
+      }
+    }
+  }
+  return out.concat(captions);
+}
+// End Adaline PT sessions v1.
 
 let registered=false;
 function setupOverlay(defineDrawing: (definition:any)=>unknown){
@@ -272,6 +406,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  const [orderChart,setOrderChart]=useState<any>(null);
  const [toolsOpen,setToolsOpen]=useState(false);
  const [settingsOpen,setSettingsOpen]=useState(false);
+ const sessionOptions:SessionSettings=chartSettings.sessionBands;
  const sessionSettingsRef=useRef(chartSettings.sessionBands);
  const sessionRefreshRef=useRef<(()=>void)|null>(null);
  const updateSessionSettings=(patch:Partial<SessionSettings>)=>onChartSettingsChange({...chartSettings,sessionBands:{...chartSettings.sessionBands,...patch}});
@@ -323,6 +458,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
       if(key!==lastInfoKey){lastInfoKey=key;onCrosshairInfo(info);}
     };
    let sessionPaint:SessionPaint|null=null,sessionTail:number|undefined,sessionFirst:number|undefined,sessionCount=-1,sessionConfig:SessionSettings|undefined;
+   let sessionHigh:number|undefined,sessionLow:number|undefined;
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
    let pineHandle:any=null, csmaHandle:any=null, luxStructureHandle:any=null, pineEngineReady=false, pineRunning=false;
    let luxStructureAttempted=false;
@@ -523,9 +659,14 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      overlayPainting=true;
      try {
        const bars=feed.snapshot(symbol,timeframe), first=bars[0];if(!first)return false;
-       const visibleBars=bars.slice(-1000),tail=visibleBars.at(-1)?.time,head=visibleBars[0]?.time,config=sessionSettingsRef.current;
-       if(sessionConfig!==config||sessionTail!==tail||sessionFirst!==head||sessionCount!==visibleBars.length){
-         sessionPaint=makeSessionPaint(visibleBars,timeframe,config);sessionConfig=config;sessionTail=tail;sessionFirst=head;sessionCount=visibleBars.length;
+       // Include available lead-in bars for the previous range. Never add candles to the chart.
+       const sessionBars=bars.slice(-1500), lastSessionBar=sessionBars.at(-1);
+       const tail=lastSessionBar?.time,head=sessionBars[0]?.time,config=sessionSettingsRef.current;
+       if(sessionConfig!==config || sessionTail!==tail || sessionFirst!==head || sessionCount!==sessionBars.length ||
+          sessionHigh!==lastSessionBar?.high || sessionLow!==lastSessionBar?.low) {
+         sessionPaint=makeSessionPaint(sessionBars,timeframe,config);
+         sessionConfig=config; sessionTail=tail; sessionFirst=head; sessionCount=sessionBars.length;
+         sessionHigh=lastSessionBar?.high; sessionLow=lastSessionBar?.low;
        }
        const overlayProps={items:latest,sessionBands:sessionPaint};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -696,7 +837,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          when:d=>velaAlertGeometry(d)!==null,
          run:(_ctx,d)=>openDrawingAlert(d)
        }));}catch(e){console.warn("[Vela drawing action]",e);}
-       workspace=new VelaWorkspace(host.current,{layout:false,symbol:`ALPACA:${symbol}`,timeframe,theme:"dark",bars:1000,live:true,session:"extended",volume:false,nativeBackend:"auto",freePan:freePanRef.current?freePanGesture:false,drawings:true,providers:{alpaca:()=>provider},timezone:"America/Los_Angeles",persist:false,topbar:{left:["style","indicators","undo-redo"],right:["panels","screenshot"]}} as any);
+       workspace=new VelaWorkspace(host.current,{layout:false,symbol:`ALPACA:${symbol}`,timeframe,theme:"dark",bars:1000,live:true,session:"extended",volume:false,nativeBackend:"auto",freePan:freePanRef.current?freePanGesture:false,drawings:true,providers:{alpaca:()=>provider},timezone:"America/Los_Angeles",locale:"en-US",hourCycle:"h12",persist:false,topbar:{left:["style","indicators","undo-redo"],right:["panels","screenshot"]}} as any);
        chart=workspace.chart;
        if(!chart)throw Error("Vela workspace has no active chart");
        // A market change from Vela must never desynchronize the right-hand trading cards.
@@ -785,7 +926,10 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
            const mode=chart.renderer?.get?.("autoScale");if(typeof mode==="boolean")autoPriceRef.current=mode;
          }catch{}
          persist();setRevision(x=>x+1);
-       }else{if(sessionSettingsRef.current.enabled&&feed.snapshot(symbol,timeframe).at(-1)?.time!==sessionTail)paint();run();}});
+       }else{if(sessionSettingsRef.current.enabled && kind==="bar"){
+         const lastBar=feed.snapshot(symbol,timeframe).at(-1);
+         if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow)) paint();
+       }run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
        worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
@@ -804,12 +948,52 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      <button type="button" aria-label="Chart Settings" aria-expanded={settingsOpen} onClick={()=>{setSettingsOpen(x=>!x);setToolsOpen(false);}} style={{...buttonStyle,background:settingsOpen?"#214b70":"#202631",border:"1px solid #48515e",marginLeft:6,padding:"5px 9px",fontSize:12}} title="Chart Settings">&#9881; Settings</button>
      {settingsOpen&&<section aria-label="Vela chart settings" onKeyDown={e=>{e.stopPropagation();if(e.key==="Escape")setSettingsOpen(false);}} onKeyUp={e=>e.stopPropagation()} style={{position:"absolute",top:34,left:0,width:254,maxHeight:"65vh",overflowY:"auto",padding:12,display:"flex",flexDirection:"column",gap:9,background:"#1b2028",color:"#e2e8f0",border:"1px solid #48515e",borderRadius:6,boxShadow:"0 8px 22px #0008",fontSize:12,zIndex:25}}>
        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}><strong>Chart Settings</strong><button type="button" onClick={()=>setSettingsOpen(false)} style={buttonStyle} aria-label="Close settings">Close</button></div>
-       <strong style={{fontSize:11,color:"#94a3b8"}}>SESSION BANDS</strong>
-       <label style={{display:"flex",alignItems:"center",gap:6}}><input type="checkbox" checked={chartSettings.sessionBands.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>Show session bands</label>
-       {([ ["premarket","Premarket"],["regular","Regular hours"],["afterHours","After hours"],["closed","Closed / overnight"] ] as const).map(([key,label])=><div key={key} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6}}><label style={{display:"flex",alignItems:"center",gap:6}}>{key!=="closed"?<input type="checkbox" disabled={!chartSettings.sessionBands.enabled} checked={chartSettings.sessionBands[key]} onChange={e=>updateSessionSettings({[key]:e.target.checked})}/>:<span style={{width:17}}/>}{label}</label><input type="color" aria-label={`${label} color`} disabled={!chartSettings.sessionBands.enabled} value={sessionColor(chartSettings.sessionBands,key)} onChange={e=>updateSessionSettings({[SESSION_COLOR_KEYS[key]]:e.target.value})} style={{width:32,height:23,padding:0,background:"transparent",border:0}}/></div>)}
-       <label>Opacity {Math.round(chartSettings.sessionBands.opacity*100)}%<input aria-label="Session band opacity" type="range" min={2} max={20} step={1} disabled={!chartSettings.sessionBands.enabled} value={Math.round(chartSettings.sessionBands.opacity*100)} onChange={e=>updateSessionSettings({opacity:Number(e.target.value)/100})} style={{display:"block",width:"100%"}}/></label>
-       <label style={{display:"flex",alignItems:"center",gap:6}}><input type="checkbox" disabled={!chartSettings.sessionBands.enabled} checked={!!chartSettings.sessionBands.separators} onChange={e=>updateSessionSettings({separators:e.target.checked})}/>Session separator lines</label>
-       <span style={{fontSize:10,color:"#94a3b8"}}>Intraday price pane. Session times follow New York daylight saving time. Preferences use Adaline's existing chart settings.</span>
+       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+         <strong style={{fontSize:11,color:"#cbd5e1"}}>SESSION BANDS</strong>
+         <span style={{color:"#94a3b8",fontSize:11}}>Pacific · AM/PM</span>
+       </div>
+       <label style={{display:"flex",alignItems:"center",gap:6}}>
+         <input type="checkbox" checked={sessionOptions.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>
+         Show session bands
+       </label>
+       <select aria-label="Session schedule" value={sessionOptions.sessionMode??"us"}
+         onChange={e=>updateSessionSettings({sessionMode:e.target.value==="global"?"global":"us",enabled:true})}
+         style={{width:"100%",border:"1px solid #475569",borderRadius:4,padding:"6px 8px",background:"#10151e",color:"#e2e8f0",fontSize:12}}>
+         <option value="us">U.S. stocks</option>
+         <option value="global">Asia / London / New York</option>
+       </select>
+       <div style={{fontSize:11,lineHeight:1.4,color:"#a8b7cc"}}>
+         {sessionOptions.sessionMode==="global"?"Custom 8-hour blocks in Pacific time.":"U.S. schedule in Pacific time. Regular hours are unshaded by default."}
+       </div>
+       <div style={{borderTop:"1px solid #374151",borderBottom:"1px solid #374151",padding:"6px 0"}}>
+         {sessionKeys(sessionOptions).map(key=>{
+           const [name,,hours]=sessionDefs[key];
+           return <div key={key} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"4px 0",gap:6}}>
+             <label style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer"}}>
+               <input type="checkbox" disabled={!sessionOptions.enabled} checked={sessionShaded(sessionOptions,key)}
+                 aria-label={"Shade "+name} onChange={e=>updateSessionSettings({[key]:e.target.checked})}/>
+               <span>{name}<span style={{display:"block",marginTop:2,fontSize:10,color:"#9dafc7"}}>{hours}</span></span>
+             </label>
+             <input type="color" aria-label={name+" color"} disabled={!sessionOptions.enabled}
+               value={sessionColor(sessionOptions,key)} onChange={e=>updateSessionSettings({[sessionColorKey(key)]:e.target.value})}
+               style={{width:33,height:24,padding:0,background:"transparent",border:0}}/>
+           </div>;
+         })}
+       </div>
+       <label>Shading {Math.round(sessionOptions.opacity*100)}%
+         <input aria-label="Session band opacity" type="range" min={2} max={20} step={1} disabled={!sessionOptions.enabled}
+           value={Math.round(sessionOptions.opacity*100)} onChange={e=>updateSessionSettings({opacity:Number(e.target.value)/100})}
+           style={{display:"block",width:"100%"}}/>
+       </label>
+       {([["labels","Session names"],["levels","Session highs and lows"],["sweeps","Show next-session sweeps"],["separators","Session separator lines"]] as const).map(([key,label])=>
+         <label key={key} style={{display:"flex",alignItems:"center",gap:6}}>
+           <input type="checkbox" disabled={!sessionOptions.enabled} checked={sessionOptions[key]??(key!=="separators")}
+             onChange={e=>updateSessionSettings({[key]:e.target.checked})}/>{label}
+         </label>)}
+       <span style={{fontSize:10,lineHeight:1.45,color:"#a8b7cc"}}>
+         Check a session to shade it. A sweep is the first wick beyond the previous high or low.
+         {" "}~ marks estimates when candles cross a boundary. Use 1m for finer detail.
+       </span>
      </section>}
      <span role="status" title={luxStructureStatus} style={{marginLeft:8,fontSize:11,color:luxStructureStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}>LuxAlgo SMC: {luxStructureStatus.startsWith("Error")?"Error (see console)":luxStructureStatus}</span>
      {visibility.reversalProjection&&<span role="status" style={{marginLeft:8,fontSize:10,color:"#94a3b8"}}>REV: {reversalStatus}</span>}
