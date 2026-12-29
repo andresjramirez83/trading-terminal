@@ -11,6 +11,7 @@ const junsTraceEnabled=(ticker:string,tf:string)=>ticker.toUpperCase().split(":"
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
+import { lineAngleLayer, lineLabelEvents, readLineLabels, setLineLabels, type LineLabelMode } from "./VelaLineAngles";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
 import { fetchBars } from "../../../services/api";
 import type { ChartAlertDraft } from "../ChartAlertDialog";
@@ -410,6 +411,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  const [status,setStatus]=useState("Loading Vela…");
  const [orderChart,setOrderChart]=useState<any>(null);
  const [toolsOpen,setToolsOpen]=useState(false);
+ const [lineMode,setLineMode]=useState<LineLabelMode>(readLineLabels);
+ useEffect(()=>{if(host.current)setLineLabels(host.current,lineMode);},[lineMode]);
  const [settingsOpen,setSettingsOpen]=useState(false);
  const sessionOptions:SessionSettings=chartSettings.sessionBands;
  const [sweepRows,setSweepRows]=useState<Sweep[]>([]);
@@ -818,8 +821,11 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    refreshRef.current=()=>{syncIndicators();run();void syncLuxStructure();};
    const boot=async()=>{
      try{
-       const [{VelaWorkspace},{defineDrawing,registerDrawingAction}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
-       if(dead||!host.current)return;setupOverlay(defineDrawing as unknown as (definition:any)=>unknown);
+       const [{VelaWorkspace},{defineDrawing,registerDrawingAction,registerRendererLayer}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
+       if(dead||!host.current)return;
+       if(!registered)registerRendererLayer(lineAngleLayer);
+       setupOverlay(defineDrawing as unknown as (definition:any)=>unknown);
+       const angleLabels=lineLabelEvents(host.current);
        const normalize=velaInterval;
        const matches=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)===symbol.toUpperCase()&&normalize(tf)===normalize(timeframe);
        const pineHistoryAbort=new AbortController();
@@ -919,6 +925,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          if(!dead)await syncLuxStructure();
        })();
        try{const saved=localStorage.getItem(savedKey);if(saved){const doc=JSON.parse(saved);if(Array.isArray(doc?.drawings)){doc.drawings=doc.drawings.filter((d:any)=>!isProtectedDrawing(d));chart.drawings.fromJSON(doc);}}}catch(e){console.warn("[Vela drawing restore]",e);}
+       angleLabels.update(chart.drawings.all());
+       disposers.push(chart.on("drawing:draft",angleLabels.preview),angleLabels.clear);
        knownLocal=new Set(geometrySnapshot().keys());
        void enqueueAlert(async()=>{
          for(const g of await loadVelaAlertGeometries(symbol))if(!monitored.has(g.id))monitored.set(g.id,JSON.stringify(g));
@@ -935,6 +943,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
            if((event==="drawing:edited"||event==="drawing:created")&&e?.id){
              try{if(chart.drawings.all().some((d:any)=>d.id===e.id&&String(d.type??"").startsWith("adaline.orders.")))return;}catch{}
            }
+           if(["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced"].includes(event))
+             angleLabels.update(chart.drawings.all());
            scheduleSave();repairOverlay();
            if(["drawing:created","drawing:edited","drawing:removed","drawing:history","drawing:replaced"].includes(event))scheduleAlertSync();
            if(event==="drawing:removed"||event==="drawing:history"||event==="drawing:replaced")updateSelection(selectedIds);
@@ -1033,6 +1043,16 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        <button type="button" disabled={!toolReady||pineBusy} aria-pressed={csmaEnabled} onClick={()=>csmaToggleRef.current?.()} style={{...buttonStyle,opacity:pineBusy?0.6:1}}>Adaline CSMA 50/200: {csmaEnabled?"ON":"OFF"}</button>
        <div role="status" style={{fontSize:10,padding:"2px 8px",color:csmaStatus.startsWith("Error")?"#fca5a5":"#94a3b8"}}><span style={{color:"#eab308"}}>50</span> / <span style={{color:"#ef4444"}}>200</span> daily ? {csmaStatus}</div>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>DRAWING TOOLS</div>
+       <label style={{...buttonStyle,display:"flex",gap:8,alignItems:"center",justifyContent:"space-between"}}
+         title="Degrees follow the chart zoom. $/bar uses the price change per candle.">
+         Line labels
+         <select aria-label="Line labels" value={lineMode} onChange={e=>setLineMode(e.target.value as LineLabelMode)}
+           style={{color:"#e2e8f0",background:"#101318",border:"1px solid #475569",borderRadius:4,padding:"3px 5px",fontSize:12}}>
+           <option value="angle">Angle</option>
+           <option value="both">Angle + $/bar</option>
+           <option value="off">Off</option>
+         </select>
+       </label>
        {ADALINE_TOOLS.map(tool=><button type="button" key={tool.id} onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction(tool.id)} style={{...buttonStyle,color:activeTool===tool.id?"#5eead4":"#e2e8f0"}}>{tool.label}{tool.fx!==null?" · repeat":""}</button>)}
        <button type="button" onPointerDown={e=>e.preventDefault()} onClick={()=>menuAction("cursor")} style={buttonStyle}>Cursor / stop drawing</button>
        <div style={{fontSize:10,color:"#94a3b8",padding:"5px 8px",borderTop:"1px solid #35404c"}}>MANAGE DRAWINGS</div>
