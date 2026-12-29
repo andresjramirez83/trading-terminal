@@ -77,12 +77,16 @@ test('a breakout followed by a reversal cannot turn the whole rally into an IPH'
   assert.deepEqual(summary(await replay(wick.with(1, [.15,.164,.16]), highSetup)), [])
 })
 
-test('a rejected high waits for CHoCH and later BOS and keeps the original wick', async () => {
+test('a rejected high confirms on CHoCH or BOS and keeps the original wick', async () => {
   const result = await replay(wick, highSetup)
-  assert.deepEqual(result.counts, [0,0,0,0,1])
+  assert.deepEqual(result.counts, [0,0,0,1,1])
   assert.deepEqual(summary(result), [[high,.157,.164]])
   assert.equal(result.boxes[0].left, bars(wick)[1].openTime)
-  assert.deepEqual(summary(await replay(wick, highSetup.replace('bar_index == 3','false'))), [])
+  assert.deepEqual(summary(await replay(wick, highSetup.replace('bar_index == 3','false'))), [[high,.157,.164]])
+  assert.deepEqual(summary(await replay(wick, highSetup.replace('bar_index == 4','false'))), [[high,.157,.164]])
+  const sameBar = wick.with(1,[.13,.164,.135])
+  const sameEvents = highSetup.replace('bar_index == 3','bar_index == 1').replace('bar_index == 4','false')
+  assert.deepEqual((await replay(sameBar,sameEvents)).counts.slice(0,2), [0,1])
 })
 
 test('a deeper pending wick or a close through the reference cancels the setup', async () => {
@@ -147,7 +151,7 @@ if bar_index == 1
 if bar_index == 2
     adzCreate(false, 13.0, 14.0, time[1], 2, false)
 `
-function seeded(conditions = seed, source = PROTECTED_STRUCTURE_SOURCE) {
+function seeded(conditions = seed, source = PROTECTED_STRUCTURE_SOURCE.replace('adzFocus = input.bool(false','adzFocus = input.bool(true')) {
   const point = 'adzAutoPromote = input.bool'
   assert.ok(source.includes(point))
   return source.replace(point, conditions + '\n' + point)
@@ -184,7 +188,8 @@ if bar_index == 3
 })
 
 test('opt-out restores all boxes and history, hiding internals still leaves majors', async () => {
-  const all = seeded().replace('adzFocus = input.bool(true','adzFocus = input.bool(false')
+  const all = seeded(seed, PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(summary(await replay(sequence.slice(0,3), '', all)), [[majorLow,7,8],[low,9,10],[high,13,14]])
   const history = await replay(sequence, '', all)
   assert.deepEqual(history.boxes.map(b => b.text), [majorLow, low, high])
   assert.equal(history.counts.at(-1), 1)
@@ -209,7 +214,7 @@ test('full native study keeps exactly one visible internal when multiple survive
       low: Math.min(open,price) - random() * .3, volume: 15}
   })
   const engine = new PineTS(data, 'TEST', '60')
-  const result = await engine.run(LUXALGO_STRUCTURE_SOURCE + PROTECTED_STRUCTURE_SOURCE + `
+  const result = await engine.run(LUXALGO_STRUCTURE_SOURCE + PROTECTED_STRUCTURE_SOURCE.replace('adzFocus = input.bool(false','adzFocus = input.bool(true') + `
 int internalCount = 0
 int shownCount = 0
 for zone in adzZones
