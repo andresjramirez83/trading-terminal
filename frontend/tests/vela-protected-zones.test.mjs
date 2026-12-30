@@ -187,14 +187,72 @@ if bar_index == 3
   assert.deepEqual(summary(upgraded), [[majorLow,7,8], [high,13,14], [majorLow,9,10]])
 })
 
-test('opt-out restores all boxes and history, hiding internals still leaves majors', async () => {
+test('all-zones mode keeps low history and erases breached highs, hiding internals leaves majors', async () => {
   const all = seeded(seed, PROTECTED_STRUCTURE_SOURCE)
   assert.deepEqual(summary(await replay(sequence.slice(0,3), '', all)), [[majorLow,7,8],[low,9,10],[high,13,14]])
   const history = await replay(sequence, '', all)
-  assert.deepEqual(history.boxes.map(b => b.text), [majorLow, low, high])
+  assert.deepEqual(history.boxes.map(b => b.text), [majorLow, low])
+  assert.equal(history.boxes[1].extend, 'n')
+  assert.equal(history.boxes[1].right, bars(sequence).at(-1).openTime)
   assert.equal(history.counts.at(-1), 1)
   const hidden = seeded().replace('adzShowInternal = input.bool(true','adzShowInternal = input.bool(false')
   assert.deepEqual(summary(await replay(sequence.slice(0,4), '', hidden)), [[majorLow,7,8]])
+})
+
+const majorHigh = 'Protected High Zone (PH)'
+const stack = `
+if bar_index == 1
+    adzCreate(false, 12.0, 13.0, time[1], 2, false)
+    adzCreate(false, 13.0, 14.0, time, 3, true)
+    adzCreate(true, 10.0, 9.0, time[1], 2, false)
+`
+const intact = [[10,13,11], [11,14,11], [10,13,12.5]]
+const throughInternal = [...intact, [10,13.01,11]]
+const throughBoth = [...throughInternal, [11,14,12], [10,14.01,11], [10,12,11]]
+
+test('only the highs strictly breached are erased, even after price falls back', async () => {
+  const all = seeded(stack, PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(summary(await replay(intact, '', all)), [[high,12,13],[majorHigh,13,14],[low,9,10]])
+  assert.deepEqual(summary(await replay(throughBoth.slice(0,5), '', all)), [[majorHigh,13,14],[low,9,10]])
+  const result = await replay(throughBoth, '', all)
+  assert.deepEqual(result.counts, [0,3,3,2,2,1,1])
+  assert.deepEqual(summary(result), [[low,9,10]])
+  // A single candle can invalidate more than one zone. No archived labels.
+  for (const source of [all, seeded(stack), all.replace('adzShowHistory = input.bool(true','adzShowHistory = input.bool(false')]) {
+    const gap = await replay([...intact, [15,16,15.5], [10,12,11]], '', source)
+    assert.deepEqual(summary(gap), [[low,9,10]])
+    assert.equal(gap.counts.at(-1), 1)
+  }
+})
+
+test('an open candle removes breached highs while protection for lows still waits for the close', async () => {
+  const rows = bars([...intact, [8,15,11]])
+  const lastOpen = Date.now() - 10000
+  const data = rows.map((row, i) => {
+    const openTime = lastOpen - (rows.length - 1 - i) * 300000
+    return {...row, openTime, closeTime: openTime + 299999}
+  })
+  const source = seeded(stack, PROTECTED_STRUCTURE_SOURCE)
+  const output = await new PineTS(data, 'TEST', '5').run(inputStudy + source + `
+plot(barstate.isconfirmed ? 1 : 0, title="closed")
+plot(adzZones.size(), title="remaining")
+`)
+  assert.deepEqual(output.plots.closed.data.map(v => v.value), [1,1,1,0])
+  assert.deepEqual(output.plots.remaining.data.map(v => v.value), [0,3,3,1])
+  const boxes = output.plots.__boxes__.data[0].value.filter(b => !b._deleted)
+  assert.deepEqual(summary({boxes}), [[low,9,10]])
+  assert.equal(boxes[0].extend, 'r')
+})
+
+test('a freshly confirmed high can replace a breached one at the same price', async () => {
+  const fresh = stack + `
+if bar_index == 6
+    adzCreate(false, 12.0, 13.0, time, 2, false)
+`
+  const rows = throughBoth.with(6,[10,13,11])
+  const result = await replay(rows, '', seeded(fresh, PROTECTED_STRUCTURE_SOURCE))
+  assert.deepEqual(summary(result), [[low,9,10],[high,12,13]])
+  assert.equal(result.boxes[1].left, bars(rows)[6].openTime)
 })
 
 test('full native study keeps exactly one visible internal when multiple survive', async () => {
