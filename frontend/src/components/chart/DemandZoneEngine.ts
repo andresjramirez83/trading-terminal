@@ -179,27 +179,80 @@ function evaluateLifecycle(
   };
 }
 
-/** Demand is confirmed by a completed native bullish structural break. */
+type DemandTrigger = Pick<CanonicalDemandStructure["breaks"][number],
+  "index" | "referenceIndex" | "price" | "layer">;
+
+// Native breaks establish direction. Within a bullish leg a red high can
+// be passed by the very next wick, so it may never become a native pivot.
+// Keep this extra confirmation local to demand, without emitting a BOS.
+function demandTriggers(completed: CleanBar[], structure: CanonicalDemandStructure) {
+  const triggers: DemandTrigger[] = [];
+  const breaks = structure.breaks
+    .filter(b => b.index < completed.length && b.referenceIndex >= 0 && b.referenceIndex < b.index)
+    .sort((a, b) => a.index - b.index || Number(a.layer === "internal") - Number(b.layer === "internal"));
+  let next = 0;
+  let trend: "neutral" | "bullish" | "bearish" = "neutral";
+  let peak: number | undefined;
+  let pending: { index: number; layer: DemandTrigger["layer"] } | undefined;
+
+  for (let i = 0; i < completed.length; i++) {
+    const candle = completed[i];
+    // Resolve external/major changes before internal breaks on this bar.
+    while (next < breaks.length && breaks[next].index === i) {
+      const br = breaks[next++];
+      const bullish = br.side === "high";
+      if (bullish ? candle.close <= br.price + 1e-9 : candle.close >= br.price - 1e-9) continue;
+      if (br.layer !== "internal") {
+        if (!bullish) {
+          trend = "bearish";
+          peak = undefined;
+          pending = undefined;
+        } else if (trend !== "bearish" || br.label.endsWith("CHoCH")) {
+          trend = "bullish";
+        }
+      }
+      if (!bullish || trend !== "bullish") continue;
+      if (pending && pending.index === br.referenceIndex) {
+        // A higher intervening wick still has to be cleared, even if a
+        // native break references the original, lower high.
+        if (br.layer !== "internal") pending.layer = br.layer;
+        if (peak !== undefined && candle.close <= peak + 1e-9) continue;
+        triggers.push({ ...br, layer: pending.layer, price: peak ?? br.price });
+        pending = undefined;
+        continue;
+      }
+      triggers.push(br);
+    }
+    if (trend !== "bullish") continue;
+    if (peak === undefined) {
+      peak = candle.high;
+      continue;
+    }
+
+    const red = candle.close < candle.open;
+    if (pending && red && candle.low < completed[pending.index].low) {
+      pending = undefined;
+    }
+    // Compare with prior wicks before incorporating the current high.
+    if (pending && candle.close > peak + 1e-9) {
+      triggers.push({ index: i, referenceIndex: pending.index, price: peak, layer: pending.layer });
+      pending = undefined;
+    }
+    if (candle.high > peak) {
+      if (red && !pending) pending = { index: i, layer: "internal" };
+      peak = candle.high;
+    }
+  }
+  return triggers;
+}
+
+/** Use completed candles for both structural and continuation demand. */
 export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDemandZoneOptions = {}): AutomaticDemandZone[] {
   if (bars.length<4 || bars.some(b=>!isFiniteBar(b))) return [];
   const structure=options.structure ?? buildCanonicalStructureSnapshot(bars);
   const completed=bars.slice(0,structure.asOfIndex+1);
   const zones: AutomaticDemandZone[]=[];
-  // Resolve external/major changes before internal breaks on the same bar.
-  const breaks = structure.breaks
-    .filter(b => b.index <= structure.asOfIndex && b.referenceIndex >= 0 && b.referenceIndex < b.index)
-    .sort((a, b) => a.index - b.index || Number(a.layer === "internal") - Number(b.layer === "internal"));
-  let trend: "neutral" | "bullish" | "bearish" = "neutral";
-  for (const br of breaks) {
-    const candle = bars[br.index];
-    if (!candle) continue;
-    const bullish = br.side === "high";
-    if (bullish ? candle.close <= br.price + 1e-9 : candle.close >= br.price - 1e-9) continue;
-    if (br.layer !== "internal") {
-      if (!bullish) trend = "bearish";
-      else if (trend !== "bearish" || br.label.endsWith("CHoCH")) trend = "bullish";
-    }
-    if (!bullish || trend !== "bullish") continue;
+  for (const br of demandTriggers(completed, structure)) {
     const origin = originForHighBreak(bars, br.referenceIndex, br.index);
     if (!origin) continue;
     const layer=br.layer==="internal" ? "internal" : "major";

@@ -112,3 +112,105 @@ test('a later red wick retests the box and only a closed breach invalidates it',
   assert.equal(zone.invalidationIndex, 4)
   assert.equal(zone.active, false)
 })
+
+test('1m continuation when the next wick prevents a native pivot high', () => {
+  // Representative pattern, including a warm-up for native bullish structure.
+  const candles = bars([
+    [0.91, 0.96, 0.90, 0.95], [0.95, 0.96, 0.92, 0.93], [0.93, 0.97, 0.92, 0.94],
+    [0.94, 0.98, 0.93, 0.96], [0.96, 0.99, 0.95, 0.98], [0.98, 1.01, 0.96, 0.99],
+    [0.99, 1.03, 0.98, 1.01], [1.01, 1.02, 0.96, 0.98], [0.98, 1.00, 0.95, 0.97],
+    [0.97, 0.99, 0.94, 0.95], [0.95, 0.98, 0.92, 0.94], [0.94, 0.99, 0.93, 0.98],
+    [0.98, 1.06, 0.97, 1.04], [1.04, 1.10, 1.03, 1.08], [1.08, 1.12, 1.07, 1.10],
+    [1.10, 1.16, 1.08, 1.11], [1.11, 1.19, 1.10, 1.18], [1.18, 1.19, 1.10, 1.13],
+    [1.13, 1.15, 1.11, 1.14], [1.15, 1.22, 1.14, 1.19], [1.19, 1.24, 1.17, 1.23],
+    [1.23, 1.25, 1.18, 1.22], [1.23, 1.34, 1.22, 1.32], [1.33, 1.37, 1.24, 1.25],
+    [1.25, 1.29, 1.23, 1.26], [1.25, 1.28, 1.23, 1.26], [1.26, 1.46, 1.25, 1.455],
+    [1.455, 1.50, 1.40, 1.45], [1.44, 1.53, 1.40, 1.47], [1.46, 1.62, 1.46, 1.59],
+    [1.59, 1.79, 1.58, 1.76], [1.76, 1.88, 1.66, 1.82], [1.83, 1.89, 1.76, 1.77],
+    [1.77, 1.83, 1.65, 1.70], [1.70, 1.80, 1.62, 1.73],
+  ]).map((bar, i) => ({ ...bar, time: 1700000000 + i * 60 }))
+  const fromRed = rows => detect(rows).filter(z => z.originIndex === 27)
+  assert.deepEqual(fromRed(candles.slice(0, 30)), []) // the breakout is still live
+  const [fresh] = fromRed(candles.slice(0, 31))
+  assert.equal(fresh?.confirmationIndex, 29)
+  assert.equal(fresh.layer, 'internal')
+  assert.equal(fresh.previousHigh, 1.53)
+  assert.deepEqual(bounds(fromRed(candles)), [[27, 1.40, 1.50]])
+  assert.ok(detect(candles).some(z => z.originIndex === 23 && z.confirmationIndex === 26))
+})
+
+const start = [[1, 1.10, 0.95, 1.05], [1.07, 1.30, 1.02, 1.27], [1.27, 1.46, 1.25, 1.45]]
+const upBreak = high(0, 1, 1.10)
+const redHigh = [1.46, 1.50, 1.40, 1.45]
+const wick = [1.45, 1.53, 1.40, 1.47]
+const push = [1.47, 1.62, 1.46, 1.59]
+const openBar = [1.59, 1.79, 1.58, 1.76]
+const continuation = (rows, events = [upBreak]) =>
+  replay([...start, redHigh, ...rows, openBar], events).filter(z => z.originIndex === 3)
+
+test('wait for a close above all intervening highs and keep the red candle bounds', () => {
+  const equalClose = [1.47, 1.55, 1.46, 1.53]
+  const belowPeak = [1.53, 1.56, 1.49, 1.54]
+  assert.deepEqual(continuation([wick, equalClose, belowPeak]), [])
+  const zones = continuation([wick, equalClose, belowPeak, push])
+  assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
+  assert.equal(zones[0].previousHigh, 1.56)
+  assert.equal(zones[0].confirmationIndex, 7)
+  assert.deepEqual(bounds(continuation([push])), [[3, 1.40, 1.50]])
+})
+
+test('only a strictly lower red low cancels the original red high during the advance', () => {
+  const lowerRed = [1.48, 1.49, 1.3999, 1.45]
+  assert.deepEqual(continuation([wick, lowerRed, push]), [])
+  for (const pause of [[1.48, 1.49, 1.40, 1.45], [1.48, 1.49, 1.44, 1.45], [1.45, 1.49, 1.39, 1.47]]) {
+    assert.deepEqual(bounds(continuation([wick, pause, push])), [[3, 1.40, 1.50]])
+  }
+})
+
+test('a pause below or equal to the current high never starts a continuation', () => {
+  for (const top of [1.45, 1.46]) {
+    const rows = [...start, [1.45, top, 1.40, 1.42], wick, push, openBar]
+    assert.deepEqual(replay(rows, [upBreak]), [])
+  }
+})
+
+test('a continuation cannot start a trend or survive a bearish change of character', () => {
+  assert.deepEqual(continuation([wick, push], []), [])
+  assert.deepEqual(continuation([wick, push], [high(0, 1, 1.1, 'internal', 'iBOS')]), [])
+  const down = { side: 'low', index: 5, referenceIndex: 3, price: 1.40, layer: 'external', label: 'CHoCH' }
+  const greenGap = [1.35, 1.42, 1.34, 1.39]
+  assert.deepEqual(continuation([wick, greenGap, push], [upBreak, down]), [])
+})
+
+test('a native confirmation for the same red candle wins without duplicating the zone', () => {
+  const native = high(3, 5, 1.50, 'external', 'BOS')
+  const zones = continuation([[1.45, 1.49, 1.42, 1.47], push], [upBreak, native])
+  assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
+  assert.equal(zones[0].layer, 'major')
+})
+
+test('later retests and invalidation do not move a continuation origin', () => {
+  const zones = continuation([wick, push, [1.59, 1.60, 1.41, 1.48], [1.48, 1.49, 1.37, 1.39]])
+  assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
+  assert.equal(zones[0].touchCount, 1)
+  assert.equal(zones[0].invalidationIndex, 7)
+})
+
+test('a native break below an intervening wick waits for the stronger close', () => {
+  const native = high(3, 5, 1.50, 'internal', 'iBOS')
+  const partial = [1.47, 1.55, 1.46, 1.52]
+  assert.deepEqual(continuation([wick, partial], [upBreak, native]), [])
+  const zones = continuation([wick, partial, push], [upBreak, native])
+  assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
+  assert.equal(zones[0].confirmationIndex, 6)
+  const major = high(3, 5, 1.50, 'major', 'mBOS')
+  assert.equal(continuation([wick, partial, push], [upBreak, major])[0].layer, 'major')
+})
+
+test('a later native upgrade keeps the first confirmation and the original wick range', () => {
+  const later = high(3, 6, 1.50, 'major', 'mBOS')
+  const zones = continuation([wick, push, [1.60, 1.70, 1.58, 1.65]], [upBreak, later])
+  assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
+  assert.equal(zones[0].confirmationIndex, 5)
+  assert.equal(zones[0].layer, 'major')
+})
