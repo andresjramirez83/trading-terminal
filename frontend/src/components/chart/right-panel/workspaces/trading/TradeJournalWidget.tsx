@@ -15,6 +15,7 @@ type TradeJournalWidgetProps = {
   coachStudy?: Vwap3StudyResponse | null;
   personalSummary?: Vwap3PersonalCoachSummary;
   showCoach?: boolean;
+  researchOnly?: boolean;
 };
 
 function money(value: number): string {
@@ -219,12 +220,13 @@ export default function TradeJournalWidget({
   coachStudy = null,
   personalSummary,
   showCoach = false,
+  researchOnly = false,
 }: TradeJournalWidgetProps) {
   const bestPullback = coachStudy?.best_observed_pullback;
 
   return (
     <section style={styles.card}>
-      <div style={styles.top}>
+      {!researchOnly && <div style={styles.top}>
         <div>
           <div style={styles.kicker}>
             {showCoach ? "VWAP +3 AI Coach" : "Journal"}
@@ -235,9 +237,9 @@ export default function TradeJournalWidget({
         </div>
 
         <div style={styles.countBadge}>{trades.length}</div>
-      </div>
+      </div>}
 
-      {showCoach ? (
+      {showCoach && !researchOnly ? (
         <details style={styles.noticeDetails}>
           <summary style={styles.noticeToggle}>How AI Trade Reviews work</summary>
           <div style={styles.notice}>
@@ -363,13 +365,13 @@ export default function TradeJournalWidget({
         </div>
       ) : null}
 
-      {showCoach && trades.length > 0 ? (
+      {!researchOnly && showCoach && trades.length > 0 ? (
         <div style={styles.reviewGuide}>
           Select a trade to open its details, then expand only the AI analysis sections you need. Replay remains available for each trade.
         </div>
       ) : null}
 
-      {trades.length === 0 ? (
+      {researchOnly ? null : trades.length === 0 ? (
         <div style={styles.empty}>No completed Alpaca round-trip trades found yet. Journal times display in Pacific Time.</div>
       ) : (
         <div style={styles.list}>
@@ -700,7 +702,7 @@ function CoachSection({
   );
 }
 
-function CoachReview({ review }: { review: Vwap3TradeCoachReview }) {
+export function CoachReview({ review }: { review: Vwap3TradeCoachReview }) {
   const color = reviewColor(review);
   const deep = (review as Vwap3TradeCoachReview & {
     deep_analysis?: Vwap3DeepTradeAnalysis;
