@@ -4,7 +4,6 @@ import type { Time, UTCTimestamp } from "lightweight-charts";
 import type { CleanBar, DemandZone } from "./ChartTypes";
 import { buildCanonicalStructureSnapshot } from "./studies/StructureStudy";
 type CanonicalDemandStructure = ReturnType<typeof buildCanonicalStructureSnapshot>;
-type DemandStructurePoint = CanonicalDemandStructure["confirmedPoints"][number];
 
 export type AutomaticDemandZoneSetup = "continuation" | "reversal";
 export type AutomaticDemandZoneStatus =
@@ -14,8 +13,8 @@ export type AutomaticDemandZoneStatus =
   | "invalidated";
 
 /**
- * A demand zone confirmed by structure and imbalance, not a manually drawn
- * rectangle. The full pre-FVG candle range, including both wicks, is used.
+ * A demand zone confirmed by structure, not a manually drawn
+ * rectangle. The selling formation includes both wicks.
  */
 export interface AutomaticDemandZone {
   id: string;
@@ -28,8 +27,7 @@ export interface AutomaticDemandZone {
   higherHighIndex: number;
   higherHighTime: Time;
   higherHighPrice: number;
-  fvgIndex: number;
-  fvgTime: Time;
+  layer: "internal" | "major";
   bottom: number;
   top: number;
   previousHigh: number;
@@ -80,173 +78,32 @@ function isFiniteBar(bar: CleanBar | undefined): bar is CleanBar {
   );
 }
 
-/**
- * Three-candle bullish FVG:
- *
- * first candle         = index - 2
- * displacement candle  = index - 1
- * confirming candle    = index
- *
- * The gap exists when the confirming candle's low is above the first candle's
- * high. The demand-zone anchor is the first candle: the exact candle directly
- * before the displacement/imbalance begins.
- */
-function isBullishFvg(bars: CleanBar[], index: number): boolean {
-  if (index < 2 || index >= bars.length) return false;
-
-  const first = bars[index - 2];
-  const displacement = bars[index - 1];
-  const confirming = bars[index];
-
-  /**
-   * A bullish FVG is defined by the price gap itself. The HH leg already
-   * validates bullish direction, so the middle candle does not also need to
-   * close green. Requiring a green middle candle caused valid HH-leg
-   * imbalances to be missed.
-   */
-  return (
-    isFiniteBar(first) &&
-    isFiniteBar(displacement) &&
-    isFiniteBar(confirming) &&
-    confirming.low > first.high
-  );
-}
-
-/**
- * Returns the exact candle immediately before the FVG displacement candle.
- *
- * Do not walk backward looking for a bearish or indecision candle. A bullish
- * pre-FVG candle is still the correct demand-zone anchor under the approved
- * rule.
- */
-function getPreFvgCandleIndex(
-  bars: CleanBar[],
-  fvgIndex: number,
-  minimumIndex: number,
-): number | null {
-  const originIndex = fvgIndex - 2;
-
-  if (originIndex < minimumIndex || originIndex < 0) return null;
-  return isFiniteBar(bars[originIndex]) ? originIndex : null;
-}
-
-function latestPointBefore(
-  points: DemandStructurePoint[],
-  confirmationIndex: number,
-  types: DemandStructurePoint["label"][],
-): DemandStructurePoint | undefined {
-  return points
-    .filter(
-      (point) =>
-        point.confirmationIndex < confirmationIndex &&
-        point.index < confirmationIndex &&
-        types.includes(point.label),
-    )
-    .sort((a, b) => {
-      if (a.confirmationIndex !== b.confirmationIndex) {
-        return b.confirmationIndex - a.confirmationIndex;
-      }
-
-      return b.index - a.index;
-    })[0];
-}
-
-/**
- * The previous HH must be selected by its actual position on the chart, not
- * only by delayed confirmation order. This prevents an old or unrelated HH
- * from validating the wrong leg.
- */
-function previousHigherHighByIndex(
-  points: DemandStructurePoint[],
-  current: DemandStructurePoint,
-): DemandStructurePoint | undefined {
-  return points
-    .filter(
-      (point) =>
-        point.label === "HH" &&
-        point.index < current.index &&
-        point.confirmationIndex < current.confirmationIndex,
-    )
-    .sort((a, b) => {
-      if (a.index !== b.index) return b.index - a.index;
-      return b.confirmationIndex - a.confirmationIndex;
-    })[0];
-}
-
-function isLocalSwingLow(
-  bars: CleanBar[],
-  index: number,
-  strength = 2,
-): boolean {
-  const current = bars[index];
-  if (!isFiniteBar(current)) return false;
-
-  for (let offset = 1; offset <= strength; offset += 1) {
-    const left = bars[index - offset];
-    const right = bars[index + offset];
-
-    if (!isFiniteBar(left) || !isFiniteBar(right)) return false;
-    if (current.low >= left.low || current.low > right.low) return false;
-  }
-
-  return true;
-}
-
-/**
- * Find the latest completed pullback before the breakout candle. This is the
- * base of the successful local leg. An older HL cannot remain the leg base
- * across later failed pushes and long consolidations.
- */
-function findLatestLocalLegBase(
-  bars: CleanBar[],
-  minimumIndex: number,
-  confirmationIndex: number,
-): number {
-  const safeMinimum = Math.max(0, minimumIndex);
-  const lastEligible = Math.min(
-    bars.length - 3,
-    confirmationIndex - 2,
-  );
-
-  for (
-    let index = lastEligible;
-    index >= safeMinimum + 2;
-    index -= 1
-  ) {
-    if (isLocalSwingLow(bars, index, 2)) return index;
-  }
-
-  let lowestIndex = safeMinimum;
-  for (
-    let index = safeMinimum + 1;
-    index < confirmationIndex;
-    index += 1
-  ) {
-    if (bars[index].low < bars[lowestIndex].low) {
-      lowestIndex = index;
+// Select the selling swing before the confirmed bullish break.
+export function findDemandOrigin(bars: CleanBar[], start: number, end: number) {
+  if (start < 0 || end >= bars.length || start >= end) return null;
+  // Find the latest completed pullback low, including equal-low retests.
+  let low = end - 1;
+  while (low > start && bars[low-1].low <= bars[low].low) low--;
+  // A rising recovery can contain minor pauses. Use the latest local low
+  // with a bearish candle at or immediately preceding the trough.
+  for (let i=end-1; i>=start; i--) {
+    if (bars[i].low <= bars[i+1].low && (i===start || bars[i].low <= bars[i-1].low)) {
+      low=i; break;
     }
   }
-
-  return lowestIndex;
-}
-
-function getConfirmedBullishLegs(
-  structure: CanonicalDemandStructure,
-): DemandStructurePoint[] {
-  /**
-   * Evaluate every completed HH. BOS/CHoCH classification does not validate
-   * demand by itself; the actual prior-HH wick/body test below is authoritative.
-   */
-  return structure.confirmedPoints
-    .filter((point) => point.layer === "external" && point.label === "HH")
-    .slice()
-    .sort((a, b) => {
-      if (a.confirmationIndex !== b.confirmationIndex) {
-        return a.confirmationIndex - b.confirmationIndex;
-      }
-
-      return a.index - b.index;
-    });
+  // The broken structural high bounds the pullback. A newer intervening
+  // swing high can start a separate selling leg.
+  let first=start;
+  for (let i=low-1;i>start;i--) {
+    if (bars[i].high > bars[i-1].high && bars[i].high > bars[i+1].high) { first=i; break; }
+  }
+  const reds: number[]=[];
+  for(let i=first;i<=low;i++) if(bars[i].close<bars[i].open) reds.push(i);
+  if(!reds.length) return null;
+  const bottom=Math.min(...reds.map(i=>bars[i].low));
+  const top=Math.max(...reds.map(i=>bars[i].high));
+  if(top<=bottom || bars.slice(low+1,end+1).some(b=>b.close<bottom)) return null;
+  return {index:reds[0],bottom,top};
 }
 
 function evaluateLifecycle(
@@ -262,7 +119,7 @@ function evaluateLifecycle(
     Math.max(
       zone.breakoutIndex ?? zone.confirmationIndex,
       zone.higherHighIndex,
-      zone.fvgIndex,
+      zone.confirmationIndex,
     ) + 1;
 
   for (let index = startIndex; index < bars.length; index += 1) {
@@ -306,205 +163,27 @@ function evaluateLifecycle(
   };
 }
 
-/**
- * Detects automatic bullish demand zones using the approved rules:
- *
- * 1. Every completed HH is evaluated by actual price action, not merely by
- *    its BOS/CHoCH label.
- * 2. A real earlier HH must exist.
- * 3. The breakout candle must CLOSE above that previous HH wick. A wick-only
- *    sweep does not validate a structural demand zone.
- * 4. The current completed HH must also be higher than the previous HH.
- * 5. The demand leg starts at the latest local swing low before the breakout.
- *    This prevents an old failed push from being validated retroactively by a
- *    much later HH.
- * 6. The first bullish FVG after that local leg base is selected. Its
- *    displacement candle must occur no later than the breakout candle, but
- *    the third candle may confirm the FVG one bar after the breakout.
- * 7. The demand-zone anchor is the exact candle immediately before the FVG
- *    displacement candle, using its full wick range.
- * 8. An origin fully above the prior structural HL is continuation; otherwise
- *    reversal.
- * 9. The zone is invalid only when a candle closes below its low.
- * 10. ATR is deliberately not used.
- */
-export function buildAutomaticDemandZones(
-  bars: CleanBar[],
-  options: AutomaticDemandZoneOptions = {},
-): AutomaticDemandZone[] {
-  if (bars.length < 8 || bars.some((bar) => !isFiniteBar(bar))) {
-    return [];
+/** Demand is confirmed by a completed native bullish structural break. */
+export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDemandZoneOptions = {}): AutomaticDemandZone[] {
+  if (bars.length<4 || bars.some(b=>!isFiniteBar(b))) return [];
+  const structure=options.structure ?? buildCanonicalStructureSnapshot(bars);
+  const completed=bars.slice(0,structure.asOfIndex+1);
+  const zones: AutomaticDemandZone[]=[];
+  const breaks=structure.breaks.filter(b=>b.side==="high" && b.index<=structure.asOfIndex && b.referenceIndex<b.index).sort((a,b)=>a.index-b.index);
+  for(const br of breaks) {
+    if (!bars[br.index] || bars[br.index].close<=br.price+1e-9) continue;
+    const origin=findDemandOrigin(bars,br.referenceIndex+1,br.index);
+    if (!origin) continue;
+    const layer=br.layer==="internal" ? "internal" : "major";
+    const prior=structure.confirmedPoints.filter(p=>p.side==="low" && p.layer===br.layer && p.index<origin.index && p.confirmationIndex<br.index).sort((a,b)=>b.index-a.index)[0];
+    const setup=prior && origin.bottom>prior.wickPrice ? "continuation" : "reversal";
+    if(setup==="reversal" && options.includeReversalZones===false) continue;
+    const existing=zones.find(z=>z.originIndex===origin.index && z.bottom===origin.bottom && z.top===origin.top);
+    if(existing) { if(layer==="major" && existing.layer==="internal" && (existing.invalidationIndex===undefined || existing.invalidationIndex>br.index)) existing.layer="major"; continue; }
+    const zone: AutomaticDemandZone={id:"auto-demand-"+String(bars[origin.index].time),originIndex:origin.index,originTime:bars[origin.index].time,confirmationIndex:br.index,confirmationTime:bars[br.index].time,breakoutIndex:br.index,higherHighIndex:br.index,higherHighTime:bars[br.index].time,higherHighPrice:bars[br.index].high,layer,bottom:origin.bottom,top:origin.top,previousHigh:br.price,previousHigherLow:prior?.wickPrice,setup,status:"fresh",active:true,touchCount:0,mitigationPercent:0};
+    zones.push(evaluateLifecycle(completed,zone));
   }
-
-  const includeReversalZones = options.includeReversalZones ?? true;
-  const maxZones = Math.max(1, options.maxZones ?? 24);
-  const structure = options.structure ?? buildCanonicalStructureSnapshot(bars);
-  const points = structure.confirmedPoints.filter(p=>p.layer==="external" && p.confirmationIndex<=structure.asOfIndex);
-  const completedBars = bars.slice(0,structure.asOfIndex+1);
-  const bullishLegs = getConfirmedBullishLegs(structure);
-  const zones: AutomaticDemandZone[] = [];
-
-  for (const higherHighPoint of bullishLegs) {
-    const swingConfirmationIndex = higherHighPoint.confirmationIndex;
-    const higherHighBar = bars[higherHighPoint.index];
-    if (!isFiniteBar(higherHighBar) || swingConfirmationIndex>structure.asOfIndex) continue;
-
-    /**
-     * Select the immediately preceding confirmed HH by chart position. A
-     * generic pivot, LH, or unrelated earlier structure point cannot validate
-     * demand.
-     */
-    const previousHighPoint = previousHigherHighByIndex(
-      points,
-      higherHighPoint,
-    );
-
-    if (!previousHighPoint) continue;
-
-    const previousHighBar = bars[previousHighPoint.index];
-    if (!isFiniteBar(previousHighBar)) continue;
-
-    const previousHighWick = previousHighPoint.wickPrice;
-    let confirmationIndex = -1;
-    for(let j=Math.max(previousHighPoint.index+1,previousHighPoint.confirmationIndex+1);j<=Math.min(higherHighPoint.index,structure.asOfIndex);j++){
-      if(bars[j].close>previousHighWick){confirmationIndex=j;break;}
-    }
-    if(confirmationIndex<0) continue;
-    const confirmationBar=bars[confirmationIndex];
-
-    /**
-     * Exact approved validation:
-     * - this completed HH must truly be above the previous HH;
-     * - the breakout candle must CLOSE above the previous HH wick.
-     *
-     * A wick-only sweep is liquidity interaction, not a structural break.
-     */
-    const completedHigherHigh =
-      higherHighPoint.wickPrice > previousHighWick;
-    const closedAbovePreviousWick =
-      confirmationBar.close > previousHighWick;
-
-    if (
-      !completedHigherHigh ||
-      !closedAbovePreviousWick
-    ) {
-      continue;
-    }
-
-    /**
-     * Start from the latest local pullback that immediately precedes the
-     * successful breakout. This separates failed pushes and consolidations
-     * into different legs.
-     */
-    const structuralSearchStart = previousHighPoint.index + 1;
-    const legStart = findLatestLocalLegBase(
-      bars,
-      structuralSearchStart,
-      confirmationIndex,
-    );
-
-    /**
-     * The breakout candle can itself be the FVG displacement candle. In that
-     * case, the three-candle FVG is not confirmed until the next candle.
-     *
-     * Allow exactly one candle after the breakout for confirmation. The loop
-     * below still rejects any FVG whose displacement candle occurs after the
-     * breakout, preventing later top-of-leg imbalances from being selected.
-     */
-    const fvgSearchEnd = Math.min(structure.asOfIndex,confirmationIndex+1);
-
-    let selectedFvgIndex: number | null = null;
-    let selectedOriginIndex: number | null = null;
-
-    /**
-     * Search forward from the leg base and select the FIRST bullish FVG.
-     * This keeps the demand zone at the base of the move instead of selecting
-     * a later imbalance near the HH.
-     */
-    for (
-      let fvgIndex = Math.max(2, legStart + 2);
-      fvgIndex <= fvgSearchEnd;
-      fvgIndex += 1
-    ) {
-      const displacementIndex = fvgIndex - 1;
-
-      /**
-       * The imbalance must belong to the move that performed the HH break.
-       * Only its confirming third candle may occur one bar later.
-       */
-      if (displacementIndex > confirmationIndex) continue;
-      if (!isBullishFvg(bars, fvgIndex)) continue;
-
-      const originIndex = getPreFvgCandleIndex(
-        bars,
-        fvgIndex,
-        legStart,
-      );
-
-      if (originIndex == null) continue;
-
-      selectedFvgIndex = fvgIndex;
-      selectedOriginIndex = originIndex;
-      break;
-    }
-
-    if (
-      selectedFvgIndex == null ||
-      selectedOriginIndex == null
-    ) {
-      continue;
-    }
-
-    const origin = bars[selectedOriginIndex];
-    const previousHigherLow = latestPointBefore(
-      points,
-      confirmationIndex,
-      ["HL"],
-    );
-
-    const setup: AutomaticDemandZoneSetup =
-      previousHigherLow && origin.low > previousHigherLow.wickPrice
-        ? "continuation"
-        : "reversal";
-
-    if (setup === "reversal" && !includeReversalZones) continue;
-
-    const zoneConfirmationIndex=Math.max(confirmationIndex,swingConfirmationIndex,selectedFvgIndex);
-    if(zoneConfirmationIndex>structure.asOfIndex) continue;
-    const baseZone: AutomaticDemandZone = {
-      id: [
-        "auto-demand",
-        String(origin.time),
-        String(confirmationBar.time),
-      ].join("-"),
-      originIndex: selectedOriginIndex,
-      originTime: origin.time,
-      confirmationIndex: zoneConfirmationIndex,
-      confirmationTime: bars[zoneConfirmationIndex].time,
-      breakoutIndex: confirmationIndex,
-      swingConfirmationIndex,
-      higherHighIndex: higherHighPoint.index,
-      higherHighTime: higherHighBar.time,
-      higherHighPrice: higherHighPoint.wickPrice,
-      fvgIndex: selectedFvgIndex,
-      fvgTime: bars[selectedFvgIndex].time,
-      bottom: origin.low,
-      top: origin.high,
-      previousHigh: previousHighWick,
-      previousHigherLow: previousHigherLow?.wickPrice,
-      setup,
-      status: "fresh",
-      active: true,
-      touchCount: 0,
-      mitigationPercent: 0,
-    };
-
-    const evaluated=evaluateLifecycle(completedBars,baseZone);
-    if(evaluated.invalidationIndex!==undefined && evaluated.invalidationIndex<=zoneConfirmationIndex) continue;
-    zones.push(evaluated);
-  }
-
-  return zones.slice(-maxZones);
+  return zones.slice(-Math.max(1,options.maxZones??24));
 }
 
 function normalizeSymbol(symbol?: string): string {
