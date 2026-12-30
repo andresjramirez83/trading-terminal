@@ -498,3 +498,73 @@ if bar_index == 9
   const result = await liquidityReplay(rows,{source})
   assert.deepEqual(result.setups.map(t => t.x), [result.time(8)])
 })
+
+// A major low can stay pending for many bars before its native confirmation.
+// Feed the study prices at the pivot boundary. No symbol or price constants
+// are needed by the production study.
+const selloff = [
+  [1.01,1.26,1.12], [.86,1.11,.92], [.80,.92,.83], [.82,.88,.87],
+  [.78,.875,.79], [.73,.80,.75], [.70,.75,.72], [.6613,.74,.68],
+  [.69,.83,.81], [.81,1.35,1.30],
+]
+const swingSetup = `
+if bar_index == 0
+    swingHigh.currentLevel := 1.26
+    swingHigh.barTime := time
+    swingLow.currentLevel := 1.01
+    swingLow.barTime := time
+currentAlerts.swingBullishBOS := bar_index == 9
+`
+const protectedLows = result => result.boxes.filter(b => b.text === majorLow)
+const lowBounds = result => protectedLows(result).map(b => [b.bottom, b.top])
+
+test('major low stops at the swept swing before a one-bar lower high', async () => {
+  const result = await replay(selloff, swingSetup)
+  assert.deepEqual(lowBounds(result), [[.6613,.80]])
+  assert.equal(protectedLows(result)[0].left, bars(selloff)[7].openTime)
+  assert.deepEqual(lowBounds(await replay(selloff.slice(0,-1), swingSetup)), [])
+  assert.deepEqual(lowBounds(await replay(selloff.with(9,[.81,1.35,1.26]), swingSetup)), [])
+  assert.deepEqual(lowBounds(await replay(selloff, swingSetup.replace('swingBullishBOS', 'internalBullishBOS'))), [])
+})
+
+test('a straight decline or a rebound reaching the prior high cannot create a lower high', async () => {
+  const straight = selloff.with(3,[.79,.84,.80])
+  assert.deepEqual(lowBounds(await replay(straight, swingSetup)), [[.6613,1.01]])
+  for (const high of [1.26,1.28]) {
+    assert.deepEqual(lowBounds(await replay(selloff.with(3,[.82,high,.87]), swingSetup)), [[.6613,1.01]])
+  }
+})
+
+test('the last strictly swept trough wins, with no change on a touch or after confirmation', async () => {
+  const two = selloff.with(6,[.75,.79,.78])
+  assert.deepEqual(lowBounds(await replay(two, swingSetup)), [[.6613,.73]])
+  assert.deepEqual(lowBounds(await replay(two.with(7,[.73,.78,.75]).with(8,[.74,.83,.81]), swingSetup)), [[.73,.80]])
+  const held = [...two, [.68,1.3,.72], [.6613,.75,.71]]
+  assert.deepEqual(lowBounds(await replay(held, swingSetup)), [[.6613,.73]])
+  const broken = await replay([...held,[.65,.72,.68]], swingSetup)
+  assert.equal(protectedLows(broken)[0].extend, 'n')
+  assert.deepEqual(lowBounds(broken), [[.6613,.73]])
+})
+
+test('post-change and reversal paths respect the same swept low without borrowing a later pivot', async () => {
+  const rows = [[1.1,1.26,1.20],...selloff,[1.30,1.5,1.45]]
+  const pivot = `
+if bar_index == 2
+    internalLow.currentLevel := 1.01
+    internalLow.barTime := time[1]
+`
+  const transition = pivot + `
+currentAlerts.swingBullishCHoCH := bar_index == 0
+`
+  assert.deepEqual(lowBounds(await replay(rows,transition)), [[.6613,.80]])
+  const reversal = pivot + `
+swingTrend.bias := bar_index < 10 ? BEARISH : BULLISH
+if bar_index == 0
+    swingHigh.currentLevel := 1.26
+    swingHigh.barTime := time
+currentAlerts.swingBullishCHoCH := bar_index == 10
+currentAlerts.swingBullishBOS := bar_index == 11
+`
+  assert.deepEqual(lowBounds(await replay(rows.slice(0,-1),reversal)), [])
+  assert.deepEqual(lowBounds(await replay(rows,reversal)), [[.6613,.80]])
+})
