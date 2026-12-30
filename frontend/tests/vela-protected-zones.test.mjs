@@ -317,17 +317,18 @@ plot(visibleFailures, title="failedHighCount")
 })
 
 test('failed high requires a fresh high, immediate rejection, and an intact peak', async () => {
-  for (const [i, row] of [
+  for (const [i, row, expected = []] of [
     [3,[14,20,16]], // equal previous reference
     [6,[18,23,20]], // no close above
     [6,[21,23,22]], // gap clear of the level
     [7,[19,22,20]], // equal return close
     [7,[19,22,20.5]], // still above, too late to return on a future candle
     [7,[17,22,17.8]], // already broke the floor on the return bar
-    [7,[19,24,19.8]], // peak already exceeded
+    // The higher wick rejects 23 in its own right. It must never revive 20.
+    [7,[19,24,19.8], [['High Liquidity',23,24]]],
     [8,[19,23.1,19.8]], // new extreme while waiting
   ]) {
-    assert.deepEqual(summary(await replay(failure.with(i,row),'')), [], 'bar '+i+' '+row)
+    assert.deepEqual(summary(await replay(failure.with(i,row),'')), expected, 'bar '+i+' '+row)
   }
   // A multi-candle rally cannot revive a stale reference and stretch
   // the original high over the whole advance.
@@ -383,4 +384,117 @@ test('full study draws the same failed high across chart intervals without injec
     assert.equal(boxes[0].left, data[warmup.length + 6].openTime)
     assert.ok(boxes[0].right > data.at(-1).openTime)
   }
+})
+
+// Synthetic candles. Keep the new overlays independent of structure alerts.
+const rejection = [
+  [11,14,13], [12,16,14], [12,15,13], [13,17,15], [14,18,17],
+  [16,20,18], [17,22,19], [16,19,17], [14,18,16],
+]
+const reclaim = [
+  [13,15,14], [12,16,14], [10,14,12], [11,17,13], [12,20,17],
+  [13,18,16], [12,20,15], [11,17.5,14], [9,16.5,12],
+]
+
+async function liquidityReplay(rows, {source = PROTECTED_STRUCTURE_SOURCE, native = false, live = false} = {}) {
+  const data = bars(rows)
+  if (live) {
+    const start = Date.now() - 10000 - (rows.length - 1) * 300000
+    for (const [i, bar] of data.entries()) {
+      bar.openTime = start + i * 300000
+      bar.closeTime = bar.openTime + 299999
+    }
+  }
+  const {plots} = await new PineTS(data, 'TEST', '5').run((native ? LUXALGO_STRUCTURE_SOURCE : inputStudy) + source + `
+plot(adzLiquidityAbove, title="overhead")
+plot(adzReclaimedLow, title="reclaim")
+plot(adzReclaimTags.size(), title="markers")
+`)
+  const visible = key => (plots[key]?.data[0]?.value ?? []).filter(o => !o._deleted)
+  const tags = visible('__labels__')
+  return {
+    bands: visible('__boxes__').filter(b => b.text === 'High Liquidity'),
+    equal: tags.filter(t => t.text === 'Liquidity'),
+    setups: tags.filter(t => t.text === 'Sweep + Liquidity'),
+    lines: visible('__lines__'),
+    overhead: plots.overhead.data.map(p => p.value),
+    reclaimed: plots.reclaim.data.map(p => p.value),
+    markers: plots.markers.data.map(p => p.value),
+    time: i => data.at(i).openTime,
+  }
+}
+
+test('high liquidity anchors to the rejection only after a later closed candle breaks its low', async () => {
+  const result = await liquidityReplay(rejection)
+  assert.deepEqual(result.bands.map(b => [b.left,b.bottom,b.top,b.extend]), [[result.time(6),20,22,'r']])
+  assert.deepEqual((await liquidityReplay(rejection.slice(0,-1))).bands, []) // close on the low
+  assert.deepEqual((await liquidityReplay(rejection, {live:true})).bands, [])
+  assert.equal((await liquidityReplay([...rejection,[13,22,16]])).bands.length, 1)
+  assert.deepEqual((await liquidityReplay([...rejection,[13,22.1,16]], {live:true})).bands, [])
+})
+
+test('equal highs, stale references, breakouts, oversized wicks and cancelled rejections leave no new band', async () => {
+  for (const [i,row] of [[6,[17,20,19]], [1,[12,20,14]], [6,[17,22,21]], [6,[17,27,19]],
+    [7,[16,21,20.5]], [7,[16,23,22.5]]]) {
+    assert.deepEqual((await liquidityReplay(rejection.with(i,row))).bands, [], 'bar '+i+' '+row)
+  }
+  const source = seeded(`
+if bar_index == 8
+    adzCreate(false, 20.0, 22.0, time[2], 2, false)
+`, PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(summary(await replay(rejection, '', source)), [[high,20,22]])
+})
+
+test('equal prints connect once, stop at the last touch and do not count as a sweep', async () => {
+  const rows = [...reclaim.slice(0,8),[11,20,15],[12,21,20.5]]
+  const result = await liquidityReplay(rows)
+  assert.deepEqual(result.equal.map(t => [t.x,t.y]), [[result.time(6),20]])
+  const dotted = result.lines.filter(l => l.style === 'style_dotted')
+  assert.deepEqual(dotted.map(l => [l.x1,l.x2,l.y1,l.y2,l.extend]), [[result.time(4),result.time(8),20,20,'n']])
+  assert.deepEqual(result.setups, [])
+  assert.deepEqual(result.overhead.map(Number.isFinite), rows.map((_,i) => i === 7))
+  assert.deepEqual((await liquidityReplay(reclaim.slice(0,7), {live:true})).equal, [])
+})
+
+test('the full study marks a low sweep only at the close with an earlier untouched pair overhead', async () => {
+  const result = await liquidityReplay([...reclaim,[8,16,12],[11,21,20]], {native:true})
+  assert.deepEqual(result.setups.map(t => [t.x,t.y]), [[result.time(8),9]])
+  assert.equal(result.overhead[8], 20)
+  assert.equal(result.reclaimed[8], 10)
+  assert.deepEqual(result.markers, [0,0,0,0,0,0,0,0,1,1,1])
+  assert.ok(result.lines.some(l => l.style === 'style_dashed' && l.x1 === result.time(2)
+    && l.x2 === result.time(8) && l.y1 === 10 && l.y2 === 10 && l.extend === 'n'))
+  assert.deepEqual((await liquidityReplay(reclaim, {live:true})).setups, [])
+})
+
+test('no setup on a touch, failed reclaim, near match, late match or consumed liquidity', async () => {
+  for (const rows of [
+    reclaim.with(8,[10,16.5,12]), // exact low
+    [...reclaim.with(8,[9,16.5,10]), [8,15.5,11]], // no second chance
+    reclaim.with(6,[12,19.9999,15]), // genuinely different highs
+    reclaim.with(6,[12,19,15]).with(8,[9,20,12]), // pair completed on the sweep
+    [...reclaim.with(6,[12,19,15]), [12,20,18]], // pair only known later
+    reclaim.with(7,[11,21,14]), // already taken
+    reclaim.with(8,[9,20,12]), // reached on the reclaim
+    reclaim.with(8,[9,21,12]), // both sides swept
+  ]) assert.deepEqual((await liquidityReplay(rows)).setups, [], JSON.stringify(rows))
+})
+
+test('liquidity controls are independent and signals survive a later native IPL', async () => {
+  const without = key => PROTECTED_STRUCTURE_SOURCE.replace(key+' = input.bool(true',key+' = input.bool(false')
+  const hidden = await liquidityReplay(reclaim,{source:without('adzShowEqual')})
+  assert.deepEqual(hidden.equal, [])
+  assert.equal(hidden.setups.length, 1)
+  const off = await liquidityReplay(reclaim,{source:without('adzShowReclaim')})
+  assert.equal(off.equal.length, 1)
+  assert.deepEqual(off.setups, [])
+  assert.deepEqual((await liquidityReplay(rejection,{source:without('adzShowRejection')})).bands, [])
+  const source = seeded(`
+if bar_index == 9
+    adzCreate(true, 10.0, 9.0, time[1], 2, false)
+`, PROTECTED_STRUCTURE_SOURCE)
+  const rows = [...reclaim,[11,18.5,16]]
+  assert.deepEqual(summary(await replay(rows, '', source)), [[low,9,10]])
+  const result = await liquidityReplay(rows,{source})
+  assert.deepEqual(result.setups.map(t => t.x), [result.time(8)])
 })
