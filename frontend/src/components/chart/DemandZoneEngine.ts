@@ -42,16 +42,11 @@ export interface AutomaticDemandZone {
 }
 
 export interface AutomaticDemandZoneOptions {
-  /**
-   * @deprecated Demand is now always anchored to the exact candle immediately
-   * before the FVG displacement candle.
-   */
+  /** @deprecated Origins are determined by the structural high and selling swing. */
   maxOriginLookback?: number;
-  /** @deprecated The full confirmed HH leg is now searched for its FVG. */
+  /** @deprecated Structural confirmation does not require a fair value gap. */
   maxFvgBarsAfterBreak?: number;
-  /**
-   * @deprecated The pre-FVG candle no longer needs to be bearish or indecision.
-   */
+  /** @deprecated Only candles that close below their open count as selling. */
   indecisionBodyPercent?: number;
   /** Keep reversal demand zones whose origin formed below the prior HL. */
   includeReversalZones?: boolean;
@@ -97,13 +92,34 @@ export function findDemandOrigin(bars: CleanBar[], start: number, end: number) {
   for (let i=low-1;i>start;i--) {
     if (bars[i].high > bars[i-1].high && bars[i].high > bars[i+1].high) { first=i; break; }
   }
-  const reds: number[]=[];
-  for(let i=first;i<=low;i++) if(bars[i].close<bars[i].open) reds.push(i);
-  if(!reds.length) return null;
+  // Keep only the last uninterrupted group of red candles in this swing.
+  let last = low;
+  while (last >= first && bars[last].close >= bars[last].open) last--;
+  if (last < first) return null;
+  let redStart = last;
+  while (redStart > first && bars[redStart-1].close < bars[redStart-1].open) redStart--;
+  const reds = Array.from({ length: last - redStart + 1 }, (_, i) => redStart + i);
   const bottom=Math.min(...reds.map(i=>bars[i].low));
   const top=Math.max(...reds.map(i=>bars[i].high));
   if(top<=bottom || bars.slice(low+1,end+1).some(b=>b.close<bottom)) return null;
   return {index:reds[0],bottom,top};
+}
+
+// A red candle can set the high and also be the entire selling formation.
+// Compare wick lows only through the confirmed break. Later candles belong
+// to the zone's lifecycle and must never change its origin.
+function originForHighBreak(bars: CleanBar[], reference: number, end: number) {
+  const pivot = bars[reference];
+  if (pivot && pivot.close < pivot.open && bars[end].close > pivot.high + 1e-9) {
+    for (let i = reference + 1; i <= end; i++) {
+      const bar = bars[i];
+      if (bar.close < bar.open && bar.low < pivot.low) {
+        return findDemandOrigin(bars, reference + 1, end);
+      }
+    }
+    return { index: reference, bottom: pivot.low, top: pivot.high };
+  }
+  return findDemandOrigin(bars, reference + 1, end);
 }
 
 function evaluateLifecycle(
@@ -169,10 +185,22 @@ export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDe
   const structure=options.structure ?? buildCanonicalStructureSnapshot(bars);
   const completed=bars.slice(0,structure.asOfIndex+1);
   const zones: AutomaticDemandZone[]=[];
-  const breaks=structure.breaks.filter(b=>b.side==="high" && b.index<=structure.asOfIndex && b.referenceIndex<b.index).sort((a,b)=>a.index-b.index);
-  for(const br of breaks) {
-    if (!bars[br.index] || bars[br.index].close<=br.price+1e-9) continue;
-    const origin=findDemandOrigin(bars,br.referenceIndex+1,br.index);
+  // Resolve external/major changes before internal breaks on the same bar.
+  const breaks = structure.breaks
+    .filter(b => b.index <= structure.asOfIndex && b.referenceIndex >= 0 && b.referenceIndex < b.index)
+    .sort((a, b) => a.index - b.index || Number(a.layer === "internal") - Number(b.layer === "internal"));
+  let trend: "neutral" | "bullish" | "bearish" = "neutral";
+  for (const br of breaks) {
+    const candle = bars[br.index];
+    if (!candle) continue;
+    const bullish = br.side === "high";
+    if (bullish ? candle.close <= br.price + 1e-9 : candle.close >= br.price - 1e-9) continue;
+    if (br.layer !== "internal") {
+      if (!bullish) trend = "bearish";
+      else if (trend !== "bearish" || br.label.endsWith("CHoCH")) trend = "bullish";
+    }
+    if (!bullish || trend !== "bullish") continue;
+    const origin = originForHighBreak(bars, br.referenceIndex, br.index);
     if (!origin) continue;
     const layer=br.layer==="internal" ? "internal" : "major";
     const prior=structure.confirmedPoints.filter(p=>p.side==="low" && p.layer===br.layer && p.index<origin.index && p.confirmationIndex<br.index).sort((a,b)=>b.index-a.index)[0];
