@@ -279,7 +279,7 @@ test('chart demand keeps green major zones and separate internal levels above th
   }
 })
 
-test('failed internal demand stays in analysis and remains hidden after a reclaim', () => {
+test('failed internal demand stays in analysis and ends at the first break even after a reclaim', () => {
   const data = bars([pivot,green,breakout,
     [4.56,4.60,4.35,4.41],[4.41,4.79,4.40,4.70],
     [4.20,4.21,3.81,3.90],[4.01,4.45,3.75,3.85],
@@ -288,13 +288,13 @@ test('failed internal demand stays in analysis and remains hidden after a reclai
   const shown = chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex:8})
   assert.ok(shown.some(d=>d.zone.originIndex===6 && d.extend))
   assert.ok(shown.every(d=>d.color===(d.zone.active?'#22c55e':'#16a34a')))
-  assert.equal(shown.some(d=>d.startIndex===3),false)
+  assert.deepEqual(shown.filter(d=>d.startIndex===3).map(d=>[d.endIndex,d.extend,d.label]),[[5,false,'']])
   const failed=detect(data,{structure:{confirmedPoints:[],breaks,asOfIndex:8}}).find(z=>z.originIndex===3)
   assert.equal(failed.invalidationIndex,5)
   assert.equal(failed.status,'invalidated')
 })
 
-test('DFLI-style promoted major survives a breakdown while failed separate internal demand disappears', () => {
+test('DFLI-style promoted major survives a breakdown while failed separate internal demand stops', () => {
   for(const [bottom,top,layer,visible] of [
     [3.96,4.18,'internal',false],[3.89,4.20,'external',false],
     [3.92,4.33,'internal',false],[3.60,3.99,'external',true],
@@ -311,7 +311,8 @@ test('DFLI-style promoted major survives a breakdown while failed separate inter
     assert.deepEqual(shown.filter(d=>d.startIndex===2).map(d=>[d.zone.bottom,d.zone.top,d.endIndex,d.extend]),[[3.92,4.33,8,true]])
     const beforeFailure=chartDemandZones(data,{...snapshot,asOfIndex:7})
     assert.equal(beforeFailure.some(d=>d.startIndex===6),visible)
-    assert.equal(shown.some(d=>d.startIndex===6),visible && layer!=='internal')
+    assert.equal(shown.some(d=>d.startIndex===6),visible)
+    if(visible && layer==='internal')assert.equal(shown.find(d=>d.startIndex===6).extend,false)
   }
 })
 
@@ -411,7 +412,7 @@ test('protected display hides retired demand until a strict reclaim',()=>{
   assert.equal(at(5)[0].startIndex,0)
 })
 
-test('protected leg retains overnight wick across midnight and hides only the failed internal base',()=>{
+test('protected leg retains overnight wick across midnight and truncates only the failed internal base',()=>{
   const data=bars([pivot,green,breakout,
     [4.56,4.60,4.35,4.41],[4.41,4.79,4.40,4.70],
     [4.70,4.73,4.30,4.35],[4.35,4.40,4.26,4.28],
@@ -422,8 +423,10 @@ test('protected leg retains overnight wick across midnight and hides only the fa
   const display=i=>chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex:i},data[0].time*1000)
   assert.equal(display(4).find(d=>d.startIndex===3)?.label,'INTERNAL DEMAND')
   assert.ok(display(5).some(d=>d.startIndex===3))
-  assert.ok(!display(6).some(d=>d.startIndex===3))
-  assert.ok(!display(8).some(d=>d.startIndex===3))
+  for(const i of [6,8]){
+    const ended=display(i).find(d=>d.startIndex===3)
+    assert.deepEqual([ended.endIndex,ended.extend,ended.label],[6,false,''])
+  }
   assert.equal(display(8).find(d=>d.startIndex===7)?.label,'INTERNAL DEMAND')
   assert.ok(display(8).some(d=>d.startIndex===0 && d.label==='DEMAND'))
 })

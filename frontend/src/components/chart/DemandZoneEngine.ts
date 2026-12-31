@@ -350,12 +350,10 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     }
     if (higher) original.layer = "major";
     else if (demandStartMs !== undefined) original.layer = "internal";
-    // Only the display drops failed internal demand. Never let it absorb
-    // a new base at the same price or reactivate on a later reclaim.
-    if (original.layer === "internal" && original.invalidationIndex !== undefined) continue;
-    // Earlier confirmed bands own their price range, including during a
-    // temporary breakdown. A later layer change must not redraw a retest.
     const nested = kept.some(parent => {
+      // A broken internal band no longer owns this price range.
+      if (parent.layer === "internal" && parent.invalidationIndex !== undefined &&
+          original.originIndex >= parent.invalidationIndex) return false;
       if (original.bottom >= parent.bottom && original.bottom <= parent.top) {
         if (original.layer === "major") parent.layer = "major";
         return true;
@@ -369,7 +367,7 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     });
     if (nested) continue;
     let zone = original;
-    while (zone.invalidationIndex !== undefined) {
+    while (zone.layer !== "internal" && zone.invalidationIndex !== undefined) {
       let next = zone.invalidationIndex + 1;
       while (next < completed.length && completed[next].close <= original.top) next++;
       if (next >= completed.length) break;
@@ -379,10 +377,11 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     }
     kept.push(zone);
   }
-  return kept.filter((zone,i) => zone.active || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => ({
-    zone, startIndex: zone.originIndex, endIndex: structure.asOfIndex, extend: true,
+  return kept.filter((zone,i) => zone.active || zone.layer === "internal" || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => ({
+    zone, startIndex: zone.originIndex, endIndex: zone.layer === "internal" ? (zone.invalidationIndex ?? structure.asOfIndex) : structure.asOfIndex,
+    extend: zone.layer !== "internal" || zone.invalidationIndex === undefined,
     color: zone.active ? "#22c55e" : "#16a34a",
-    label: (zone.active ? "" : "OLD ") + (zone.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND"),
+    label: zone.layer === "internal" ? (zone.active ? "INTERNAL DEMAND" : "") : (zone.active ? "DEMAND" : "OLD DEMAND"),
   }));
 }
 
