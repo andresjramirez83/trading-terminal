@@ -51,8 +51,9 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       const internal=b.layer==="internal", active=b.end===undefined;
       const start=t(b.sweepIndex), stop=t(b.end??bars.length-1);
       if(b.side==="sell-side"){
-        items.push({kind:"box",t:start,p:b.zoneLow,t2:stop,p2:b.zoneHigh,
-          color:"transparent",fill:internal?"#d1d5db2e":"#d1d5db47",extend:active});
+        // Keep the original bullish sweep visible like demand, even after its active period.
+        items.push({kind:"box",t:start,p:b.zoneLow,t2:lastTime,p2:b.zoneHigh,
+          color:"#d1d5db",fill:internal?"#d1d5db2e":"#d1d5db47",extend:true});
         text(start,b.zoneHigh,internal?"ILB":"LB","#d1d5db");
         continue;
       }
