@@ -631,3 +631,35 @@ test('label cleanup keeps sweep records and dashed lines after a failed reclaim'
     assert.ok(r.lines.some(l=>l.style==='style_dashed' && l.y1===10 && l.x2===r.time(8)))
   }
 })
+
+async function iphRetest(peak, major=false, priorHigh=4.68) {
+  const rows = [[4.58,4.88,4.62],[4.48,4.65,4.50],[4.40,priorHigh,4.52],
+    [4.39,peak,4.46],[4.25,4.53,4.30]]
+  const source = seeded(`
+if bar_index == 1
+    adzCreate(false, 4.74, 4.88, time[1], 1, false)
+if bar_index == 4
+    adzCreate(false, 4.60, ${peak}, time[1], 2, ${major})
+`, PROTECTED_STRUCTURE_SOURCE)
+  return {result:await replay(rows,'',source), times:bars(rows).map(b=>b.openTime)}
+}
+
+test('IPH retest at either boundary or inside keeps one original zone and label', async () => {
+  for (const peak of [4.74,4.82,4.88]) {
+    const {result,times} = await iphRetest(peak)
+    assert.deepEqual(result.counts,[0,1,1,1,1])
+    assert.deepEqual(summary(result),[[high,4.74,4.88]])
+    assert.equal(result.boxes[0].left,times[0])
+  }
+})
+
+test('IPH retest filter allows separate lower highs, swept highs and major confirmations', async () => {
+  const lower = await iphRetest(4.73)
+  assert.deepEqual(summary(lower.result),[[high,4.74,4.88],[high,4.60,4.73]])
+  const higher = await iphRetest(4.89)
+  assert.deepEqual(summary(higher.result),[['',4.74,4.88],[high,4.60,4.89]])
+  const consumed = await iphRetest(4.82,false,4.91)
+  assert.deepEqual(summary(consumed.result),[['',4.74,4.88],[high,4.60,4.82]])
+  const major = await iphRetest(4.82,true)
+  assert.deepEqual(summary(major.result),[[high,4.74,4.88],[majorHigh,4.60,4.82]])
+})
