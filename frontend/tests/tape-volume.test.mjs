@@ -72,10 +72,10 @@ test("white words stay centered inside each marked bar with no badge or outside 
   assert.deepEqual(names(tapeShapes(frame(10.8,{data}),tapePins([mark(465),mark(480,"strong")],bars,1))),["BUYERS+"])
 })
 
-test("narrow, missing, zero, clipped or hidden columns never produce floating words", () => {
+test("missing, zero, clipped or hidden columns never produce floating words", () => {
   const pins=tapePins([mark(210)],bars,1)
   const data=withVolume({})
-  for(const view of [frame(6,{data}),frame(14,{data,offset:-40}),frame(15,{data,offset:-300}),
+  for(const view of [frame(14,{data,offset:-40}),frame(15,{data,offset:-300}),
     frame(15,{data,height:0}),frame(14),frame(14,{data:withVolume({3:0})}),
     frame(14,{data:withVolume({3:NaN})}),
     {...frame(14,{data}),proj:{}},{...frame(14,{data}),x:()=>NaN}]) {
@@ -231,4 +231,22 @@ test("loader polls an in-progress day without starting a second replay when the 
   assert.equal(readTapeHistoryStatus("POLL")?.ready,1)
   assert.deepEqual(calls,["GET","POST","GET"])
   assert.deepEqual(readMarks("POLL"),[{end,level:"strong"}])
+})
+
+test("5m warnings remain visible at narrow zoom and stay on their own bars",()=>{
+  const data=withVolume({0:1000,5:3,10:5}).filter((_,i)=>i%5===0)
+  const pins=tapePins([mark(315),mark(615,"strong")],data,5)
+  for(const step of [6,8.5,9]) {
+    const view=frame(step,{data})
+    view.x=time=>30+(time-t)/300000*step
+    view.proj.pxToPoint=x=>({time:t+(x-30)/step*300000})
+    view.proj.barsBetween=(a,b)=>Math.abs(b-a)/300000
+    const shapes=tapeShapes(view,pins)
+    assert.deepEqual(names(shapes),["BUYERS","BUYERS+"])
+    for(const [i,shape] of shapes.entries()) {
+      assert.ok(Math.abs(shape.at[0]-view.x(pins[i].time))<1)
+      assert.equal(shape.color,"#ffffff")
+    }
+    assert.ok(shapes[1].at[1]-shapes[0].at[1]>35)
+  }
 })

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { History, Volume2, VolumeX } from "lucide-react";
 import { readTape, soundTape, TAPE_EVENT, TAPE_SOUND_KEY, type TapeSnapshot } from "../../services/tapeWarnings";
-import { readTapeHistoryStatus, rememberMark, retryTapeHistory, watchTapeHistoryStatus } from "./vela/TapeVolume";
+import { readMarks, watchMarks, readTapeHistoryStatus, rememberMark, retryTapeHistory, watchTapeHistoryStatus } from "./vela/TapeVolume";
 
 const statuses = {
   warming: "Learning the previous minute",
@@ -21,6 +21,13 @@ function mutedPreference() {
 
 function TapeHistoryStatus({ ticker }: { ticker: string }) {
   const [status,setStatus]=useState(()=>readTapeHistoryStatus(ticker));
+  const [count,setCount]=useState(()=>readMarks(ticker).length);
+  useEffect(()=>{
+    const update=()=>setCount(readMarks(ticker).length);
+    const off=watchMarks(ticker,update);
+    update();
+    return off;
+  },[ticker]);
   useEffect(()=>{
     const refresh=()=>setStatus(readTapeHistoryStatus(ticker));
     const off=watchTapeHistoryStatus(ticker,refresh);
@@ -28,15 +35,16 @@ function TapeHistoryStatus({ ticker }: { ticker: string }) {
     return off;
   },[ticker]);
   if(!status?.total)return null;
-  const title=status.busy
+  const progress=status.busy
     ? "Loading historical SIP warnings · "+(status.day??"")+" · "+status.ready+"/"+status.total+" sessions"
     : "Historical SIP warnings · "+status.ready+"/"+status.total+" sessions loaded"+(status.failed?" · "+status.failed+" failed · click to retry":" · click to refresh");
+  const title=ticker+" · "+count+" tape warnings across loaded and saved sessions · "+progress;
   return <button type="button" disabled={status.busy} aria-label={title} title={title}
     onClick={()=>retryTapeHistory(ticker)}
     style={{display:"inline-flex",alignItems:"center",gap:3,height:28,padding:"0 6px",borderRadius:6,
       border:"1px solid #374151",background:"#111923",color:status.failed?"#fbbf24":"#cbd5e1",fontSize:11,
       cursor:status.busy?"wait":"pointer"}}>
-    <History size={14}/>{status.busy?"…":status.failed?"!": "✓"}
+    <History size={14}/>{count}{status.busy?"…":status.failed?"!": "✓"}
   </button>;
 }
 

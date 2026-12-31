@@ -258,8 +258,8 @@ export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
   if (!pane || !(pane.height > 0) || !c.proj.barsBetween || !c.bars) return [];
   const timeAt = (x: number) => c.proj.pxToPoint(x, pane.top, "price").time;
   const step = c.width / c.proj.barsBetween(timeAt(0), timeAt(c.width));
-  const width = Math.floor(step * 0.7 + 1e-8);
-  if (!Number.isFinite(width) || width < 6) return [];
+  if (!Number.isFinite(step) || step <= 0) return [];
+  const width = Math.max(1, Math.floor(step * 0.7 + 1e-8));
   const inView = pins.filter(pin => {
     const x = c.x(pin.time);
     return x >= width / 2 && x <= c.width - width / 2;
@@ -283,18 +283,35 @@ export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
   const maxHeight = pane.height * Math.max(.05, Math.min(.5, heightPct / 100));
   const bottom = pane.top + pane.height;
   const shapes = [];
-  for (const pin of inView) {
+  const occupied: {x:number; y:number; half:number; radius:number}[] = [];
+  // Give strong signals first choice of space in dense views.
+  const ordered = [...inView].sort((a,b) =>
+    Number(b.level==="strong")-Number(a.level==="strong") || b.time-a.time);
+  for (const pin of ordered) {
     const volume = visible.get(pin.time);
     if (!volume) continue;
     const height = maxHeight * (volume / peak);
     const text = pin.level === "strong" ? "BUYERS+" : "BUYERS";
-    const fit = lettering(text, c.theme.font, width);
+    const font = c.theme?.font || "sans-serif";
+    const fit = lettering(text, font, width) ?? lettering(text, font, 9);
     if (!fit || fit.length + 4 > pane.height) continue;
+    const x = c.x(pin.time), half = fit.length / 2, radius = fit.size * 0.4;
+    if (x < radius || x > c.width - radius) continue;
+    let y = bottom - Math.max(height / 2, half + 2);
+    // Keep the time fixed. Stagger neighboring words vertically, staying
+    // near the volume band, even when the histogram columns are very thin.
+    const floor = bottom - Math.min(pane.height, maxHeight + fit.length + 4);
+    const near = occupied.filter(o => Math.abs(x-o.x) < radius+o.radius+1);
+    for (const o of near.sort((a,b)=>b.y-a.y)) {
+      if (Math.abs(y-o.y) < half+o.half+3) y = o.y-o.half-half-3;
+    }
+    if (y-half < floor) continue;
+    occupied.push({x,y,half,radius});
     shapes.push({
-      kind: "text", text, at: [c.x(pin.time) + fit.dx, bottom - Math.max(height / 2, fit.length / 2 + 2) + fit.dy],
+      kind: "text", text, at: [x + fit.dx, y + fit.dy],
       angle: -Math.PI / 2, color: "#ffffff", bold: true, size: fit.size,
       align: "center", baseline: "middle", front: true, hit: false,
     });
   }
-  return shapes;
+  return shapes.sort((a,b)=>a.at[0]!-b.at[0]!);
 }
