@@ -13,21 +13,30 @@ const sequence=[
  [.9598,.96,.6893,.8219],[.8225,.92,.82,.9146]
 ].map(([open,high,low,close],i)=>({time:i*900000,open,high,low,close}));
 const show=rows=>internalHighBoxes(rows,"15m").filter(z=>z.t===3*900000);
-test("VIVK sweep waits for a completed bearish break and draws from 1.17 to 1.19",()=>{
- assert.deepEqual(show(sequence.slice(0,-1)),[]);
- const [z]=show(sequence);
- assert.deepEqual([z.p,z.p2,z.extend,z.label],[1.17,1.19,true,"15m IPH 1.1700–1.1900"]);
- for(const close of [.896,.90]){
-   const bars=structuredClone(sequence);
-   bars[17].close=close;
-   assert.deepEqual(show(bars),[]);
+test("VIVK internal BOS breaks 1.00, skips the pre-break 1.15 and confirms the 1.16 lower high",()=>{
+ for(let n=4;n<16;n++) assert.deepEqual(show(sequence.slice(0,n)),[]);
+ const [z]=show(sequence.slice(0,16));
+ assert.deepEqual([z.p,z.p2,z.extend,z.label],[1.16,1.19,true,"15m IPH 1.1600–1.1900"]);
+ assert.deepEqual([z.color,z.fill],["#facc15","#facc152e"]);
+ assert.deepEqual(show(sequence),[z]);
+ assert.deepEqual(internalHighBoxes(sequence,"15m"),[z]);
+});
+test("wick below the low or an equal close is insufficient",()=>{
+ const rows=structuredClone(sequence.slice(0,16));
+ for(const b of rows.slice(7,13)) b.close=Math.max(1,b.close);
+ assert.deepEqual(show(rows),[]);
+});
+test("a higher wick cancels the pending setup and an equal high is not a lower high",()=>{
+ for(const high of [1.19,1.20]){
+   const rows=structuredClone(sequence.slice(0,16));
+   rows[13].high=high;
+   assert.deepEqual(show(rows),[]);
  }
 });
-test("equal high never sweeps and a sweep without a structural close waits",()=>{
+test("an ordinary swing high can anchor the box without a rejection close",()=>{
  const rows=structuredClone(sequence);
- rows[3].high=1.17;
- assert.deepEqual(show(rows),[]);
- assert.deepEqual(show(sequence.slice(0,10)),[]);
+ rows[3].close=1.18;
+ assert.equal(show(rows)[0].p,1.16);
 });
 test("retest preserves the high, a higher wick ends the original box without a label",()=>{
  const rows=structuredClone(sequence);

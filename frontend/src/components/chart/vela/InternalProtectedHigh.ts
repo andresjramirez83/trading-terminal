@@ -1,53 +1,46 @@
-type Bar={time:number;open:number;high:number;low:number;close:number};
-type Candidate={t:number;p:number;p2:number;breakLow:number};
-type Zone=Candidate & {confirmedAt:number;t2?:number};
+type Bar = { time: number; open: number; high: number; low: number; close: number };
+type Setup = { t: number; high: number; low?: number; breakIndex?: number };
+type Zone = { t: number; p: number; p2: number; t2?: number };
 
-// Native chart bars, in milliseconds. The final bar is still forming.
-export function internalHighBoxes(bars:readonly Bar[],tf:string){
-  const zones:Zone[]=[];
-  let active:Zone[]=[];
-  let pending:Candidate[]=[];
-  let pullback:number|undefined;
-  for(let i=1;i<bars.length-1;i++){
-    const b=bars[i],prev=bars[i-1];
-    active=active.filter(z=>{
-      if(b.high<=z.p2)return true;
-      z.t2=b.time;
+// Native bars are in milliseconds. Ignore the forming candle, including
+// when confirming a pivot with its right-hand neighbor.
+export function internalHighBoxes(bars: readonly Bar[], tf: string) {
+  const zones: Zone[] = [];
+  let pending: Setup[] = [];
+  for (let i = 2; i < bars.length - 1; i++) {
+    const left = bars[i - 2], pivot = bars[i - 1], bar = bars[i];
+    const peak = pivot.high > left.high && pivot.high > bar.high;
+    const trough = pivot.low <= left.low && pivot.low < bar.low;
+    for (const z of zones) {
+      if (z.t2 === undefined && bar.high > z.p2) z.t2 = bar.time;
+    }
+
+    // A sweep wick or an ordinary swing high can anchor the ceiling.
+    // Keep the first pullback low fixed through subsequent inside swings.
+    if (peak && !zones.some(z => z.t2 === undefined && pivot.high >= z.p && pivot.high <= z.p2)) {
+      pending.push({ t: pivot.time, high: pivot.high });
+    }
+    let winner: Setup | undefined;
+    pending = pending.filter(s => {
+      if (bar.high > s.high) return false;
+      if (s.breakIndex === undefined) {
+        if (s.low === undefined && trough && pivot.time > s.t) s.low = pivot.low;
+        if (s.low !== undefined && bar.close < s.low) s.breakIndex = i;
+        return true;
+      }
+      // The lower high itself must occur strictly after the bearish internal BOS.
+      if (!peak || i - 1 <= s.breakIndex || pivot.high >= s.high) return true;
+      if (!winner || s.high > winner.high) winner = s;
       return false;
     });
-    let winner:Candidate|undefined;
-    const waiting:Candidate[]=[];
-    for(const z of pending){
-      if(b.high>z.p2)continue;
-      if(b.close>=z.breakLow){waiting.push(z);continue;}
-      if(!winner || z.p2>winner.p2)winner=z;
+    if (winner) {
+      zones.push({ t: winner.t, p: pivot.high, p2: winner.high });
+      if (zones.length > 24) zones.shift();
     }
-    pending=waiting;
-    if(winner){
-      const z:Zone={...winner,confirmedAt:b.time};
-      active.push(z);
-      zones.push(z);
-    }
-
-    // Freeze the low of the pullback leading into the high. A declining
-    // candle just before an impulse can be the base even on a higher low.
-    if(i>=2){
-      const base=bars[i-2];
-      if(base.close<base.open && prev.close>prev.open && prev.low>=base.low)
-        pullback=base.low;
-      else if(i>=3 && base.low<=bars[i-3].low && base.low<prev.low)
-        pullback=base.low;
-    }
-    if(pullback===undefined)continue;
-    if(prev.close<pullback || b.close<pullback){pullback=undefined;continue;}
-    if(b.high<=prev.high || b.close>=prev.high)continue;
-    if(active.some(z=>b.high>=z.p && b.high<=z.p2))continue;
-    if(pending.some(z=>z.breakLow===pullback && z.p2>=b.high))continue;
-    pending.push({t:b.time,p:prev.high,p2:b.high,breakLow:pullback});
   }
-  return zones.slice(-24).map(({t,p,p2,t2})=>({
-    kind:"box" as const,t,p,p2,t2,extend:t2===undefined,
-    color:"#d1d5db",fill:"#d1d5db2e",
-    label:t2===undefined?tf+" IPH "+p.toFixed(4)+"–"+p2.toFixed(4):""
+  return zones.map(({ t, p, p2, t2 }) => ({
+    kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
+    color: "#facc15", fill: "#facc152e",
+    label: t2 === undefined ? tf + " IPH " + p.toFixed(4) + "–" + p2.toFixed(4) : ""
   }));
 }
