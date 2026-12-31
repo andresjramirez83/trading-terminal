@@ -11,6 +11,7 @@ const junsTraceEnabled=(ticker:string,tf:string)=>ticker.toUpperCase().split(":"
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
 import { createTapeHistoryLoader, readMarks, tapePins, tapeShapes, watchMarks } from "./TapeVolume";
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
+import { rangeReclaims } from "./RangeReclaims";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
 import { lineAngleLayer, lineLabelEvents, readLineLabels, setLineLabels, type LineLabelMode } from "./VelaLineAngles";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
@@ -358,11 +359,8 @@ function sessionBandShapes(c:any,paint:SessionPaint|null|undefined,events:readon
       }
       if(s.sweeps!==false && swept!==undefined && finish>=0 && finish<=width &&
          !events.some(e=>e.time===swept && e.hits.some(h=>h.label===code && h.price===price))) {
-        const sign=high?-1:1;
         const ink=high?"#fda4af":"#6ee7b7";
         out.push({kind:"line",from:[finish,y-4],to:[finish,y+4],stroke:{color:ink,width:2},hit:false,front:true});
-        const label=((z.approx || next?.approx)?"~":"")+code+" swept";
-        if(step>=3) caption(finish,y+sign*10,label,ink);
       }
     }
   }
@@ -483,7 +481,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let sessionPaint:SessionPaint|null=null,sessionTail:number|undefined,sessionFirst:number|undefined,sessionCount=-1,sessionConfig:SessionSettings|undefined;
    let sessionHigh:number|undefined,sessionLow:number|undefined;
    let readSweeps:ReturnType<typeof prepareSweeps>|undefined, sweepVersion=-1;
-   let significantSweeps:Sweep[]=[], traded=false;
+   let significantSweeps:Sweep[]=[], chartReclaims:Sweep[]=[], traded=false;
    setSweepRows([]);
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
    let pineHandle:any=null, csmaHandle:any=null, luxStructureHandle:any=null, pineEngineReady=false, pineRunning=false;
@@ -700,9 +698,12 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
              readSweeps=prepareSweeps(sessionBars,Number(velaInterval(timeframe)),context.data,sessionStamp);
            }
            const next=readSweeps(lastSessionBar);
+           if(reset || sessionConfig!==config || sweepVersion!==context.version) {
+             chartReclaims=rangeReclaims(sessionBars,next);
+           }
            if(next!==significantSweeps) {significantSweeps=next;setSweepRows(next);}
          } else if(readSweeps) {
-           readSweeps=undefined; significantSweeps=[]; setSweepRows([]);
+           readSweeps=undefined; significantSweeps=[]; chartReclaims=[]; setSweepRows([]);
          }
          traded=!!lastSessionBar?.volume;
          sweepVersion=context.version;
@@ -712,7 +713,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        }
        const volume=tapeMarks.length && volumeInPrice && visibilityRef.current.volume
          ? chart.indicators().find((h:any)=>h.id==="adaline.volume") : undefined;
-       const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps,
+       const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:volume?.inputValues?.()?.heightPct??20,
          tapePins:volume?.visible?tapePins(tapeMarks,bars,Number(velaInterval(timeframe))):[]};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -1020,7 +1021,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        </div>
        <label style={{display:"flex",alignItems:"center",gap:6}}>
          <input type="checkbox" checked={sessionOptions.significantSweeps!==false} onChange={e=>updateSessionSettings({significantSweeps:e.target.checked})}/>
-         Significant sweeps and left list
+         Day/week reclaims and full sweep list
        </label>
        <label style={{display:"flex",alignItems:"center",gap:6}}>
          <input type="checkbox" checked={sessionOptions.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>
@@ -1055,13 +1056,13 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
            value={Math.round(sessionOptions.opacity*100)} onChange={e=>updateSessionSettings({opacity:Number(e.target.value)/100})}
            style={{display:"block",width:"100%"}}/>
        </label>
-       {([["labels","Session names"],["levels","Session highs and lows"],["sweeps","Show next-session sweeps"],["separators","Session separator lines"]] as const).map(([key,label])=>
+       {([["labels","Session names"],["levels","Session highs and lows"],["sweeps","Next-session sweep ticks"],["separators","Session separator lines"]] as const).map(([key,label])=>
          <label key={key} style={{display:"flex",alignItems:"center",gap:6}}>
            <input type="checkbox" disabled={!sessionOptions.enabled} checked={sessionOptions[key]??(key!=="separators")}
              onChange={e=>updateSessionSettings({[key]:e.target.checked})}/>{label}
          </label>)}
        <span style={{fontSize:10,lineHeight:1.45,color:"#a8b7cc"}}>
-         Check a session to shade it. A sweep is the first wick beyond the previous high or low.
+         The list tracks wick sweeps. Day/week markers require a close back inside on the sweep candle or the next candle.
          {" "}~ marks estimates when candles cross a boundary. Use 1m for finer detail.
        </span>
      </section>}

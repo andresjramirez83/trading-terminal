@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { VelaBar, VelaStudyContext } from "./VelaFeed";
 
 type Clock = (ms:number) => {day:number; minute:number; early:boolean};
-type Mark = {label:string; high:boolean; price:number};
+type Mark = {label:string; high:boolean; price:number; opposite?:number; until?:number};
 type Level = Mark & {at:number; until:number; slot:string};
 export type Sweep = {time:number; high:number; low:number; hits:Mark[]};
 const minute=60_000, hour=60*minute;
@@ -120,6 +120,17 @@ export function prepareSweeps(bars:readonly VelaBar[], tf:number, ctx:VelaStudyC
   }
 
   const timeline=[...levels.values()].sort((a,b)=>a.at-b.at);
+  // Pair only levels published together. Keep the opposite edge even
+  // after its own first breach. A new range expires the preceding one.
+  const latest=new Map<string,Level>();
+  for(const level of timeline) {
+    if(!/^P[DW][HL]$/.test(level.label)) continue;
+    const prior=latest.get(level.slot);
+    if(prior) prior.until=Math.min(prior.until,level.at);
+    latest.set(level.slot,level);
+    const mate=levels.get(level.slot.slice(0,-1)+(level.high?"L":"H")+":"+level.at);
+    if(mate) level.opposite=mate.price;
+  }
   const active=new Map<string,Level>();
   const result:Sweep[]=[];
   let cursor=0;
@@ -144,7 +155,7 @@ export function prepareSweeps(bars:readonly VelaBar[], tf:number, ctx:VelaStudyC
       if(!live) active.delete(key);
       // Passing completely over a level in a gap consumes it without a wick.
       if(record&&b.low<=l.price&&b.high>=l.price)
-        hits.push({label:l.label,price:l.price,high:l.high});
+        hits.push({label:l.label,price:l.price,high:l.high,...(l.opposite===undefined?{}:{opposite:l.opposite,until:l.until})});
     }
     return hits.sort((a,b)=>priority(a)-priority(b));
   }
