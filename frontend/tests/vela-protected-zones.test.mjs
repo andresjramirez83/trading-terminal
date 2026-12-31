@@ -841,9 +841,45 @@ test('liquidity labels stay tiny on all untouched levels and a wick removes only
   const held = await liquidityReplay(rows)
   assert.deepEqual(held.equal.map(t=>t.y).sort((a,b)=>a-b),[10,11,19,20])
   assert.ok(held.equal.every(t=>t.size==='tiny'))
+  assert.ok(held.equal.every(t=>t.style==='style_none' && t.color==null))
   const swept = await liquidityReplay([...rows,[11.5,19.1,15]])
   assert.deepEqual(swept.equal.map(t=>t.y).sort((a,b)=>a-b),[10,11,20])
   const dots = r=>r.lines.filter(l=>l.style==='style_dotted').map(l=>[l.x1,l.x2,l.y1,l.y2])
   assert.equal(dots(held).length,4)
   assert.deepEqual(dots(swept),dots(held))
+})
+
+test('VIVK 5m Dec 31 liquidity and IPH diagnostic', {skip:process.env.VIVK_REPLAY !== '1'}, async()=>{
+  const response=await fetch('http://127.0.0.1:8000/bars?symbol=VIVK&timeframe=5m&date=2026-12-31&limit=1500')
+  assert.ok(response.ok)
+  const at = clock=>Date.parse('2026-12-31T'+clock+':00-08:00')
+  const {bars:rows}=await response.json()
+  const data=rows.map(b=>{
+    const openTime=b.time<1e11?b.time*1000:b.time
+    return {...b,openTime,closeTime:openTime+299999}
+  }).filter(b=>b.openTime<at('09:45'))
+  assert.ok(data.some(b=>b.openTime===at('06:40')) && data.at(-1).openTime>=at('09:35'),'Missing VIVK morning bars')
+  const source=PROTECTED_STRUCTURE_SOURCE
+    .replace('var adzCisdState adzCisdHigh =', 'float vivkPivot = na\nvar adzCisdState adzCisdHigh =')
+    .replace('    adzCisdStep(adzCisdHigh,', '    vivkPivot := crossedHigh\n    adzCisdStep(adzCisdHigh,')
+  const {plots}=await new PineTS(data,'VIVK','5').run(LUXALGO_STRUCTURE_SOURCE+source+`
+plot(vivkPivot, title="crossed")
+plot(adzCisdHigh.runOpen, title="greenOpen")
+plot(adzCisdHigh.swept, title="swept")
+plot(adzCisdHigh.trigger, title="trigger")
+plot(adzCisdHigh.wick, title="peak")
+`)
+  const pt=ms=>new Date(ms-8*3600000).toISOString().slice(11,16)
+  console.log('VIVK PT O H L C | crossedPivot greenRunOpen pendingLevel CISDtrigger pendingPeak')
+  for(const [i,b] of data.entries()){
+    if(b.openTime<at('06:15')) continue
+    const trace=['crossed','greenOpen','swept','trigger','peak'].map(k=>plots[k].data[i]?.value)
+    if(b.openTime<=at('07:30') || b.openTime>=at('09:15') || trace[3]!==plots.trigger.data[i-1]?.value)
+      console.log(pt(b.openTime),b.open,b.high,b.low,b.close,'|',trace.map(x=>Number.isFinite(x)?x:'-').join(' '))
+  }
+  const boxes=plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.left>=at('06:15'))
+  console.log('VIVK zones',boxes.map(b=>[pt(b.left),b.text||'unlabeled',b.bottom,b.top]))
+  const tags=(plots.__labels__?.data[0]?.value??[]).filter(t=>!t._deleted && t.text==='Liquidity' && t.x>=at('06:15'))
+  console.log('VIVK unswept',tags.map(t=>[pt(t.x),t.y]))
+  assert.ok(tags.every(t=>t.style==='style_none' && t.color==null))
 })
