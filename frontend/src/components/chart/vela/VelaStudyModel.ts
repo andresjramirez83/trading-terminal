@@ -47,9 +47,15 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
   if(visibility.liquidityBlocks)safe("Liquidity blocks",()=>{
     for(const b of liquiditySweepZones(bars,snapshot)){
       sweepLabelKeys.add(b.side+":"+b.sweepIndex);
-      const color=b.side==="sell-side"?"#fbbf24":"#c084fc";
+      const color="#c084fc";
       const internal=b.layer==="internal", active=b.end===undefined;
       const start=t(b.sweepIndex), stop=t(b.end??bars.length-1);
+      if(b.side==="sell-side"){
+        items.push({kind:"box",t:start,p:b.zoneLow,t2:stop,p2:b.zoneHigh,
+          color:"#000000",fill:"transparent",dashed:true,extend:active});
+        text(start,b.zoneHigh,internal?"ILB":"LB","#d1d5db");
+        continue;
+      }
       box(start,b.zoneLow,stop,b.zoneHigh,color,internal?"ILB":"LB",active);
       if(!internal)line(start,b.price,stop,color,undefined,active,true);
     }

@@ -309,3 +309,16 @@ test('DFLI-style original internal band survives a breakdown and absorbs the lat
     assert.equal(shown.some(d=>d.startIndex===6),visible)
   }
 })
+
+test('CYCU-style higher wick promotes original demand and a taller major retest does not redraw it',()=>{
+  const data=bars([[1,1.1,.9,.95],[1,1.89,.98,1.75],[1.67,1.70,1.56,1.60],
+    [1.60,1.92,1.58,1.86],[1.70,1.74,1.66,1.67],[1.68,2,1.67,1.95],live])
+  const breaks=[high(0,1,1.1),high(2,3,1.70,'internal'),high(4,5,1.74)]
+  const display=asOfIndex=>chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex})
+    .filter(d=>d.startIndex>=2).map(d=>[d.startIndex,d.zone.bottom,d.zone.top,d.label,d.extend])
+  assert.deepEqual(display(3),[[2,1.56,1.70,'DEMAND',true]])
+  assert.deepEqual(display(5),display(3))
+  data[3].high=1.89
+  assert.equal(display(3)[0][3],'INTERNAL DEMAND')
+  assert.equal(display(5)[0][3],'DEMAND')
+})

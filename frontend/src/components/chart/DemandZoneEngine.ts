@@ -276,13 +276,32 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
   });
   const completed = bars.slice(0, structure.asOfIndex + 1);
   const kept: AutomaticDemandZone[] = [];
+  // Chart classification only. A new intraday high on the confirming
+  // impulse promotes the existing band without changing alert triggers.
+  const dayKey = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York" });
+  let day = "", peak = -Infinity;
+  const newHigh = completed.map(bar => {
+    const key = dayKey.format(Number(bar.time) * 1000);
+    if (key !== day) { day = key; peak = -Infinity; }
+    const higher = peak !== -Infinity && bar.high > peak + 1e-9;
+    peak = Math.max(peak, bar.high);
+    return higher;
+  });
   for (const original of zones) {
+    let higher = newHigh[original.confirmationIndex];
+    for (let i = original.confirmationIndex + 1; !higher && i < completed.length; i++) {
+      const bar = completed[i];
+      if (bar.low <= original.top || bar.close <= bar.open || bar.high <= completed[i-1].high) break;
+      higher = newHigh[i];
+    }
+    if (higher) original.layer = "major";
     // Earlier confirmed bands own their price range, including during a
     // temporary breakdown. A later layer change must not redraw a retest.
     const nested = kept.some(parent => {
-      if (original.layer === "major" && parent.layer === "major") return false;
-      if (original.layer === "internal" && original.bottom >= parent.bottom &&
-          original.bottom <= parent.top) return true;
+      if (original.bottom >= parent.bottom && original.bottom <= parent.top) {
+        if (original.layer === "major") parent.layer = "major";
+        return true;
+      }
       if (original.top > parent.top || original.top <= parent.bottom) return false;
       const width = original.top - original.bottom;
       // A smaller retest can wick below the floor. Require more than
