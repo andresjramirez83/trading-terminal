@@ -756,3 +756,48 @@ test('IPH retest keeps a naturally confirmed five-minute sweep above a later low
   const labels = result.plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
   assert.deepEqual(labels.map(b=>[b.left,b.bottom,b.top]),[[data[4].openTime,1.50,1.53]])
 })
+
+test('IPH retest POAS keeps two independent swept peaks and ignores the lower return', async () => {
+  // Synthetic 5m bars. A nearby lower pivot forms before each raid.
+  const candles = [
+    [1.40,1.44,1.37,1.42],[1.42,1.49,1.41,1.48],[1.48,1.48,1.38,1.39],
+    [1.39,1.45,1.38,1.44],[1.44,1.44,1.37,1.39],
+    [1.39,1.52,1.38,1.48],[1.48,1.50,1.34,1.36],
+    [1.36,1.52,1.35,1.46],[1.46,1.47,1.32,1.35],
+    [1.35,1.41,1.34,1.39],[1.39,1.40,1.33,1.35],
+    [1.35,1.53,1.34,1.50],[1.50,1.51,1.31,1.33],
+    [1.33,1.45,1.32,1.42],[1.42,1.43,1.30,1.33],
+    [1.33,1.50,1.32,1.44],[1.44,1.46,1.29,1.31],
+  ]
+  const data = bars(candles.map(([,h,l,c])=>[l,h,c])).map((b,i)=>({...b,open:candles[i][0]}))
+  const result = await new PineTS(data,'TEST','5').run(inputStudy + PROTECTED_STRUCTURE_SOURCE)
+  const labels = result.plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+  assert.deepEqual(labels.map(b=>[b.left,b.bottom,b.top]),[
+    [data[5].openTime,1.49,1.52],[data[11].openTime,1.52,1.53],
+  ])
+})
+
+test('IPH retest POAS 5m Dec 31 premarket peaks and opening retest', {skip:process.env.POAS_REPLAY !== '1'}, async () => {
+  const response = await fetch('http://127.0.0.1:8000/bars?symbol=POAS&timeframe=5m&date=2026-12-31&limit=1500')
+  assert.ok(response.ok)
+  const at = clock => Date.parse('2026-12-31T'+clock+':00-08:00')
+  const {bars:rows} = await response.json()
+  const data = rows.map(b=>{
+    const openTime = b.time < 1e11 ? b.time*1000 : b.time
+    return {...b,openTime,closeTime:openTime+299999}
+  }).filter(b=>b.openTime<at('08:15'))
+  const peak = (from,to) => data.filter(b=>b.openTime>=at(from)&&b.openTime<at(to))
+    .sort((a,b)=>b.high-a.high || a.openTime-b.openTime)[0]
+  const first=peak('02:00','02:30'), second=peak('06:00','06:30'), retest=peak('06:30','07:00')
+  assert.ok(first && second && retest && data.at(-1).openTime>=at('08:00'),'Incomplete POAS history')
+  const {plots} = await new PineTS(data,'POAS','5').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE)
+  const labels = plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+  const pt = ms=>new Date(ms-8*3600000).toISOString().slice(11,16)
+  console.log('POAS PT peaks', [first,second,retest].map(b=>[pt(b.openTime),b.high,b.close]))
+  console.log('POAS IPH',labels.map(b=>[pt(b.left),b.bottom,b.top]))
+  if (!labels.some(z=>z.left===first.openTime) || !labels.some(z=>z.left===second.openTime) || labels.some(z=>z.left===retest.openTime)) {
+    for(const b of data) if(b.openTime>=at('00:45')) console.log(pt(b.openTime),b.open,b.high,b.low,b.close)
+  }
+  for(const b of [first,second]) assert.ok(labels.some(z=>z.left===b.openTime && z.top===b.high),'Missing IPH at '+pt(b.openTime))
+  assert.ok(!labels.some(z=>z.left===retest.openTime),'Unexpected IPH on opening retest')
+})
