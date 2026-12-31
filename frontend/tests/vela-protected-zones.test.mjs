@@ -160,13 +160,13 @@ const sequence = [
   [9, 12, 11], [11, 14, 12], [9.5, 12, 11], // Defended low outranks the new high
   [11, 13.5, 13.1], // Inside high, no rejection yet
   [11, 14, 12], // High holds on an equal touch of the extreme
-  [10.5, 14.1, 12], // High breached, restore intact low
-  [8.8, 12, 11], // Low breached, leave major only
+  [10.5, 14.1, 12], // Wick above the high, no closing break
+  [8.8, 12, 11], // Low retested after sweep, box stays unlabeled
 ]
 
 test('show one internal across both sides, switch only on a hold or breach, retain major', async () => {
   const source = seeded()
-  const expected = [low, low, low, high, "", ""]
+  const expected = [low, low, low, high, high, ""]
   for (let end = 2; end <= sequence.length; end++) {
     const result = await replay(sequence.slice(0, end), '', source)
     const internal = expected[end - 2]
@@ -191,11 +191,11 @@ test('label cleanup leaves internal boxes after wicks and closes, hiding interna
   const all = seeded(seed, PROTECTED_STRUCTURE_SOURCE)
   assert.deepEqual(summary(await replay(sequence.slice(0,3), '', all)), [[majorLow,7,8],[low,9,10],[high,13,14]])
   const history = await replay(sequence, '', all)
-  assert.deepEqual(summary(history), [[majorLow,7,8],['',9,10],['',13,14]])
+  assert.deepEqual(summary(history), [[majorLow,7,8],['',9,10],[high,13,14]])
   assert.equal(history.counts.at(-1), 3)
   const closes = [...sequence,[8,12,8.5],[11,15,14.5]]
   const retired = await replay(closes,'',all)
-  assert.deepEqual(summary(retired),summary(history))
+  assert.deepEqual(summary(retired), [[majorLow,7,8],['',9,10],['',13,14]])
   assert.equal(retired.counts.at(-1),1)
   assert.deepEqual(retired.boxes.slice(1).map(b=>[b.extend,b.right]),
     [['n',bars(closes)[7].openTime],['n',bars(closes)[8].openTime]])
@@ -214,12 +214,12 @@ const intact = [[10,13,11], [11,14,11], [10,13,12.5]]
 const throughInternal = [...intact, [10,13.01,11]]
 const throughBoth = [...throughInternal, [11,14,12], [10,14.01,11], [10,12,11]]
 
-test('label cleanup only removes swept internal names and leaves major names intact', async () => {
+test('label cleanup retains IPH through wick sweeps and removes it on a close above', async () => {
   const all = seeded(stack, PROTECTED_STRUCTURE_SOURCE)
   const before = await replay([...intact,[9,13,11]],'',all)
   assert.deepEqual(summary(before), [[high,12,13],[majorHigh,13,14],[low,9,10]])
   const after = await replay(throughBoth,'',all)
-  assert.deepEqual(summary(after), [['',12,13],[majorHigh,13,14],[low,9,10]])
+  assert.deepEqual(summary(after), [[high,12,13],[majorHigh,13,14],[low,9,10]])
   assert.equal(after.counts.at(-1),3)
   const gap = [...intact,[15,16,15.5],[10,12,11]]
   for (const source of [all, seeded(stack), all.replace('adzShowHistory = input.bool(true','adzShowHistory = input.bool(false')]) {
@@ -245,7 +245,7 @@ plot(adzZones.size(), title="remaining")
   assert.deepEqual(output.plots.closed.data.map(v => v.value), [1,1,1,0])
   assert.deepEqual(output.plots.remaining.data.map(v => v.value), [0,3,3,3])
   const boxes = output.plots.__boxes__.data[0].value.filter(b => !b._deleted)
-  assert.deepEqual(summary({boxes}), [['',12,13],[majorHigh,13,14],['',9,10]])
+  assert.deepEqual(summary({boxes}), [[high,12,13],[majorHigh,13,14],['',9,10]])
   assert.equal(boxes[0].extend, 'r')
 })
 
@@ -254,7 +254,7 @@ test('a freshly confirmed high can replace a breached one at the same price', as
 if bar_index == 6
     adzCreate(false, 12.0, 13.0, time, 2, false)
 `
-  const rows = throughBoth.with(6,[10,13,11])
+  const rows = throughBoth.with(4,[11,14,13.5]).with(6,[10,13,11])
   const result = await replay(rows, '', seeded(fresh, PROTECTED_STRUCTURE_SOURCE))
   assert.deepEqual(summary(result), [['',12,13],[majorHigh,13,14],[low,9,10],[high,12,13]])
   assert.equal(result.boxes[3].left, bars(rows)[6].openTime)
@@ -558,7 +558,9 @@ test('the last strictly swept trough wins, with no change on a touch or after co
   assert.deepEqual(lowBounds(await replay(two.with(7,[.73,.78,.75]).with(8,[.74,.83,.81]), swingSetup)), [[.73,.80]])
   const held = [...two, [.68,1.3,.72], [.6613,.75,.71]]
   assert.deepEqual(lowBounds(await replay(held, swingSetup)), [[.6613,.73]])
-  const broken = await replay([...held,[.65,.72,.68]], swingSetup)
+  const wickOnly = [...held,[.65,.72,.68]]
+  assert.equal(protectedLows(await replay(wickOnly, swingSetup))[0].extend, 'r')
+  const broken = await replay([...wickOnly,[.64,.70,.65]], swingSetup)
   assert.equal(protectedLows(broken)[0].extend, 'n')
   assert.deepEqual(lowBounds(broken), [[.6613,.73]])
 })
@@ -661,13 +663,13 @@ test('IPH retest at either boundary or inside keeps one original zone and label'
   }
 })
 
-test('IPH retest filter allows separate lower highs, swept highs and major confirmations', async () => {
+test('IPH retest preserves separate lower highs and majors but rejects wick-only replacements', async () => {
   const lower = await iphRetest(4.73)
   assert.deepEqual(summary(lower.result),[[high,4.74,4.88],[high,4.60,4.73]])
   const higher = await iphRetest(4.89)
-  assert.deepEqual(summary(higher.result),[['',4.74,4.88],[high,4.60,4.89]])
+  assert.deepEqual(summary(higher.result),[[high,4.74,4.88]])
   const consumed = await iphRetest(4.82,false,4.91)
-  assert.deepEqual(summary(consumed.result),[['',4.74,4.88],[high,4.60,4.82]])
+  assert.deepEqual(summary(consumed.result),[[high,4.74,4.88]])
   const major = await iphRetest(4.82,true)
   assert.deepEqual(summary(major.result),[[high,4.74,4.88],[majorHigh,4.60,4.82]])
 })
@@ -718,4 +720,39 @@ test('IPH retest DFLI 5m Dec 30 evening', {skip:process.env.DFLI_REPLAY !== '1'}
   const [zone] = labels
   assert.ok(zone.left===first || zone.left===second,'IPH must belong to one of the actual peaks')
   assert.ok(!boxes.some(b=>b.left>zone.left && b.left<=end && b.top>=zone.bottom && b.top<=zone.top),'Repeated IPH within the confirmed zone')
+})
+
+test('IPH retest POAS-style sweep holds through a lower retest and equal close, then releases on a strict close', async () => {
+  const rows = [[1.38,1.53,1.50],[1.35,1.51,1.37],[1.32,1.50,1.36],
+    [1.31,1.47,1.33],[1.40,1.55,1.53],[1.38,1.48,1.39],[1.40,1.56,1.54],
+    [1.45,1.59,1.51],[1.33,1.48,1.36]]
+  const source = seeded(`
+if bar_index == 1
+    adzCreate(false, 1.49, 1.53, time[1], 1, false)
+if bar_index == 3
+    adzCreate(false, 1.44, 1.50, time[1], 1, false)
+if bar_index == 5
+    adzCreate(false, 1.48, 1.55, time[1], 1, false)
+if bar_index == 8
+    adzCreate(false, 1.56, 1.59, time[1], 1, false)
+`, PROTECTED_STRUCTURE_SOURCE)
+  const held = await replay(rows.slice(0,6),'',source)
+  assert.deepEqual(summary(held),[[high,1.49,1.53]])
+  assert.equal(held.boxes[0].left,bars(rows)[0].openTime)
+  const result = await replay(rows,'',source)
+  assert.deepEqual(summary(result),[['',1.49,1.53],[high,1.56,1.59]])
+  assert.equal(result.boxes[0].right,bars(rows)[6].openTime)
+})
+
+test('IPH retest keeps a naturally confirmed five-minute sweep above a later lower rejection', async () => {
+  const candles = [
+    [1.40,1.44,1.37,1.42],[1.42,1.50,1.41,1.48],[1.48,1.49,1.38,1.39],
+    [1.39,1.45,1.38,1.44],[1.44,1.53,1.42,1.49],[1.49,1.50,1.34,1.36],
+    [1.36,1.46,1.35,1.43],[1.43,1.44,1.32,1.35],[1.35,1.50,1.34,1.45],
+    [1.45,1.46,1.31,1.33],
+  ]
+  const data = bars(candles.map(([,h,l,c])=>[l,h,c])).map((b,i)=>({...b,open:candles[i][0]}))
+  const result = await new PineTS(data,'TEST','5').run(inputStudy + PROTECTED_STRUCTURE_SOURCE)
+  const labels = result.plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+  assert.deepEqual(labels.map(b=>[b.left,b.bottom,b.top]),[[data[4].openTime,1.50,1.53]])
 })
