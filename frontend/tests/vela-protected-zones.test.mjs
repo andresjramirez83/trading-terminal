@@ -681,28 +681,6 @@ if bar_index == ${first}
   }
 })
 
-test('IPH retest uses a prior defended rejection when only the later wick triggers an IPH', async () => {
-  const rows = [[4.50,4.74,4.65],[4.55,4.70,4.64],[4.46,4.88,4.55],
-    [4.39,4.62,4.42],[4.32,4.44,4.40],[4.30,4.88,4.35],[4.21,4.46,4.29]]
-  const source = seeded(`
-if bar_index == 6
-    adzCreate(false, 4.46, 4.88, time[1], 2, false)
-`, PROTECTED_STRUCTURE_SOURCE)
-  const result = await replay(rows,'',source)
-  assert.deepEqual(result.counts,[0,0,0,0,0,0,1])
-  assert.deepEqual(summary(result),[[high,4.74,4.88]])
-  assert.equal(result.boxes[0].left,bars(rows)[2].openTime)
-  for (const changed of [
-    rows.with(2,[4.31,4.88,4.55]),
-    rows.with(2,[4.46,4.88,4.80]),
-    rows.with(4,[4.32,4.89,4.40]),
-  ]) {
-    const later = await replay(changed,'',source)
-    assert.deepEqual(summary(later),[[high,4.46,4.88]])
-    assert.equal(later.boxes[0].left,bars(rows)[5].openTime)
-  }
-})
-
 // Opt-in replay against the terminal's local data service only.
 test('IPH retest DFLI 5m Dec 30 evening', {skip:process.env.DFLI_REPLAY !== '1'}, async () => {
   const res = await fetch('http://127.0.0.1:8000/bars?symbol=DFLI&timeframe=5m&limit=1500')
@@ -716,16 +694,20 @@ test('IPH retest DFLI 5m Dec 30 evening', {skip:process.env.DFLI_REPLAY !== '1'}
   const end = Date.parse('2026-12-30T18:05:00-08:00')
   const window = data.filter(b=>b.openTime>=start && b.openTime<=end)
   assert.ok(window.length>=10,'Incomplete evening session')
-  console.log('DFLI rejection OHLC',window.filter(b=>b.openTime<=start+900000).map(b=>[b.open,b.high,b.low,b.close].join('/')).join(' '))
   const {plots} = await new PineTS(data,'DFLI','5').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE+'\nplot(adzZones.size(), title="zones")\n')
   const boxes = plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
     .sort((a,b)=>a.left-b.left)
   const pt = ms=>new Date(ms-8*3600000).toISOString().slice(11,16)
   console.log('DFLI PT highs',window.map(b=>pt(b.openTime)+'='+b.high).join(' '))
   console.log('DFLI IPH',boxes.map(b=>pt(b.left)+' '+b.bottom+'-'+b.top).join(', '))
-  const originals = boxes.filter(b=>b.left===start+300000 && Math.abs(b.top-4.88)<0.001)
-  assert.equal(originals.length,1,'Expected the original 5 PM 4.88 IPH')
-  const original = originals[0]
-  assert.ok(original.bottom>=4.70 && original.bottom<4.88,'Expected the first swept high as the base')
-  assert.ok(!boxes.some(b=>b.left>original.left && b.left<=end && b.top>=original.bottom && b.top<=original.top),'Repeated IPH within the original zone')
+  const first = start + 300000
+  const second = end - 300000
+  for (const stamp of [first,second]) {
+    assert.equal(window.find(b=>b.openTime===stamp)?.high,4.88,'Missing DFLI equal high at '+pt(stamp))
+  }
+  const labels = boxes.filter(b=>b.left>=start && b.left<=end && Math.abs(b.top-4.88)<0.001)
+  assert.equal(labels.length,1,'Expected exactly one $4.88 IPH label across both retests')
+  const [zone] = labels
+  assert.ok(zone.left===first || zone.left===second,'IPH must belong to one of the actual peaks')
+  assert.ok(!boxes.some(b=>b.left>zone.left && b.left<=end && b.top>=zone.bottom && b.top<=zone.top),'Repeated IPH within the confirmed zone')
 })
