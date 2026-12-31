@@ -215,7 +215,7 @@ test('a later native upgrade keeps the first confirmation and the original wick 
   assert.equal(zones[0].layer, 'major')
 })
 
-test('old demand extends on the chart without reactivating a broken signal', () => {
+test('demand stops exactly on a closed breach and survives a wick', () => {
   const rows = [pivot, green, breakout, [4.5,4.55,3.75,4.07], [4.07,4.15,3.78,3.90], live]
   const snapshot = {confirmedPoints:[], breaks:[high(0,2)], asOfIndex:3}
   const [held] = chartDemandZones(bars(rows),snapshot)
@@ -223,7 +223,8 @@ test('old demand extends on the chart without reactivating a broken signal', () 
   assert.equal(held.extend,true)
   const [old] = chartDemandZones(bars(rows),{...snapshot,asOfIndex:4})
   assert.equal(old.label,'OLD DEMAND')
-  assert.equal(old.extend,true)
+  assert.equal(old.extend,false)
+  assert.equal(old.endIndex,4)
   assert.equal(old.zone.active,false)
   assert.equal(old.zone.invalidationIndex,4)
   assert.deepEqual(bounds([old.zone]),bounds([held.zone]))
@@ -241,4 +242,22 @@ test('intact early demand survives more than 24 later zones on the chart', () =>
   assert.equal(display[0].zone.originIndex,0)
   assert.equal(display[0].zone.active,true)
   assert.equal(display[0].extend,true)
+})
+
+test('chart demand resumes only above the ceiling and leaves closed intervals blank', () => {
+  const rows = [pivot,green,breakout,[4.5,4.6,3.7,3.92],[4,4.2,3.7,3.8],
+    [3.8,4.6,3.7,4.1],[4.1,4.6,4,4.33],[4.3,4.6,4.2,4.34],
+    [4.3,4.4,3.6,3.8],[3.8,4.7,3.7,4.5],live]
+  const chart = asOfIndex => chartDemandZones(bars(rows),{
+    confirmedPoints:[],breaks:[high(0,2)],asOfIndex
+  })
+  assert.equal(chart(3)[0].extend,true)
+  assert.equal(chart(6).length,1)
+  assert.equal(chart(6)[0].extend,false)
+  assert.equal(chart(7)[1].zone.active,true)
+  assert.equal(chart(7)[1].zone.invalidationIndex,undefined)
+  assert.deepEqual(chart(9).map(d=>[d.startIndex,d.endIndex,d.extend]),[
+    [0,4,false],[7,8,false],[9,9,true]
+  ])
+  assert.deepEqual(bounds(chart(9).map(d=>d.zone)),Array(3).fill([0,3.92,4.33]))
 })

@@ -125,18 +125,19 @@ function originForHighBreak(bars: CleanBar[], reference: number, end: number) {
 function evaluateLifecycle(
   bars: CleanBar[],
   zone: AutomaticDemandZone,
+  reclaimedAt?: number,
 ): AutomaticDemandZone {
-  let status: AutomaticDemandZoneStatus = "fresh";
+  let status: AutomaticDemandZoneStatus = reclaimedAt === undefined ? "fresh" : "touched";
   let touchCount = 0;
   let mitigationPercent = 0;
   let wasInside = false;
   const height = Math.max(zone.top - zone.bottom, 0.0000001);
   const startIndex =
-    Math.max(
+    (reclaimedAt ?? Math.max(
       zone.breakoutIndex ?? zone.confirmationIndex,
       zone.higherHighIndex,
       zone.confirmationIndex,
-    ) + 1;
+    )) + 1;
 
   for (let index = startIndex; index < bars.length; index += 1) {
     const bar = bars[index];
@@ -267,21 +268,41 @@ export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDe
   return zones.slice(-Math.max(1,options.maxZones??24));
 }
 
-// Vela retains every intact demand level in the loaded bars. Keep the
-// recent history window for broken levels without reactivating signals.
+// Replay separate Vela segments so a later reclaim never paints across
+// a closed interval. Keep the first invalidation for non-chart consumers.
 export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure) {
   const zones = buildAutomaticDemandZones(bars, {
     structure, includeReversalZones: true, maxZones: Number.MAX_SAFE_INTEGER,
   });
-  return zones.filter((z, i) => z.active || i >= zones.length - 24).map(z => {
-    const name = z.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
-    return {
-      zone: z,
-      color: z.active ? "#22c55e" : "#64748b",
-      label: z.active ? name : "OLD " + name,
-      extend: true,
-    };
+  const completed = bars.slice(0, structure.asOfIndex + 1);
+  const display: Array<{
+    zone: AutomaticDemandZone; startIndex: number; endIndex: number;
+    color: string; label: string; extend: boolean;
+  }> = [];
+  zones.forEach((original, i) => {
+    const name = original.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
+    let startIndex = original.originIndex;
+    let zone = original;
+    while (true) {
+      const endIndex = zone.invalidationIndex ?? structure.asOfIndex;
+      if (zone.active || i >= zones.length - 24) {
+        display.push({
+          zone, startIndex, endIndex, extend: zone.active,
+          color: zone.active ? "#22c55e" : "#64748b",
+          label: zone.active ? name : "OLD " + name,
+        });
+      }
+      if (zone.active) break;
+      let next = endIndex + 1;
+      while (next < completed.length && completed[next].close <= original.top) next++;
+      if (next >= completed.length) break;
+      startIndex = next;
+      zone = evaluateLifecycle(completed, {
+        ...original, active: true, invalidationIndex: undefined, invalidationTime: undefined,
+      }, next);
+    }
   });
+  return display;
 }
 
 function normalizeSymbol(symbol?: string): string {
