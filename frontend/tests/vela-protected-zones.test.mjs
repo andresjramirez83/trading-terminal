@@ -166,12 +166,12 @@ const sequence = [
 
 test('show one internal across both sides, switch only on a hold or breach, retain major', async () => {
   const source = seeded()
-  const expected = [low, low, low, high, low, null]
+  const expected = [low, low, low, high, "", ""]
   for (let end = 2; end <= sequence.length; end++) {
     const result = await replay(sequence.slice(0, end), '', source)
     const internal = expected[end - 2]
-    assert.deepEqual(result.boxes.map(b => b.text), internal ? [majorLow, internal] : [majorLow])
-    assert.equal(result.counts.at(-1), [2,3,3,3,2,1][end - 2])
+    assert.deepEqual(result.boxes.map(b => b.text), [majorLow, internal])
+    assert.equal(result.counts.at(-1), [2,3,3,3,3,3][end - 2])
   }
 })
 
@@ -187,14 +187,18 @@ if bar_index == 3
   assert.deepEqual(summary(upgraded), [[majorLow,7,8], [high,13,14], [majorLow,9,10]])
 })
 
-test('all-zones mode keeps low history and erases breached highs, hiding internals leaves majors', async () => {
+test('label cleanup leaves internal boxes after wicks and closes, hiding internals leaves majors', async () => {
   const all = seeded(seed, PROTECTED_STRUCTURE_SOURCE)
   assert.deepEqual(summary(await replay(sequence.slice(0,3), '', all)), [[majorLow,7,8],[low,9,10],[high,13,14]])
   const history = await replay(sequence, '', all)
-  assert.deepEqual(history.boxes.map(b => b.text), [majorLow, low])
-  assert.equal(history.boxes[1].extend, 'n')
-  assert.equal(history.boxes[1].right, bars(sequence).at(-1).openTime)
-  assert.equal(history.counts.at(-1), 1)
+  assert.deepEqual(summary(history), [[majorLow,7,8],['',9,10],['',13,14]])
+  assert.equal(history.counts.at(-1), 3)
+  const closes = [...sequence,[8,12,8.5],[11,15,14.5]]
+  const retired = await replay(closes,'',all)
+  assert.deepEqual(summary(retired),summary(history))
+  assert.equal(retired.counts.at(-1),1)
+  assert.deepEqual(retired.boxes.slice(1).map(b=>[b.extend,b.right]),
+    [['n',bars(closes)[7].openTime],['n',bars(closes)[8].openTime]])
   const hidden = seeded().replace('adzShowInternal = input.bool(true','adzShowInternal = input.bool(false')
   assert.deepEqual(summary(await replay(sequence.slice(0,4), '', hidden)), [[majorLow,7,8]])
 })
@@ -210,22 +214,23 @@ const intact = [[10,13,11], [11,14,11], [10,13,12.5]]
 const throughInternal = [...intact, [10,13.01,11]]
 const throughBoth = [...throughInternal, [11,14,12], [10,14.01,11], [10,12,11]]
 
-test('only the highs strictly breached are erased, even after price falls back', async () => {
+test('label cleanup only removes swept internal names and leaves major names intact', async () => {
   const all = seeded(stack, PROTECTED_STRUCTURE_SOURCE)
-  assert.deepEqual(summary(await replay(intact, '', all)), [[high,12,13],[majorHigh,13,14],[low,9,10]])
-  assert.deepEqual(summary(await replay(throughBoth.slice(0,5), '', all)), [[majorHigh,13,14],[low,9,10]])
-  const result = await replay(throughBoth, '', all)
-  assert.deepEqual(result.counts, [0,3,3,2,2,1,1])
-  assert.deepEqual(summary(result), [[low,9,10]])
-  // A single candle can invalidate more than one zone. No archived labels.
+  const before = await replay([...intact,[9,13,11]],'',all)
+  assert.deepEqual(summary(before), [[high,12,13],[majorHigh,13,14],[low,9,10]])
+  const after = await replay(throughBoth,'',all)
+  assert.deepEqual(summary(after), [['',12,13],[majorHigh,13,14],[low,9,10]])
+  assert.equal(after.counts.at(-1),3)
+  const gap = [...intact,[15,16,15.5],[10,12,11]]
   for (const source of [all, seeded(stack), all.replace('adzShowHistory = input.bool(true','adzShowHistory = input.bool(false')]) {
-    const gap = await replay([...intact, [15,16,15.5], [10,12,11]], '', source)
-    assert.deepEqual(summary(gap), [[low,9,10]])
-    assert.equal(gap.counts.at(-1), 1)
+    const result = await replay(gap,'',source)
+    assert.equal(result.counts.at(-1),1)
+    assert.deepEqual(summary({boxes:result.boxes.filter(b=>b.extend==='r')}), [[low,9,10]])
+    if(source===all) assert.ok(result.boxes.some(b=>b.extend==='n' && b.text==='' && b.top===13))
   }
 })
 
-test('an open candle removes breached highs while protection for lows still waits for the close', async () => {
+test('label cleanup on open candles retains internal boxes while awaiting the close', async () => {
   const rows = bars([...intact, [8,15,11]])
   const lastOpen = Date.now() - 10000
   const data = rows.map((row, i) => {
@@ -238,9 +243,9 @@ plot(barstate.isconfirmed ? 1 : 0, title="closed")
 plot(adzZones.size(), title="remaining")
 `)
   assert.deepEqual(output.plots.closed.data.map(v => v.value), [1,1,1,0])
-  assert.deepEqual(output.plots.remaining.data.map(v => v.value), [0,3,3,1])
+  assert.deepEqual(output.plots.remaining.data.map(v => v.value), [0,3,3,3])
   const boxes = output.plots.__boxes__.data[0].value.filter(b => !b._deleted)
-  assert.deepEqual(summary({boxes}), [[low,9,10]])
+  assert.deepEqual(summary({boxes}), [['',12,13],[majorHigh,13,14],['',9,10]])
   assert.equal(boxes[0].extend, 'r')
 })
 
@@ -251,8 +256,8 @@ if bar_index == 6
 `
   const rows = throughBoth.with(6,[10,13,11])
   const result = await replay(rows, '', seeded(fresh, PROTECTED_STRUCTURE_SOURCE))
-  assert.deepEqual(summary(result), [[low,9,10],[high,12,13]])
-  assert.equal(result.boxes[1].left, bars(rows)[6].openTime)
+  assert.deepEqual(summary(result), [['',12,13],[majorHigh,13,14],[low,9,10],[high,12,13]])
+  assert.equal(result.boxes[3].left, bars(rows)[6].openTime)
 })
 
 test('full native study keeps exactly one visible internal when multiple survive', async () => {
@@ -460,7 +465,9 @@ test('equal prints connect once, stop at the last touch and do not count as a sw
 
 test('the full study marks a low sweep only at the close with an earlier untouched pair overhead', async () => {
   const result = await liquidityReplay([...reclaim,[8,16,12],[11,21,20]], {native:true})
-  assert.deepEqual(result.setups.map(t => [t.x,t.y]), [[result.time(8),9]])
+  const first = await liquidityReplay(reclaim, {native:true})
+  assert.deepEqual(first.setups.map(t => [t.x,t.y]), [[first.time(8),9]])
+  assert.deepEqual(result.setups,[])
   assert.equal(result.overhead[8], 20)
   assert.equal(result.reclaimed[8], 10)
   assert.deepEqual(result.markers, [0,0,0,0,0,0,0,0,1,1,1])
@@ -612,4 +619,15 @@ test('equal lows connect exact touches once and retain dots after a wick sweep',
   assert.equal(marks(await liquidityReplay([...rows,[10,13,12]],{live:true})).length,0)
   assert.equal(dots(await liquidityReplay(rows.slice(0,3).with(2,[11.01,16,12]))).length,0)
   assert.equal(dots(await liquidityReplay(rows.slice(0,3),{live:true})).length,0)
+})
+
+test('label cleanup keeps sweep records and dashed lines after a failed reclaim', async () => {
+  const held = await liquidityReplay([...reclaim,[9,16,10]])
+  assert.equal(held.setups.length,1)
+  for(const fail of [[9.25,16,9.5],[8.95,16,12]]) {
+    const r = await liquidityReplay([...reclaim,fail,[11,17,15]])
+    assert.equal(r.markers.at(-1),1)
+    assert.deepEqual(r.setups,[])
+    assert.ok(r.lines.some(l=>l.style==='style_dashed' && l.y1===10 && l.x2===r.time(8)))
+  }
 })
