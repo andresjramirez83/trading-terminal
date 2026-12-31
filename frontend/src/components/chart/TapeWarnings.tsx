@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Volume2, VolumeX } from "lucide-react";
+import { History, Volume2, VolumeX } from "lucide-react";
 import { readTape, soundTape, TAPE_EVENT, TAPE_SOUND_KEY, type TapeSnapshot } from "../../services/tapeWarnings";
-import { rememberMark } from "./vela/TapeVolume";
+import { readTapeHistoryStatus, rememberMark, retryTapeHistory, watchTapeHistoryStatus } from "./vela/TapeVolume";
 
 const statuses = {
   warming: "Learning the previous minute",
@@ -17,6 +17,27 @@ const clock = new Intl.DateTimeFormat("en-US", {
 function mutedPreference() {
   try { return localStorage.getItem(TAPE_SOUND_KEY) === "off"; }
   catch { return false; }
+}
+
+function TapeHistoryStatus({ ticker }: { ticker: string }) {
+  const [status,setStatus]=useState(()=>readTapeHistoryStatus(ticker));
+  useEffect(()=>{
+    const refresh=()=>setStatus(readTapeHistoryStatus(ticker));
+    const off=watchTapeHistoryStatus(ticker,refresh);
+    refresh();
+    return off;
+  },[ticker]);
+  if(!status?.total)return null;
+  const title=status.busy
+    ? "Loading historical SIP warnings · "+(status.day??"")+" · "+status.ready+"/"+status.total+" sessions"
+    : "Historical SIP warnings · "+status.ready+"/"+status.total+" sessions loaded"+(status.failed?" · "+status.failed+" failed · click to retry":" · click to refresh");
+  return <button type="button" disabled={status.busy} aria-label={title} title={title}
+    onClick={()=>retryTapeHistory(ticker)}
+    style={{display:"inline-flex",alignItems:"center",gap:3,height:28,padding:"0 6px",borderRadius:6,
+      border:"1px solid #374151",background:"#111923",color:status.failed?"#fbbf24":"#cbd5e1",fontSize:11,
+      cursor:status.busy?"wait":"pointer"}}>
+    <History size={14}/>{status.busy?"…":status.failed?"!": "✓"}
+  </button>;
 }
 
 // Keep a single audio context across symbol and timeframe switches.
@@ -134,7 +155,7 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
     <span style={{ flex: 1, height: 1, background: `linear-gradient(to left, transparent, ${ink}99)` }} />
   </div>;
   return (
-    <div ref={control} style={{ position: "relative", flexShrink: 0 }}>
+    <div ref={control} style={{ position: "relative", flexShrink: 0, display:"flex",gap:4 }}>
       <button type="button" data-tape-sound="" onClick={toggle} aria-pressed={sound}
         aria-label={"Tape warnings · " + action} title={status + " · " + action + " · BUYERS = early buying pressure, BUYERS+ = strong buying pressure" + details}
         style={{ display: "flex", alignItems: "center", gap: 5, height: 28, borderRadius: 6, fontSize: 11,
@@ -142,6 +163,7 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
         {sound ? <Volume2 size={14} /> : <VolumeX size={14} />}
         {failed ? "Tape · Retry" : "Tape 15s"}
       </button>
+      <TapeHistoryStatus key={ticker} ticker={ticker}/>
       {banner && (strip ? createPortal(banner, strip) :
         <div style={{ position: "absolute", top: 38, right: 0, width: "max-content", pointerEvents: "none" }}>{banner}</div>)}
     </div>

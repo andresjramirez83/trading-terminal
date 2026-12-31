@@ -7,7 +7,7 @@ const changed = "adaline:tape-volume-change";
 const fallback = new Map<string, TapeMark[]>();
 const limit = 64;
 
-export function readMarks(symbol: string): TapeMark[] {
+function liveMarks(symbol: string): TapeMark[] {
   const key = keyFor(symbol);
   const cached = fallback.get(key);
   if (cached) return cached;
@@ -20,11 +20,162 @@ export function readMarks(symbol: string): TapeMark[] {
   return [];
 }
 
+// Historical results are separate from the bounded live-notification storage.
+type TapeDay = { day: string; state: "ready" | "loading" | "failed"; through: number; marks: TapeMark[] };
+const historical = new Map<string, Map<string, TapeDay>>();
+export function readMarks(symbol: string): TapeMark[] {
+  const merged = new Map<number, TapeMark>();
+  for (const m of [...Array.from(historical.get(keyFor(symbol))?.values() ?? []).flatMap(d => d.marks), ...liveMarks(symbol)]) {
+    if (merged.get(m.end)?.level !== "strong") merged.set(m.end, m);
+  }
+  return [...merged.values()].sort((a,b) => a.end-b.end);
+}
+
+export function applyTapeHistory(symbol: string, day: string, data: unknown, now: number): TapeDay | undefined {
+  const value = data as {symbol: string; days: TapeDay[]};
+  if (value?.symbol !== symbol.trim().toUpperCase() || !Array.isArray(value.days) || value.days.length > 1)
+    throw Error("Wrong tape history");
+  const d = value.days[0];
+  if (!d) return undefined;
+  if (d.day !== day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !["ready","loading","failed"].includes(d.state)
+      || !Number.isSafeInteger(d.through) || d.through < 0 || d.through > now + 5
+      || !Array.isArray(d.marks)
+      || d.marks.some(m => !Number.isSafeInteger(m?.end) || m.end <= 0 || m.end % 15 !== 0
+        || m.end > d.through || m.end <= d.through - 16 * 3600
+        || (m.level !== "early" && m.level !== "strong")))
+    throw Error("Invalid tape history");
+  const key = keyFor(symbol);
+  const byDay = historical.get(key) ?? new Map<string, TapeDay>();
+  const old = byDay.get(day);
+  // A failed/late response must not erase a more complete replay already drawn.
+  if (!old || d.through >= old.through) {
+    byDay.set(day, d);
+    historical.set(key, byDay);
+    if (JSON.stringify(old?.marks ?? []) !== JSON.stringify(d.marks))
+      window.dispatchEvent(new CustomEvent(changed, { detail: key }));
+  }
+  return d;
+}
+
+const etClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+export function tapeSessionDays(bars: readonly {time: number}[], minutes: number): string[] {
+  if (!(minutes > 0 && minutes < 1440)) return [];
+  const days = new Set<string>();
+  for (const bar of bars) {
+    if (!Number.isFinite(bar.time) || bar.time <= 0) continue;
+    const p = Object.fromEntries(etClock.formatToParts(bar.time).map(x => [x.type, x.value]));
+    const minute = Number(p.hour)*60+Number(p.minute);
+    if (p.weekday === "Sat" || p.weekday === "Sun" || minute >= 1200 || minute+minutes <= 240) continue;
+    days.add(p.year+"-"+p.month+"-"+p.day);
+  }
+  return [...days].sort().reverse();
+}
+
+type HistoryStatus = { total: number; ready: number; failed: number; busy: boolean; day?: string };
+const statusBySymbol = new Map<string, HistoryStatus>();
+const statusEvent = "adaline:tape-history-status";
+const retryEvent = "adaline:tape-history-retry";
+export function readTapeHistoryStatus(symbol: string): HistoryStatus | undefined {
+  return statusBySymbol.get(keyFor(symbol));
+}
+export function watchTapeHistoryStatus(symbol: string, refresh: () => void) {
+  const listener = (e: Event) => { if ((e as CustomEvent).detail === keyFor(symbol)) refresh(); };
+  window.addEventListener(statusEvent, listener);
+  return () => window.removeEventListener(statusEvent, listener);
+}
+export function retryTapeHistory(symbol: string) {
+  window.dispatchEvent(new CustomEvent(retryEvent,{detail:keyFor(symbol)}));
+}
+
+// One session at a time; no history request is made by the live tick handler.
+// Aborting this client does not discard a replay already running on the server.
+export function createTapeHistoryLoader(symbol: string, apiBase: string) {
+  const ticker = symbol.trim().toUpperCase(), key = keyFor(ticker);
+  const ctl = new AbortController();
+  const done = new Set<string>(), failed = new Set<string>(), waiting = new Set<string>();
+  let days: string[] = [], running = false, timer: ReturnType<typeof setTimeout> | undefined;
+  let active: string | undefined;
+  const publish = () => {
+    statusBySymbol.set(key,{total:days.length,ready:days.filter(d=>done.has(d)).length,
+      failed:days.filter(d=>failed.has(d)).length,busy:running||timer!==undefined,day:active});
+    window.dispatchEvent(new CustomEvent(statusEvent,{detail:key}));
+  };
+  const schedule = (ms: number) => {
+    if (ctl.signal.aborted || timer !== undefined || running) return;
+    timer=setTimeout(()=>{timer=undefined;void run();},ms);
+    publish();
+  };
+  async function call(day: string, method: "GET"|"POST") {
+    const response = await fetch(apiBase+"/tape-history?"+new URLSearchParams({symbol:ticker,day}),
+      {method,cache:"no-store",signal:ctl.signal});
+    if (response.status === 429) return "busy" as const;
+    if (!response.ok) throw Error("Tape history "+response.status);
+    const data: unknown = await response.json();
+    if (ctl.signal.aborted) return undefined;
+    return applyTapeHistory(ticker,day,data,Date.now()/1000);
+  }
+  async function run() {
+    if (ctl.signal.aborted || running) return;
+    const day = days.find(d=>!done.has(d)&&!failed.has(d));
+    if (!day) {active=undefined;publish();return;}
+    active=day;running=true;publish();
+    let delay=0;
+    try {
+      const existing=await call(day,"GET");
+      if (ctl.signal.aborted) return;
+      // POST also checks the server's freshness boundary, including the current session.
+      const result = waiting.has(day) || (existing !== "busy" && existing?.state==="loading")
+        ? existing : await call(day,"POST");
+      if (ctl.signal.aborted) return;
+      if (result==="busy") delay=3000;
+      else if (result?.state==="loading") {waiting.add(day);delay=3000;}
+      else {
+        waiting.delete(day);
+        if (result?.state==="ready") done.add(day);
+        else failed.add(day);
+      }
+    } catch {
+      if (!ctl.signal.aborted) {waiting.delete(day);failed.add(day);}
+    } finally {
+      running=false;
+      if (!ctl.signal.aborted) {
+        active=undefined;
+        if (days.some(d=>!done.has(d)&&!failed.has(d))) schedule(delay || 100);
+        else publish();
+      }
+    }
+  }
+  const retry = (e: Event) => {
+    if ((e as CustomEvent).detail !== key) return;
+    failed.clear();done.clear();schedule(0);
+  };
+  window.addEventListener(retryEvent,retry);
+  return {
+    update(bars: readonly {time:number}[], minutes: number) {
+      if (ctl.signal.aborted) return;
+      const next=tapeSessionDays(bars,minutes);
+      if (next.join()===days.join()) return;
+      days=next;
+      if (days.some(d=>!done.has(d)&&!failed.has(d))) schedule(200);
+      else publish();
+    },
+    dispose() {
+      ctl.abort();if(timer!==undefined)clearTimeout(timer);
+      window.removeEventListener(retryEvent,retry);
+      statusBySymbol.delete(key);
+      window.dispatchEvent(new CustomEvent(statusEvent,{detail:key}));
+    },
+  };
+}
+
 // Called only for a validated, live notification. Repainting never plays sound.
 export function rememberMark(s: TapeSnapshot): void {
   if (!s.warning) return;
   const key = keyFor(s.symbol);
-  const marks = readMarks(s.symbol);
+  const marks = liveMarks(s.symbol);
   const same = marks.find(m => m.end === s.end);
   if (same && (same.level === "strong" || same.level === s.warning)) return;
   const next = [...marks.filter(m => m.end !== s.end), { end: s.end, level: s.warning }]
@@ -138,7 +289,7 @@ export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
     const height = maxHeight * (volume / peak);
     const text = pin.level === "strong" ? "BUYERS+" : "BUYERS";
     const fit = lettering(text, c.theme.font, width);
-    if (!fit) continue;
+    if (!fit || fit.length + 4 > pane.height) continue;
     shapes.push({
       kind: "text", text, at: [c.x(pin.time) + fit.dx, bottom - Math.max(height / 2, fit.length / 2 + 2) + fit.dy],
       angle: -Math.PI / 2, color: "#ffffff", bold: true, size: fit.size,

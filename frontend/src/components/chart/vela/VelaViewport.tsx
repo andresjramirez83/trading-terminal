@@ -9,12 +9,12 @@ const JUNS_TRACE_PINE = "\n// JUNS diagnostic only. These values observe the con
 const junsTraceEnabled=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)==="JUNS"&&["1","1m","1min"].includes(String(tf).toLowerCase())&&new URLSearchParams(window.location.search).get("traceJuns")==="1";
 
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
-import { readMarks, tapePins, tapeShapes, watchMarks } from "./TapeVolume";
+import { createTapeHistoryLoader, readMarks, tapePins, tapeShapes, watchMarks } from "./TapeVolume";
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
 import { lineAngleLayer, lineLabelEvents, readLineLabels, setLineLabels, type LineLabelMode } from "./VelaLineAngles";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
-import { fetchBars } from "../../../services/api";
+import { API_BASE, fetchBars } from "../../../services/api";
 import type { ChartAlertDraft } from "../ChartAlertDialog";
 import { velaAlertGeometry, velaAlertDraft, loadVelaAlertGeometries, saveVelaAlertGeometry, removeVelaAlertGeometry, type VelaAlertGeometry } from "./VelaDrawingAlerts";
 import VelaOrdersPanel, { registerVelaOrderDrawings } from "./VelaOrdersPanel";
@@ -447,6 +447,19 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  useEffect(()=>{visibilityRef.current=visibility;refreshRef.current?.();},[visibility]);
  useEffect(()=>{if(!pineBusy)refreshRef.current?.();},[pineBusy]);
  useEffect(()=>{failureRef.current=onFailure;},[onFailure]);
+ useEffect(()=>{
+   const minutes=Number(velaInterval(timeframe));
+   if(!symbol || !(minutes>0 && minutes<1440))return;
+   const loader=createTapeHistoryLoader(symbol,API_BASE);
+   let last:number|undefined;
+   const sync=(force=false)=>{
+     const bars=feed.snapshot(symbol,timeframe),tail=bars.at(-1)?.time;
+     if(force||tail!==last){last=tail;loader.update(bars,minutes);}
+   };
+   sync(true);
+   const off=feed.subscribe(symbol,timeframe,(kind)=>{if(kind==="history")sync(true);else if(kind==="bar")sync();});
+   return()=>{off();loader.dispose();};
+ },[symbol,timeframe,feed]);
  useEffect(()=>{
    let dead=false, ready=false, workspace:any=null, chart:any=null, worker:Worker|null=null, offFeed:(()=>void)|null=null, resize:ResizeObserver|null=null, saveTimer:number|undefined, timer:number|undefined, workTimer:number|undefined;
    let overlayId:string|undefined, running=false, queued=false, job=0, lastKey="", latest:PaintItem[]=[];

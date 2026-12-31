@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readMarks, rememberMark, watchMarks, tapePins, tapeShapes } from "../src/components/chart/vela/TapeVolume.ts"
+import { readMarks, rememberMark, watchMarks, tapePins, tapeShapes, tapeSessionDays, applyTapeHistory, createTapeHistoryLoader, readTapeHistoryStatus, retryTapeHistory } from "../src/components/chart/vela/TapeVolume.ts"
 
 const t = Date.parse("2026-12-30T19:10:00Z")
 const bars = Array.from({length: 12}, (_, i) => ({ time: t + i*60000 }))
@@ -72,12 +72,12 @@ test("white words stay centered inside each marked bar with no badge or outside 
   assert.deepEqual(names(tapeShapes(frame(10.8,{data}),tapePins([mark(465),mark(480,"strong")],bars,1))),["BUYERS+"])
 })
 
-test("tiny, missing, zero, clipped or hidden columns never produce floating words", () => {
+test("narrow, missing, zero, clipped or hidden columns never produce floating words", () => {
   const pins=tapePins([mark(210)],bars,1)
   const data=withVolume({})
   for(const view of [frame(6,{data}),frame(14,{data,offset:-40}),frame(15,{data,offset:-300}),
     frame(15,{data,height:0}),frame(14),frame(14,{data:withVolume({3:0})}),
-    frame(14,{data:withVolume({3:15})}),frame(14,{data:withVolume({3:NaN})}),
+    frame(14,{data:withVolume({3:NaN})}),
     {...frame(14,{data}),proj:{}},{...frame(14,{data}),x:()=>NaN}]) {
     assert.deepEqual(tapeShapes(view,pins),[])
   }
@@ -88,10 +88,10 @@ test("live volume, native height settings and a pan past the peak refit the word
   const data=withVolume({0:400,3:100})
   const pins=tapePins([mark(210)],bars,1)
   const view=frame(15,{data,offset:-6})
-  assert.deepEqual(tapeShapes(view,pins),[]) // partially visible peak determines the scale
+  assert.deepEqual(names(tapeShapes(view,pins)),["BUYERS"]) // short column extends upward
   const panned=frame(15,{data,offset:-15})
   assert.deepEqual(names(tapeShapes(panned,pins)),["BUYERS"])
-  assert.deepEqual(tapeShapes(panned,pins,5),[])
+  assert.deepEqual(names(tapeShapes(panned,pins,5)),["BUYERS"])
   data[3].volume=350
   assert.deepEqual(names(tapeShapes(view,pins)),["BUYERS"])
   assert.equal(tapeShapes(view,pins)[0].at[1],365)
@@ -126,4 +126,109 @@ test("saved marks are symbol-specific, bounded, deduplicated and independent of 
   storage.setItem=()=>{throw Error("disabled")}
   rememberMark({...event,symbol:"NO_STORE"})
   assert.equal(readMarks("NO_STORE").length,1)
+})
+
+test("short bars retain their full white words without crossing the time axis", () => {
+  const pins=tapePins([mark(210),mark(465,"strong")],bars,1)
+  const data=withVolume({3:1,7:2})
+  const shapes=tapeShapes(frame(15,{data}),pins)
+  assert.deepEqual(names(shapes),["BUYERS","BUYERS+"])
+  for(const s of shapes) {
+    const half=s.text.length*s.size*.35
+    assert.ok(s.at[1]+half<=398+1e-8 && s.at[1]-half<398)
+  }
+})
+
+test("dates come from actual loaded SIP candles, respecting DST and weekends", () => {
+  const dates=["2026-03-06T08:59:00Z","2026-03-06T09:00:00Z",
+    "2026-03-06T23:59:00Z","2026-03-07T01:00:00Z","2026-03-07T15:00:00Z",
+    "2026-03-09T07:59:00Z","2026-03-09T08:00:00Z",
+    "2026-03-10T08:00:00Z","2026-03-10T09:00:00Z"].map(x=>({time:Date.parse(x)}))
+  assert.deepEqual(tapeSessionDays(dates,1),["2026-03-10","2026-03-09","2026-03-06"])
+  assert.deepEqual(tapeSessionDays(dates,1440),[])
+  assert.deepEqual(tapeSessionDays([],1),[])
+  const overnight=[{time:Date.parse("2026-03-10T07:59:00Z")}]
+  assert.deepEqual(tapeSessionDays(overnight,1),[])
+  assert.deepEqual(tapeSessionDays(overnight,5),["2026-03-10"])
+})
+
+test("history merges all dates beyond 64 live slots, upgrades once, and never emits a live event", t => {
+  const w=new EventTarget(), storage=new Map()
+  globalThis.window=w
+  globalThis.localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}
+  t.after(()=>{delete globalThis.window;delete globalThis.localStorage})
+  let paints=0, live=0
+  watchMarks("HIST",()=>paints++)
+  w.addEventListener("adaline:tape15",()=>live++)
+  const d="2026-12-30", first=Date.parse(d+"T12:00:00Z")/1000
+  const marks=Array.from({length:90},(_,i)=>({end:first+15*(i+1),level:"early"}))
+  const make=(day,marks,through)=>({symbol:"HIST",days:[{day,state:"ready",marks,through}]})
+  const now=first+86400
+  applyTapeHistory("HIST",d,make(d,marks,first+3600),now)
+  const prior="2026-12-29", old={end:first-86400+15,level:"strong"}
+  applyTapeHistory("HIST",prior,make(prior,[old],first-86400+3600),now)
+  rememberMark({symbol:"HIST",end:marks[0].end,warning:"strong"})
+  assert.equal(readMarks("HIST").length,91)
+  assert.deepEqual(readMarks("HIST").slice(0,2),[old,{end:marks[0].end,level:"strong"}])
+  assert.equal(readMarks("NOT_HIST").length,0)
+  assert.equal(live,0)
+  assert.equal(paints,3)
+  assert.throws(()=>applyTapeHistory("OTHER",d,make(d,marks,first+3600),now))
+  assert.throws(()=>applyTapeHistory("HIST",d,make(d,[{end:now+15,level:"early"}],first+3600),now))
+  applyTapeHistory("HIST",d,make(d,[],0),now)
+  assert.equal(readMarks("HIST").length,91)
+})
+
+test("loader automatically requests every loaded day and accepts older added bars", async t=>{
+  globalThis.window=new EventTarget()
+  const originalFetch=globalThis.fetch
+  const calls=[], started=new Set()
+  const dates=["2026-03-10","2026-03-09","2026-03-06"]
+  globalThis.fetch=async(url,{method})=>{
+    const day=new URL(url,"https://test.invalid").searchParams.get("day")
+    calls.push([day,method])
+    if(method==="POST") started.add(day)
+    const end=Date.parse(day+"T15:00:00Z")/1000
+    return {ok:true,status:200,json:async()=>({symbol:"AUTO",days:started.has(day)?[{
+      day,state:"ready",through:end+15,marks:[{end,level:"early"}]}]:[]})}
+  }
+  const loader=createTapeHistoryLoader("AUTO","/api")
+  t.after(()=>{loader.dispose();delete globalThis.window;globalThis.fetch=originalFetch})
+  const candle=d=>({time:Date.parse(d+"T14:59:00Z")})
+  const wait=async(predicate)=>{
+    for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20))}
+    assert.fail("history request timed out")
+  }
+  loader.update(dates.slice(0,2).map(candle),1)
+  await wait(()=>readTapeHistoryStatus("AUTO")?.ready===2)
+  assert.deepEqual(readMarks("AUTO").length,2)
+  loader.update(dates.map(candle),1)
+  await wait(()=>readTapeHistoryStatus("AUTO")?.ready===3)
+  assert.equal(readMarks("AUTO").length,3)
+  assert.deepEqual(calls.filter(x=>x[1]==="POST").map(x=>x[0]),dates)
+  retryTapeHistory("AUTO")
+  await wait(()=>calls.filter(x=>x[1]==="POST").length===6)
+})
+
+test("loader polls an in-progress day without starting a second replay when the session advances", async t=>{
+  globalThis.window=new EventTarget()
+  const originalFetch=globalThis.fetch, calls=[]
+  const day="2026-03-10", time=Date.parse(day+"T15:00:00Z"), end=time/1000
+  let started=false
+  globalThis.fetch=async(url,{method})=>{
+    calls.push(method)
+    const state=started?"ready":"loading"
+    if(method==="POST")started=true
+    return {ok:true,status:200,json:async()=>({symbol:"POLL",days:
+      method==="GET"&&!started?[]:[{day,state,through:state==="ready"?end+15:0,
+        marks:state==="ready"?[{end,level:"strong"}]:[]}]})}
+  }
+  const loader=createTapeHistoryLoader("POLL","/api")
+  t.after(()=>{loader.dispose();delete globalThis.window;globalThis.fetch=originalFetch})
+  loader.update([{time:time-60000}],1)
+  for(let i=0;i<100 && readTapeHistoryStatus("POLL")?.ready!==1;i++)
+    await new Promise(r=>setTimeout(r,50))
+  assert.equal(readTapeHistoryStatus("POLL")?.ready,1)
+  assert.deepEqual(calls,["GET","POST","GET"])
+  assert.deepEqual(readMarks("POLL"),[{end,level:"strong"}])
 })

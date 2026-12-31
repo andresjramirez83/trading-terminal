@@ -6976,3 +6976,6 @@ def alpaca_order(request: AlpacaOrderRequest):
 # ADALINE_REVERSAL_PROJECTION_BETA
 from app.services.reversal_flow_service import router as reversal_flow_router
 app.include_router(reversal_flow_router)
+
+from app.services.tape_history import router as tape_history_router
+app.include_router(tape_history_router)
