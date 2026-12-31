@@ -10,6 +10,9 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string) {
   for (let i = 2; i < bars.length - 1; i++) {
     const left = bars[i - 2], pivot = bars[i - 1], bar = bars[i];
     const peak = pivot.high > left.high && pivot.high > bar.high;
+    // A failed retest can match the pullback candle's wick. Confirm on
+    // the first lower bar, without treating equal highs as new sweeps.
+    const failedHigh = pivot.high >= left.high && pivot.high > bar.high;
     const trough = pivot.low <= left.low && pivot.low < bar.low;
     for (const z of zones) {
       if (z.t2 === undefined && bar.high > z.p2) z.t2 = bar.time;
@@ -29,7 +32,7 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string) {
         if (trough && pivot.time > s.t) s.low = pivot.low;
         return true;
       }
-      if (s.lowerHigh === undefined && peak && pivot.high < s.high) {
+      if (s.lowerHigh === undefined && failedHigh && pivot.high < s.high) {
         s.lowerHigh = pivot.high;
       }
       if (bar.close >= s.low) return true;

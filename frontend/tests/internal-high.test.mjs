@@ -49,8 +49,11 @@ test("retest preserves the high, a higher wick ends the original box without a l
 
 test("a break without a prior lower high cannot borrow a later wick",()=>{
  const rows=structuredClone(sequence);
- rows[5].high=1.1;
- rows[6].high=1.1;
+ // Strictly declining highs provide no failed retest before the break.
+ rows[5].high=1.099;
+ rows[5].close=1.08;
+ rows[6].open=1.08;
+ rows[6].high=1.098;
  assert.deepEqual(show(rows),[]);
 });
 test("both edges keep exact wick prices when the break confirms the rebound pivot",()=>{
@@ -61,4 +64,20 @@ test("both edges keep exact wick prices when the break confirms the rebound pivo
  rows[6].close=.99;
  const [z]=show(rows);
  assert.deepEqual([z.p2,z.p],[1.1927,1.1483]);
+});
+
+test("second VIVK-style sweep ends the old zone and locks the failed double top before iBOS",()=>{
+ // Synthetic 15m bars. The pullback and its retest share a wick price.
+ const rows=sequence.concat([
+   [1.03,1.10,.95,1.06],[1.06,1.27,1.01,1.07],
+   [1.07,1.1425,.89,1.09],[1.09,1.1425,.97,1.05],
+   [1.05,1.08,.95,1.01],[1.01,1.04,.90,.98],
+   [.98,1.07,.93,.99],[.99,1.02,.88,.89],
+   [.89,.96,.85,.87],[.87,.99,.86,.98]
+ ].map(([open,high,low,close],i)=>({open,high,low,close,time:(sequence.length+i)*900000})));
+ const second=bars=>internalHighBoxes(bars,"15m").filter(z=>z.t===rows[20].time);
+ assert.equal(show(rows)[0].t2,rows[20].time);
+ assert.deepEqual(second(rows.slice(0,-1)),[]);
+ const [z]=second(rows);
+ assert.deepEqual([z?.p,z?.p2],[rows[22].high,rows[20].high]);
 });
