@@ -1,4 +1,4 @@
-import { quarterBoxes } from "./OriginalProtectedLow";
+import { protectionBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar, CrosshairInfo } from "../ChartTypes";
@@ -398,7 +398,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      const stroke={color:item.color,width:1,dash:item.dashed?"dashed":"solid"};
      if(item.kind==="box")out.push({kind:"rect",from:[x,y],to:[Math.max(x+1,x2),y2],fill:item.fill,stroke,hit:false});
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
-     if(item.label)out.push({kind:"text",at:[(item.label.startsWith("15m PL ")?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
+     if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
    out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
    return out;
@@ -682,14 +682,13 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const handles=new Map<string,any>();
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
-   const showQuarterLows=/^(1|15)m(in)?$/i.test(timeframe);
-   let quarterTail:number|undefined,quarterItems:PaintItem[]=[];
+   let protectionTail:number|undefined,protectionItems:PaintItem[]=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
-   const syncQuarterItems=(bars:readonly VelaBar[])=>{
+   const syncProtectionItems=(bars:readonly VelaBar[])=>{
      const tail=bars.at(-1)?.time;
-     if(tail===undefined || quarterTail===Math.floor(tail/900000))return;
-     quarterItems=quarterBoxes(bars);
-     quarterTail=Math.floor(tail/900000);
+     if(tail===undefined || protectionTail===tail)return;
+     protectionItems=protectionBoxes(bars,timeframe);
+     protectionTail=tail;
    };
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
@@ -724,9 +723,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        }
        const volume=handles.get("volume") ?? chart.indicators().find((h:any)=>h.id==="adaline.volume");
        const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
-       const showPL=showQuarterLows && visibilityRef.current.demandZones;
-       if(showPL)syncQuarterItems(sessionBars);
-       const overlayProps={items:showPL && quarterItems.length?[...latest,...quarterItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const showPL=visibilityRef.current.demandZones;
+       if(showPL)syncProtectionItems(sessionBars);
+       const overlayProps={items:showPL && protectionItems.length?[...latest,...protectionItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -826,9 +825,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      // The extra reference bars are only needed on the chart thread.
      const studyContext:VelaStudyContext={...context.data};
      delete studyContext.historicalSourceBars;
-     if(showQuarterLows && v.demandZones){
-       syncQuarterItems(history);
-       studyContext.demandStartMs=quarterItems.length?Math.min(...quarterItems.map(z=>z.t)):null;
+     if(v.demandZones){
+       syncProtectionItems(history);
+       studyContext.demandStartMs=protectionItems.length?Math.min(...protectionItems.map(z=>z.t)):null;
      }
      worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);

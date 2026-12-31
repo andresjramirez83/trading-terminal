@@ -1,5 +1,5 @@
 type Bar = {time:number; high:number; low:number; close:number};
-type Zone = {time:number; floor:number; ceiling:number; target:number};
+type Zone = {time:number; floor:number; ceiling:number; target:number; layer:"PL"|"IPL"};
 const interval=15*60_000;
 
 // The newest bucket can still change. Never confirm or retire on that bucket.
@@ -23,38 +23,73 @@ export function completedQuarters(bars:readonly Bar[]):Bar[] {
 
 export function originalProtectedLows(closed:readonly Bar[]){
   let pivot:number|undefined;
-  let high=-Infinity;
-  let pending:Zone[]=[];
+  let pivotHigh=-Infinity;
+  let outer=-Infinity, inner=-Infinity;
+  let pending:Zone|undefined;
   let active:Zone[]=[];
   for(let i=0;i<closed.length;i++){
     const b=closed[i],prev=closed[i-1];
-    active=active.filter(z=>b.close>=z.floor);
-    const overlaps=(low:number,top:number)=>active.some(z=>low<=z.ceiling && top>=z.floor);
-    pending=pending.filter(z=>{
-      if(b.close<z.floor || overlaps(z.floor,z.ceiling))return false;
-      if(b.close<=z.target)return true;
-      active.push(z);
-      return false;
-    });
-    // A local low may have several equal prints. Only a strict undercut consumes it.
-    if(i>=2 && prev.low<=closed[i-2].low && prev.low<b.low){
-      pivot=prev.low;
-      high=prev.high;
+    // A close through the base of the whole protected leg starts a new range.
+    if(active.length && active[0].layer==="PL" && b.close<active[0].floor){
+      outer=inner=-Infinity;
+      pivot=undefined;
+      pending=undefined;
     }
-    high=Math.max(high,b.high);
-    if(pivot===undefined || b.low>=pivot)continue;
-    const ceiling=pivot;
-    pivot=undefined;
-    if(b.close<=ceiling || overlaps(b.low,ceiling))continue;
-    pending.push({time:b.time,floor:b.low,ceiling,target:high});
+    active=active.filter(z=>b.close>=z.floor);
+    if(pending && b.close<pending.floor)pending=undefined;
+
+    // Compare completed wicks to the range *before* this candle. A minor
+    // pullback must never lower the reference, including across midnight.
+    const external=b.high>outer;
+    if(pending && b.high>pending.target && (external || b.high>inner)){
+      active.push({...pending,layer:external?"PL":"IPL"});
+      pending=undefined;
+    }
+    if(external){
+      outer=b.high;
+      inner=-Infinity;
+    }else inner=Math.max(inner,b.high);
+
+    if(i<2)continue;
+    const prior=closed[i-2];
+    if(prev.low<=prior.low && prev.low<b.low){
+      pivot=prev.low;
+      pivotHigh=prev.high;
+    }
+    pivotHigh=Math.max(pivotHigh,b.high);
+    // Prefer a swept swing. During a stair-step pullback the final declining
+    // candle can itself provide the liquidity even without a pivot.
+    const swept=pivot!==undefined && b.low<pivot;
+    const level=swept ? pivot : prev.low<prior.low && prev.close<prior.close ? prev.low : undefined;
+    if(swept)pivot=undefined;
+    if(level===undefined || b.low>=level || b.close<=level)continue;
+    if(active.some(z=>b.low<=z.ceiling && level>=z.floor))continue;
+    // Only the deepest reclaimed sweep owns a subsequent high.
+    if(!pending || b.low<pending.floor){
+      pending={time:b.time,floor:b.low,ceiling:level,target:Math.max(inner,b.high,swept?pivotHigh:prev.high),layer:"IPL"};
+    }
   }
   return active;
 }
 
-export function quarterBoxes(bars:readonly Bar[]){
-  return originalProtectedLows(completedQuarters(bars)).slice(-6).map(z=>({
+function boxes(closed:readonly Bar[],tf:string){
+  return originalProtectedLows(closed).slice(-6).map(z=>({
     kind:"box" as const,t:z.time,p:z.floor,p2:z.ceiling,extend:true,
     color:"#d1d5db",fill:"#d1d5db2e",
-    label:"15m PL "+z.floor.toFixed(4)+"–"+z.ceiling.toFixed(4)
+    label:tf+" "+z.layer+" "+z.floor.toFixed(4)+"–"+z.ceiling.toFixed(4)
   }));
+}
+
+export function quarterBoxes(bars:readonly Bar[]){
+  return boxes(completedQuarters(bars),"15m");
+}
+
+export function protectionBoxes(bars:readonly Bar[],tf:string){
+  // The last native bar is still forming. Never manufacture higher timeframes
+  // from daily or monthly timestamps.
+  const native=boxes(bars.slice(0,-1),tf);
+  if(!/^(1m|1min|1)$/.test(tf))return native;
+  const references=quarterBoxes(bars);
+  return [...references,...native.filter(n=>!references.some(r=>
+    r.p===n.p && r.p2===n.p2))];
 }
