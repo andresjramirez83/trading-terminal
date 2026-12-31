@@ -303,8 +303,16 @@ const failure = [
   [18,21.5,19.5], [17.5,20,18], [17,19,17.9],
 ]
 
+const withFailedHigh = PROTECTED_STRUCTURE_SOURCE.replace('adzShowFailedHigh = input.bool(false', 'adzShowFailedHigh = input.bool(true')
+const replayWithFailedHigh = (rows, events, source = withFailedHigh) => replay(rows, events, source)
+
+test('failed breakout high box and label are hidden by default', async () => {
+  assert.notEqual(withFailedHigh, PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(summary(await replay(failure, '')), [])
+})
+
 test('failed breakout waits for a later strict close, keeps the prior high and anchors to the peak', async () => {
-  const trace = PROTECTED_STRUCTURE_SOURCE + `
+  const trace = withFailedHigh + `
 int visibleFailures = 0
 for f in adzFailedHighs
     if not na(f.drawing)
@@ -318,7 +326,7 @@ plot(visibleFailures, title="failedHighCount")
   assert.deepEqual(summary({boxes}), [[failedHigh,20,23]])
   assert.equal(boxes[0].left, bars(failure)[6].openTime)
   assert.equal(boxes[0].extend, 'r') // PineTS extend.right
-  assert.deepEqual(summary(await replay(failure.slice(0,-1), '')), [])
+  assert.deepEqual(summary(await replayWithFailedHigh(failure.slice(0,-1), '')), [])
 })
 
 test('failed high requires a fresh high, immediate rejection, and an intact peak', async () => {
@@ -333,29 +341,29 @@ test('failed high requires a fresh high, immediate rejection, and an intact peak
     [7,[19,24,19.8], [['High Liquidity',23,24]]],
     [8,[19,23.1,19.8]], // new extreme while waiting
   ]) {
-    assert.deepEqual(summary(await replay(failure.with(i,row),'')), expected, 'bar '+i+' '+row)
+    assert.deepEqual(summary(await replayWithFailedHigh(failure.with(i,row),'')), expected, 'bar '+i+' '+row)
   }
   // A multi-candle rally cannot revive a stale reference and stretch
   // the original high over the whole advance.
   const rally = [...failure.slice(0,6),[19,30,27],[25,66,58],[13,59,15],[11,13,12]]
-  assert.deepEqual(summary(await replay(rally, '')), [])
+  assert.deepEqual(summary(await replayWithFailedHigh(rally, '')), [])
 })
 
 test('a failed high stays separate from protected zones, stops on a strict breach, and respects display settings', async () => {
   const equal = [...failure,[16,23,18]]
-  const intact = await replay(equal, '')
+  const intact = await replayWithFailedHigh(equal, '')
   assert.deepEqual(summary(intact), [[failedHigh,20,23]])
   assert.equal(intact.counts.at(-1), 0)
   const breached = [...equal,[16,23.1,18]]
-  const retired = await replay(breached, '')
+  const retired = await replayWithFailedHigh(breached, '')
   assert.deepEqual(summary(retired), [[failedHigh,20,23]])
   assert.equal(retired.boxes[0].extend, 'n') // PineTS extend.none
   assert.equal(retired.boxes[0].right, bars(breached).at(-1).openTime)
   for (const setting of ['adzShow', 'adzShowInternal', 'adzShowFailedHigh', 'adzFocus', 'adzShowHistory']) {
     const on = setting !== 'adzFocus'
-    const source = PROTECTED_STRUCTURE_SOURCE.replace(setting+' = input.bool('+on,setting+' = input.bool('+!on)
-    assert.notEqual(source, PROTECTED_STRUCTURE_SOURCE)
-    assert.deepEqual(summary(await replay(setting==='adzShowHistory' ? breached : failure, '', source)), [], setting)
+    const source = withFailedHigh.replace(setting+' = input.bool('+on,setting+' = input.bool('+!on)
+    assert.notEqual(source, withFailedHigh)
+    assert.deepEqual(summary(await replayWithFailedHigh(setting==='adzShowHistory' ? breached : failure, '', source)), [], setting)
   }
 })
 
@@ -367,9 +375,9 @@ if bar_index == 11
 if bar_index == 12
     adzCreate(false, 20.5, 23.0, time[6], 3, true)
 `
-  const source = PROTECTED_STRUCTURE_SOURCE.replace(marker, events + marker)
-  assert.deepEqual(summary(await replay(failure, '', source)), [[high,21,21.5],[failedHigh,20,23]])
-  assert.deepEqual(summary(await replay([...failure,[16,19,18]], '', source)), [[high,21,21.5],['Protected High Zone (PH)',20.5,23]])
+  const source = withFailedHigh.replace(marker, events + marker)
+  assert.deepEqual(summary(await replayWithFailedHigh(failure, '', source)), [[high,21,21.5],[failedHigh,20,23]])
+  assert.deepEqual(summary(await replayWithFailedHigh([...failure,[16,19,18]], '', source)), [[high,21,21.5],['Protected High Zone (PH)',20.5,23]])
 })
 
 test('full study draws the same failed high across chart intervals without injected alerts', async () => {
@@ -383,7 +391,7 @@ test('full study draws the same failed high across chart intervals without injec
       const openTime = 1700000000000 + i * duration
       return {...b, openTime, closeTime: openTime + duration - 1}
     })
-    const result = await new PineTS(data, 'TEST', String(minutes)).run(LUXALGO_STRUCTURE_SOURCE + PROTECTED_STRUCTURE_SOURCE)
+    const result = await new PineTS(data, 'TEST', String(minutes)).run(LUXALGO_STRUCTURE_SOURCE + withFailedHigh)
     const boxes = result.plots.__boxes__.data[0].value.filter(b => !b._deleted && b.text === failedHigh)
     assert.deepEqual(summary({boxes}), [[failedHigh,20,23]])
     assert.equal(boxes[0].left, data[warmup.length + 6].openTime)
