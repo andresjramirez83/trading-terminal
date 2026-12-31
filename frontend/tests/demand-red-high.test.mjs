@@ -10,7 +10,7 @@ const hooks = registerHooks({
     return next(specifier, context)
   }
 })
-const { buildAutomaticDemandZones: detect } = await import('../src/components/chart/DemandZoneEngine.ts')
+const { buildAutomaticDemandZones: detect, chartDemandZones } = await import('../src/components/chart/DemandZoneEngine.ts')
 hooks.deregister()
 
 function bars(rows) {
@@ -213,4 +213,32 @@ test('a later native upgrade keeps the first confirmation and the original wick 
   assert.deepEqual(bounds(zones), [[3, 1.40, 1.50]])
   assert.equal(zones[0].confirmationIndex, 5)
   assert.equal(zones[0].layer, 'major')
+})
+
+test('old demand extends on the chart without reactivating a broken signal', () => {
+  const rows = [pivot, green, breakout, [4.5,4.55,3.75,4.07], [4.07,4.15,3.78,3.90], live]
+  const snapshot = {confirmedPoints:[], breaks:[high(0,2)], asOfIndex:3}
+  const [held] = chartDemandZones(bars(rows),snapshot)
+  assert.equal(held.label,'DEMAND')
+  assert.equal(held.extend,true)
+  const [old] = chartDemandZones(bars(rows),{...snapshot,asOfIndex:4})
+  assert.equal(old.label,'OLD DEMAND')
+  assert.equal(old.extend,true)
+  assert.equal(old.zone.active,false)
+  assert.equal(old.zone.invalidationIndex,4)
+  assert.deepEqual(bounds([old.zone]),bounds([held.zone]))
+})
+
+test('intact early demand survives more than 24 later zones on the chart', () => {
+  const rows = [], breaks = []
+  for(let i=0;i<26;i++) {
+    breaks.push(high(rows.length,rows.length+2,4.33+i*2))
+    for(const row of [pivot,green,breakout]) rows.push(row.map(price=>price+i*2))
+  }
+  const snapshot = {confirmedPoints:[],breaks,asOfIndex:rows.length-1}
+  const display = chartDemandZones(bars(rows),snapshot)
+  assert.equal(display.length,26)
+  assert.equal(display[0].zone.originIndex,0)
+  assert.equal(display[0].zone.active,true)
+  assert.equal(display[0].extend,true)
 })

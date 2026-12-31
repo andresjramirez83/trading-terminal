@@ -267,6 +267,23 @@ export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDe
   return zones.slice(-Math.max(1,options.maxZones??24));
 }
 
+// Vela retains every intact demand level in the loaded bars. Keep the
+// recent history window for broken levels without reactivating signals.
+export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure) {
+  const zones = buildAutomaticDemandZones(bars, {
+    structure, includeReversalZones: true, maxZones: Number.MAX_SAFE_INTEGER,
+  });
+  return zones.filter((z, i) => z.active || i >= zones.length - 24).map(z => {
+    const name = z.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
+    return {
+      zone: z,
+      color: z.active ? "#22c55e" : "#64748b",
+      label: z.active ? name : "OLD " + name,
+      extend: true,
+    };
+  });
+}
+
 function normalizeSymbol(symbol?: string): string {
   return String(symbol || "SPY")
     .trim()
