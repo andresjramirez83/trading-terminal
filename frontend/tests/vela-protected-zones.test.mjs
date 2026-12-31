@@ -835,3 +835,15 @@ if bar_index == 4
   const result = await replay(rows,'',source)
   assert.deepEqual(summary(result).sort((a,b)=>a[1]-b[1]),[['',1.49,1.52],[high,1.52,1.53]])
 })
+
+test('liquidity labels stay tiny on all untouched levels and a wick removes only the swept label', async () => {
+  const rows = [[10,20,15],[10,20,16],[11,19,15],[11,19,14]]
+  const held = await liquidityReplay(rows)
+  assert.deepEqual(held.equal.map(t=>t.y).sort((a,b)=>a-b),[10,11,19,20])
+  assert.ok(held.equal.every(t=>t.size==='tiny'))
+  const swept = await liquidityReplay([...rows,[11.5,19.1,15]])
+  assert.deepEqual(swept.equal.map(t=>t.y).sort((a,b)=>a-b),[10,11,20])
+  const dots = r=>r.lines.filter(l=>l.style==='style_dotted').map(l=>[l.x1,l.x2,l.y1,l.y2])
+  assert.equal(dots(held).length,4)
+  assert.deepEqual(dots(swept),dots(held))
+})
