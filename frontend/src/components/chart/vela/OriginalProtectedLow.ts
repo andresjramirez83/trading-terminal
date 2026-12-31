@@ -25,7 +25,7 @@ export function originalProtectedLows(closed:readonly Bar[]){
   let pivot:number|undefined;
   let pivotHigh=-Infinity;
   let outer=-Infinity, inner=-Infinity;
-  let pending:Zone|undefined;
+  let pending:Zone[]=[];
   let active:Zone[]=[];
   for(let i=0;i<closed.length;i++){
     const b=closed[i],prev=closed[i-1];
@@ -33,18 +33,22 @@ export function originalProtectedLows(closed:readonly Bar[]){
     if(active.length && active[0].layer==="PL" && b.close<active[0].floor){
       outer=inner=-Infinity;
       pivot=undefined;
-      pending=undefined;
+      pending=[];
     }
     active=active.filter(z=>b.close>=z.floor);
-    if(pending && b.close<pending.floor)pending=undefined;
+
 
     // Compare completed wicks to the range *before* this candle. A minor
     // pullback must never lower the reference, including across midnight.
     const external=b.high>outer;
-    if(pending && b.high>pending.target && (external || b.high>inner)){
-      active.push({...pending,layer:external?"PL":"IPL"});
-      pending=undefined;
-    }
+    // Each separate base waits for its own high. An older outside bar can
+    // still be waiting for a major break while a later internal leg confirms.
+    pending=pending.filter(z=>{
+      if(b.close<z.floor)return false;
+      if(b.high<=z.target || (!external && b.high<=inner))return true;
+      active.push({...z,layer:external?"PL":"IPL"});
+      return false;
+    });
     if(external){
       outer=b.high;
       inner=-Infinity;
@@ -64,10 +68,10 @@ export function originalProtectedLows(closed:readonly Bar[]){
     if(swept)pivot=undefined;
     if(level===undefined || b.low>=level || b.close<=level)continue;
     if(active.some(z=>b.low<=z.ceiling && level>=z.floor))continue;
-    // Only the deepest reclaimed sweep owns a subsequent high.
-    if(!pending || b.low<pending.floor){
-      pending={time:b.time,floor:b.low,ceiling:level,target:Math.max(inner,b.high,swept?pivotHigh:prev.high),layer:"IPL"};
-    }
+    // A retest of the same pending area cannot move its origin.
+    if(pending.some(z=>b.low<=z.ceiling && level>=z.floor))continue;
+    pending.push({time:b.time,floor:b.low,ceiling:level,
+      target:Math.max(inner,b.high,swept?pivotHigh:prev.high),layer:"IPL"});
   }
   return active;
 }

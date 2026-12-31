@@ -97,3 +97,28 @@ test("1m keeps a matching 15m reference only once",()=>{
  assert.equal(same.length,1);
  assert.equal(same[0].label,"15m IPL 0.8504–0.8534");
 });
+
+test("an earlier unconfirmed base cannot block the next sweep or the following internal leg",()=>{
+  // An earlier high delays both bases. The old single pending slot lost
+  // the second one, then a new outside candle monopolized that slot.
+  const prefix=[
+    [.99,.58,.64],[.82,.565,.67],[.66,.60,.61],[.61,.5031,.59],[.59,.52,.56],
+  ];
+  const rows=[...prefix,...data.slice(0,12).map(b=>[b.high,b.low,b.close]),
+    ...sequence].map(([high,low,close],i)=>({time:start+i*900000,high,low,close}));
+  const at=n=>protectionBoxes(rows.slice(0,n),"15m");
+  const shown=at(rows.length);
+  assert.equal(shown.filter(z=>z.p===.5031 && z.p2===.565).length,1);
+  assert.equal(shown.filter(z=>z.p===.675 && z.p2===.70).length,1);
+  assert.ok(!at(27).some(z=>z.p===.8504));
+  assert.equal(shown.filter(z=>z.label==="15m IPL 0.8504–0.8534").length,1);
+  assert.ok(!shown.some(z=>z.p===.962));
+});
+
+test("a pending outside wick cannot suppress an independent internal high",()=>{
+  const prefix=[[1,.70,.90],[.95,.68,.80],[.97,.72,.87],[1.63,.67,.77]];
+  const rows=[...prefix,...sequence.slice(1)].map(([high,low,close],i)=>({time:start+i*900000,high,low,close}));
+  const shown=protectionBoxes(rows,"15m");
+  assert.ok(!shown.some(z=>z.p===.67));
+  assert.ok(shown.some(z=>z.label==="15m IPL 0.8504–0.8534"));
+});
