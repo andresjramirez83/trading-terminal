@@ -329,7 +329,11 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
   const dayKey = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York" });
   let day = "", peak = -Infinity;
   const newHigh = completed.map(bar => {
-    const key = dayKey.format(Number(bar.time) * 1000);
+    // A protected leg spans midnight. Its highest wick stays the reference
+    // even if a local structural break starts a new trading day.
+    const time = Number(bar.time) * 1000;
+    if (demandStartMs !== undefined && time < demandStartMs) return false;
+    const key = demandStartMs === undefined ? dayKey.format(time) : "protected";
     if (key !== day) { day = key; peak = -Infinity; }
     const higher = peak !== -Infinity && bar.high > peak + 1e-9;
     peak = Math.max(peak, bar.high);
@@ -345,6 +349,10 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
       higher = newHigh[i];
     }
     if (higher) original.layer = "major";
+    else if (demandStartMs !== undefined) original.layer = "internal";
+    // Only the display drops failed internal demand. Never let it absorb
+    // a new base at the same price or reactivate on a later reclaim.
+    if (original.layer === "internal" && original.invalidationIndex !== undefined) continue;
     // Earlier confirmed bands own their price range, including during a
     // temporary breakdown. A later layer change must not redraw a retest.
     const nested = kept.some(parent => {
