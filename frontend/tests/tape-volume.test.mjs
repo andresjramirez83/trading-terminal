@@ -247,6 +247,14 @@ test("5m warnings remain visible at narrow zoom and stay on their own bars",()=>
       assert.ok(Math.abs(shape.at[0]-view.x(pins[i].time))<1)
       assert.equal(shape.color,"#ffffff")
     }
-    assert.ok(shapes[1].at[1]-shapes[0].at[1]>35)
+    // Rotated glyphs use the mock font metrics above. A wide enough
+    // column needs no vertical shift. Check the two rendered rectangles.
+    const [early,strong] = shapes
+    const horizontal = strong.at[0] - .4*strong.size - (early.at[0] + .35*early.size)
+    const vertical = strong.at[1] - strong.text.length*strong.size*.35
+      - (early.at[1] + early.text.length*early.size*.35)
+    assert.ok(horizontal>=0 || vertical>=0, 'overlapping words at step '+step)
+    if (step===6) assert.ok(vertical>=2, 'adjacent narrow columns must stagger')
+    if (step===9) assert.ok(horizontal>=1, 'room for side by side words')
   }
 })
