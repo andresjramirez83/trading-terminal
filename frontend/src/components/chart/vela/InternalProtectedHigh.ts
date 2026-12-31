@@ -1,5 +1,5 @@
 type Bar = { time: number; open: number; high: number; low: number; close: number };
-type Setup = { t: number; high: number; low?: number; breakIndex?: number };
+type Setup = { t: number; high: number; low?: number; lowerHigh?: number };
 type Zone = { t: number; p: number; p2: number; t2?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
@@ -23,18 +23,24 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string) {
     let winner: Setup | undefined;
     pending = pending.filter(s => {
       if (bar.high > s.high) return false;
-      if (s.breakIndex === undefined) {
-        if (s.low === undefined && trough && pivot.time > s.t) s.low = pivot.low;
-        if (s.low !== undefined && bar.close < s.low) s.breakIndex = i;
+      // Lock the first rebound wick after the internal low. The break
+      // confirms these two existing anchors, even on the pivot confirmation bar.
+      if (s.low === undefined) {
+        if (trough && pivot.time > s.t) s.low = pivot.low;
         return true;
       }
-      // The lower high itself must occur strictly after the bearish internal BOS.
-      if (!peak || i - 1 <= s.breakIndex || pivot.high >= s.high) return true;
+      if (s.lowerHigh === undefined && peak && pivot.high < s.high) {
+        s.lowerHigh = pivot.high;
+      }
+      if (bar.close >= s.low) return true;
+      if (s.lowerHigh === undefined) return false;
       if (!winner || s.high > winner.high) winner = s;
       return false;
     });
-    if (winner) {
-      zones.push({ t: winner.t, p: pivot.high, p2: winner.high });
+    if (winner && winner.lowerHigh !== undefined) {
+      const { t, lowerHigh: p, high: p2 } = winner;
+      zones.push({ t, p, p2 });
+      pending = pending.filter(s => s.high < p || s.high > p2);
       if (zones.length > 24) zones.shift();
     }
   }

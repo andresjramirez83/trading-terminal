@@ -13,10 +13,10 @@ const sequence=[
  [.9598,.96,.6893,.8219],[.8225,.92,.82,.9146]
 ].map(([open,high,low,close],i)=>({time:i*900000,open,high,low,close}));
 const show=rows=>internalHighBoxes(rows,"15m").filter(z=>z.t===3*900000);
-test("VIVK internal BOS breaks 1.00, skips the pre-break 1.15 and confirms the 1.16 lower high",()=>{
- for(let n=4;n<16;n++) assert.deepEqual(show(sequence.slice(0,n)),[]);
- const [z]=show(sequence.slice(0,16));
- assert.deepEqual([z.p,z.p2,z.extend,z.label],[1.16,1.19,true,"15m IPH 1.1600–1.1900"]);
+test("VIVK internal BOS breaks 1.00, confirms the 1.15 rebound wick and ignores the later 1.16",()=>{
+ for(let n=4;n<9;n++) assert.deepEqual(show(sequence.slice(0,n)),[]);
+ const [z]=show(sequence.slice(0,9));
+ assert.deepEqual([z.p,z.p2,z.extend,z.label],[sequence[5].high,sequence[3].high,true,"15m IPH 1.1500–1.1900"]);
  assert.deepEqual([z.color,z.fill],["#facc15","#facc152e"]);
  assert.deepEqual(show(sequence),[z]);
  assert.deepEqual(internalHighBoxes(sequence,"15m"),[z]);
@@ -29,14 +29,14 @@ test("wick below the low or an equal close is insufficient",()=>{
 test("a higher wick cancels the pending setup and an equal high is not a lower high",()=>{
  for(const high of [1.19,1.20]){
    const rows=structuredClone(sequence.slice(0,16));
-   rows[13].high=high;
+   rows[5].high=high;
    assert.deepEqual(show(rows),[]);
  }
 });
 test("an ordinary swing high can anchor the box without a rejection close",()=>{
  const rows=structuredClone(sequence);
  rows[3].close=1.18;
- assert.equal(show(rows)[0].p,1.16);
+ assert.equal(show(rows)[0].p,1.15);
 });
 test("retest preserves the high, a higher wick ends the original box without a label",()=>{
  const rows=structuredClone(sequence);
@@ -45,4 +45,20 @@ test("retest preserves the high, a higher wick ends the original box without a l
  rows.push({...rows[18],time:21*900000});
  const [z]=show(rows);
  assert.deepEqual([z.t2,z.extend,z.label],[20*900000,false,""]);
+});
+
+test("a break without a prior lower high cannot borrow a later wick",()=>{
+ const rows=structuredClone(sequence);
+ rows[5].high=1.1;
+ rows[6].high=1.1;
+ assert.deepEqual(show(rows),[]);
+});
+test("both edges keep exact wick prices when the break confirms the rebound pivot",()=>{
+ const rows=structuredClone(sequence.slice(0,8));
+ rows[3].high=1.1927;
+ rows[5].high=1.1483;
+ rows[6].low=.98;
+ rows[6].close=.99;
+ const [z]=show(rows);
+ assert.deepEqual([z.p2,z.p],[1.1927,1.1483]);
 });
