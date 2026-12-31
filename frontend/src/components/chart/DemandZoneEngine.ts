@@ -73,6 +73,50 @@ function isFiniteBar(bar: CleanBar | undefined): bar is CleanBar {
   );
 }
 
+// Compare only with completed bars preceding the candidate. A long wick
+// on an otherwise ordinary candle must not change the existing origin.
+function oversizedDemandWick(bars: CleanBar[], index: number) {
+  const { open, high, low, close } = bars[index];
+  if (close >= open || Math.max(high - open, close - low) <= open - close) return false;
+  const ranges = bars.slice(Math.max(0, index - 20), index)
+    .map(b => b.high - b.low).filter(r => r > 0);
+  if (ranges.length < 5) return false;
+  // A gap can shift volatility quickly. Respect the most recent five
+  // ranges too, so ordinary candles on the new leg remain eligible.
+  const recent = ranges.slice(-5).sort((a, b) => a - b)[2];
+  ranges.sort((a, b) => a - b);
+  const mid = Math.floor(ranges.length / 2);
+  const median = (ranges[mid] + ranges[ranges.length - 1 - mid]) / 2;
+  return high - low + 1e-9 >= 3 * Math.max(median, recent);
+}
+
+// Stay within the selling leg. A rejected spike separates consecutive
+// red groups. Never use the breakout or future bars as an origin.
+function alternateDemandOrigin(bars: CleanBar[], start: number, end: number, originalHeight: number) {
+  let lowestClose = bars[end].close;
+  let i = end - 1;
+  while (i >= start) {
+    const bar = bars[i];
+    if (bar.close >= bar.open || oversizedDemandWick(bars, i)) {
+      lowestClose = Math.min(lowestClose, bar.close);
+      i--;
+      continue;
+    }
+    let top = bar.high, bottom = bar.low, groupClose = bar.close;
+    while (i > start && bars[i-1].close < bars[i-1].open && !oversizedDemandWick(bars, i-1)) {
+      i--;
+      top = Math.max(top, bars[i].high);
+      bottom = Math.min(bottom, bars[i].low);
+      groupClose = Math.min(groupClose, bars[i].close);
+    }
+    if (bottom < top && top - bottom < originalHeight && lowestClose >= bottom && bars[end].close > top)
+      return { index: i, bottom, top };
+    lowestClose = Math.min(lowestClose, groupClose);
+    i--;
+  }
+  return null;
+}
+
 // Select the selling swing before the confirmed bullish break.
 export function findDemandOrigin(bars: CleanBar[], start: number, end: number) {
   if (start < 0 || end >= bars.length || start >= end) return null;
@@ -101,6 +145,7 @@ export function findDemandOrigin(bars: CleanBar[], start: number, end: number) {
   const reds = Array.from({ length: last - redStart + 1 }, (_, i) => redStart + i);
   const bottom=Math.min(...reds.map(i=>bars[i].low));
   const top=Math.max(...reds.map(i=>bars[i].high));
+  if (reds.some(i => oversizedDemandWick(bars, i))) return alternateDemandOrigin(bars, first, end, top - bottom);
   if(top<=bottom || bars.slice(low+1,end+1).some(b=>b.close<bottom)) return null;
   return {index:reds[0],bottom,top};
 }
@@ -117,6 +162,7 @@ function originForHighBreak(bars: CleanBar[], reference: number, end: number) {
         return findDemandOrigin(bars, reference + 1, end);
       }
     }
+    if (oversizedDemandWick(bars, reference)) return alternateDemandOrigin(bars, reference + 1, end, pivot.high - pivot.low);
     return { index: reference, bottom: pivot.low, top: pivot.high };
   }
   return findDemandOrigin(bars, reference + 1, end);

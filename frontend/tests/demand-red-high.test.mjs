@@ -322,3 +322,67 @@ test('CYCU-style higher wick promotes original demand and a taller major retest 
   assert.equal(display(3)[0][3],'INTERNAL DEMAND')
   assert.equal(display(5)[0][3],'DEMAND')
 })
+
+const warmup = Array.from({length:20},()=>[1.44,1.49,1.42,1.47])
+const spike = [1.49,1.78,1.26,1.40]
+const rise = [1.40,1.64,1.39,1.60]
+const launch = [1.47,1.81,1.46,1.80]
+function wickReplay(rows) {
+  return replay([...warmup,...rows,launch,live],[high(20,20+rows.length,rows[0][1])])
+}
+test('oversized wick on POAS-style red high uses the last intact red group before launch',()=>{
+  const rows = [spike,rise,[1.60,1.61,1.49,1.50],[1.50,1.62,1.48,1.60],
+    [1.60,1.63,1.52,1.54],[1.54,1.56,1.45,1.47]]
+  const zones = wickReplay(rows)
+  assert.deepEqual(bounds(zones),[[24,1.45,1.63]])
+  assert.equal(zones[0].confirmationIndex,26)
+  assert.equal(zones[0].previousHigh,1.78)
+  const extra = [...warmup,...rows,launch,[1.80,1.81,1.28,1.33],live]
+  assert.deepEqual(bounds(replay(extra,[high(20,26,1.78)])),bounds(zones))
+})
+test('oversized wick fallback accepts a single red candle and skips broken or missing bases',()=>{
+  const base=[1.60,1.62,1.45,1.47]
+  assert.deepEqual(bounds(wickReplay([spike,rise,base])),[[22,1.45,1.62]])
+  assert.deepEqual(wickReplay([spike,rise]),[])
+  assert.deepEqual(wickReplay([spike,rise,base,[1.39,1.44,1.37,1.43]]),[])
+})
+test('oversized wick inside a red group cannot widen its neighboring base',()=>{
+  const up=[1.51,1.79,1.49,1.75]
+  const base=[1.46,1.49,1.38,1.41]
+  assert.deepEqual(bounds(wickReplay([up,spike,base])),[[22,1.38,1.49]])
+})
+test('normal wick and large body preserve the original red high',()=>{
+  for(const ref of [[1.65,1.78,1.60,1.62],[1.76,1.78,1.26,1.32]]) {
+    assert.deepEqual(bounds(wickReplay([ref,[1.62,1.68,1.61,1.65],[1.65,1.69,1.60,1.63]])),[[20,ref[2],ref[1]]])
+  }
+})
+
+test('oversized wick POAS 1m overnight Dec 30 uses a narrower red base', {skip:process.env.POAS_REPLAY!=='1'}, async()=>{
+  const at = clock=>Date.parse('2026-12-30T'+clock+':00-08:00')/1000
+  const byTime = new Map()
+  for (const suffix of ['&date=2026-12-31','&date=2026-12-30','']) {
+    const response=await fetch('http://127.0.0.1:8000/bars?symbol=POAS&timeframe=1m&limit=3000'+suffix)
+    if (!response.ok) continue
+    for (const b of (await response.json()).bars) {
+      const time=b.time>1e11?b.time/1000:b.time
+      if(time<=at('20:00')) byTime.set(time,{...b,time})
+    }
+    if (byTime.has(at('18:00')) && [...byTime.keys()].some(t=>t>=at('19:15')) &&
+        [...byTime.keys()].filter(t=>t<at('18:00')).length>=20) break
+  }
+  const data=[...byTime.values()].sort((a,b)=>a.time-b.time)
+  const ref=data.findIndex(b=>b.time===at('18:00'))
+  assert.ok(ref>=5,'Missing POAS overnight candle or pre-spike history')
+  const candle=data[ref]
+  const end=data.findIndex((b,i)=>i>ref && b.close>candle.high)
+  console.log('POAS spike',candle,'first closing break',data[end])
+  assert.ok(end>ref+1 && end<data.length-1,'Missing closed breakout')
+  const zones=detect(data,{maxZones:1000})
+  console.log('POAS demand',bounds(zones.filter(z=>z.originIndex>=ref && z.originIndex<end)))
+  assert.ok(!zones.some(z=>z.bottom<=candle.low && z.top>=candle.high && z.originIndex>=ref))
+  const isolated=detect(data,{structure:{confirmedPoints:[],breaks:[high(ref,end,candle.high)],asOfIndex:end}})
+  const base=isolated.find(z=>z.confirmationIndex===end)
+  assert.ok(base && base.originIndex>ref && base.originIndex<end,'Expected a later red base')
+  assert.ok(base.top-base.bottom<candle.high-candle.low)
+  console.log('POAS replacement',new Date(base.originTime*1000).toISOString(),base.bottom,base.top)
+})
