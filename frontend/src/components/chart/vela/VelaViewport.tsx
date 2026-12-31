@@ -375,7 +375,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],equalPairs:[],liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],equalPairs:[],markersOnly:false,liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
    const events:Sweep[]=c.props.significantSweeps??[];
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
@@ -401,7 +401,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
-   if(c.props.equalPairs)out.push(...liquidityShapes(c,c.props.equalPairs,c.props.liveWick));
+   if(c.props.equalPairs)out.push(...liquidityShapes(c,c.props.equalPairs,c.props.liveWick,c.props.markersOnly));
    out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
    return out;
  }});
@@ -728,12 +728,13 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
        const showPL=visibilityRef.current.demandZones;
        if(showPL)syncProtectionItems(sessionBars);
-       const showPairs=showPL && !visibilityRef.current.marketStructure;
+       const markersOnly=!!visibilityRef.current.marketStructure;
+       const showPairs=showPL || markersOnly;
        if(showPairs && equalTail!==tail){
          equalPairs=equalLiquidity(sessionBars.slice(0,-1));
          equalTail=tail;
        }
-       const overlayProps={equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL && protectionItems.length?[...latest,...protectionItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const overlayProps={markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL && protectionItems.length?[...latest,...protectionItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);

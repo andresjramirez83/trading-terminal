@@ -1,5 +1,5 @@
-type Candle={time:number;high:number;low:number};
-type Pair={first:number;last:number;level:number;high:boolean;taken:boolean};
+type Candle={time:number;high:number;low:number;close:number};
+type Pair={first:number;last:number;level:number;high:boolean;taken:boolean;reclaim?:{time:number;price:number}};
 
 // Same 50-bar pairing window as the default SMC study. Keep confirmed
 // pairs until swept, even after the original matching window has passed.
@@ -14,6 +14,9 @@ export function equalLiquidity(closed:readonly Candle[]){
         const pair=stack.pop()!;
         if(pair.first!==pair.last){
           pair.taken=true;
+          if(high?b.close<pair.level:b.close>pair.level){
+            pair.reclaim={time:b.time,price:level};
+          }
           history.push(pair);
         }
       }
@@ -31,9 +34,21 @@ export function equalLiquidity(closed:readonly Candle[]){
 }
 
 type View={x:(time:number)=>number;y:(price:number)=>number;width:number};
-export function liquidityShapes(c:View,pairs:readonly Pair[],live?:Candle){
+export function liquidityShapes(c:View,pairs:readonly Pair[],live?:Candle,markersOnly=false){
   const out:any[]=[];
+  const marked=new Set<string>();
   for(const pair of pairs){
+    // Project the reclaim independently of the original pair's viewport.
+    if(pair.reclaim){
+      const key=pair.reclaim.time+"-"+pair.high;
+      const x=c.x(pair.reclaim.time),y=c.y(pair.reclaim.price);
+      if(Number.isFinite(x)&&Number.isFinite(y)&&x>=0&&x<=c.width&&!marked.has(key)){
+        marked.add(key);
+        out.push({kind:"path",points:[[x,y-4],[x+4,y],[x,y+4],[x-4,y]],closed:true,
+          fill:"#fcd34d",stroke:{color:"#171b21",width:1},hit:false,front:true});
+      }
+    }
+    if(markersOnly)continue;
     const left=c.x(pair.first),right=c.x(pair.last),y=c.y(pair.level);
     if(![left,right,y].every(Number.isFinite)||right<0||left>c.width)continue;
     // Use actual dots so short adjacent wick pairs have visible endpoints.
