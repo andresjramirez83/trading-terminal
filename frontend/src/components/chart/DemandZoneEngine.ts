@@ -279,16 +279,26 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     zone: AutomaticDemandZone; startIndex: number; endIndex: number;
     color: string; label: string; extend: boolean;
   }> = [];
+  // Use confirmation/reclaim times, not the backdated left edge of the box.
+  // Preserve the complete major history even beyond the drawing limit.
+  const majorWindows: Array<{from:number; until:number; bottom:number; top:number}> = [];
   zones.forEach((original, i) => {
     const name = original.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
     let startIndex = original.originIndex;
     let zone = original;
     while (true) {
       const endIndex = zone.invalidationIndex ?? structure.asOfIndex;
+      if (zone.layer === "major") {
+        majorWindows.push({
+          from: Math.max(startIndex, zone.confirmationIndex),
+          until: zone.invalidationIndex ?? Infinity,
+          bottom: zone.bottom, top: zone.top,
+        });
+      }
       if (zone.active || i >= zones.length - 24) {
         display.push({
           zone, startIndex, endIndex, extend: zone.active,
-          color: zone.active ? "#22c55e" : "#64748b",
+          color: zone.active ? "#22c55e" : "#16a34a",
           label: zone.active ? name : "OLD " + name,
         });
       }
@@ -302,7 +312,16 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
       }, next);
     }
   });
-  return display;
+  // A wick originating in active major demand is a defense of that zone.
+  // Evaluate every segment separately to avoid erasing earlier chart history.
+  return display.filter(({zone,startIndex}) => {
+    if (zone.layer !== "internal") return true;
+    const at = Math.max(startIndex, zone.confirmationIndex);
+    return !majorWindows.some(parent =>
+      parent.from <= at && at < parent.until &&
+      zone.bottom >= parent.bottom && zone.bottom <= parent.top
+    );
+  });
 }
 
 function normalizeSymbol(symbol?: string): string {
