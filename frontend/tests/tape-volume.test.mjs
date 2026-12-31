@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readMarks, rememberMark, watchMarks, tapePins, tapeShapes, tapeSessionDays, applyTapeHistory, createTapeHistoryLoader, readTapeHistoryStatus, retryTapeHistory } from "../src/components/chart/vela/TapeVolume.ts"
+import { readMarks, rememberMark, watchMarks, tapePins, tapeOverlay, tapeShapes as drawTape, tapeSessionDays, applyTapeHistory, createTapeHistoryLoader, readTapeHistoryStatus, retryTapeHistory } from "../src/components/chart/vela/TapeVolume.ts"
 
 const t = Date.parse("2026-12-30T19:10:00Z")
 const bars = Array.from({length: 12}, (_, i) => ({ time: t + i*60000 }))
@@ -10,13 +10,10 @@ const names = shapes => shapes.filter(x => x.kind === "text").map(x => x.text)
 const frame = (step, { offset = 30, width = 600, top = 0, height = 400, data = bars } = {}) => ({
   width, theme: { font: "sans-serif" },
   x: time => offset+(time-t)/60000*step,
-  bars: (a,b) => data.filter(v=>v.time>=a && v.time<=b),
-  proj: {
-    paneRect: id=>id==="price" ? {top,height} : null,
-    pxToPoint: x=>({time:t+(x-offset)/step*60000}),
-    barsBetween: (a,b)=>Math.abs(b-a)/60000
-  },
+  data,
+  proj: {paneRect: id=>id==="price" ? {top,height} : null},
 })
+const tapeShapes = (view,pins,pct) => drawTape(view,pins,pct,view.data)
 const withVolume = volumes => bars.map((bar,i)=>({...bar,volume:volumes[i]??100}))
 
 test("completed 15s windows land on the real volume bars, including exact minute boundaries", () => {
@@ -239,8 +236,6 @@ test("5m warnings remain visible at narrow zoom and stay on their own bars",()=>
   for(const step of [6,8.5,9]) {
     const view=frame(step,{data})
     view.x=time=>30+(time-t)/300000*step
-    view.proj.pxToPoint=x=>({time:t+(x-30)/step*300000})
-    view.proj.barsBetween=(a,b)=>Math.abs(b-a)/300000
     const shapes=tapeShapes(view,pins)
     assert.deepEqual(names(shapes),["BUYERS","BUYERS+"])
     for(const [i,shape] of shapes.entries()) {
@@ -256,5 +251,21 @@ test("5m warnings remain visible at narrow zoom and stay on their own bars",()=>
     assert.ok(horizontal>=0 || vertical>=0, 'overlapping words at step '+step)
     if (step===6) assert.ok(vertical>=2, 'adjacent narrow columns must stagger')
     if (step===9) assert.ok(horizontal>=1, 'room for side by side words')
+  }
+})
+
+test("CYCU 5m maps all seven Dec 30 warning times without Vela projection or bar helpers",()=>{
+  const marks=[1798658010,1798658265,1798661670,1798663470,1798663785,1798667235,1798668375]
+    .map((end,i)=>({end,level:i===1?"strong":"early"}))
+  const start=Date.parse("2026-12-30T11:00:00-08:00")
+  const data=Array.from({length:40},(_,i)=>({time:start+i*300000,volume:i===0?100000:300}))
+  const {tapeBars,tapePins:pins}=tapeOverlay(marks,data,5)
+  assert.deepEqual(pins.map(p=>(p.time-start)/300000),[2,3,14,20,21,33,37])
+  for(const step of [6,8.75,12]){
+    const pane={width:600,height:740,x:time=>24+(time-start)/300000*step}
+    const shapes=drawTape(pane,pins,20,tapeBars)
+    assert.deepEqual(names(shapes),["BUYERS","BUYERS+","BUYERS","BUYERS","BUYERS","BUYERS","BUYERS"])
+    shapes.forEach((shape,i)=>assert.ok(Math.abs(shape.at[0]-pane.x(pins[i].time))<1))
+    assert.deepEqual(drawTape(pane,pins,20,[]),[])
   }
 })

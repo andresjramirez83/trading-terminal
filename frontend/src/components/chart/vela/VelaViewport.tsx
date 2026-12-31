@@ -9,7 +9,7 @@ const JUNS_TRACE_PINE = "\n// JUNS diagnostic only. These values observe the con
 const junsTraceEnabled=(ticker:string,tf:string)=>ticker.toUpperCase().split(":").at(-1)==="JUNS"&&["1","1m","1min"].includes(String(tf).toLowerCase())&&new URLSearchParams(window.location.search).get("traceJuns")==="1";
 
 const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Money Concepts['"]/.test(source);
-import { createTapeHistoryLoader, readMarks, tapePins, tapeShapes, watchMarks } from "./TapeVolume";
+import { createTapeHistoryLoader, readMarks, tapeOverlay, tapeShapes, watchMarks } from "./TapeVolume";
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
 import { rangeReclaims } from "./RangeReclaims";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
@@ -373,7 +373,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null,significantSweeps:[],tapePins:[]},shapes:(c:any)=>{
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
    const events:Sweep[]=c.props.significantSweeps??[];
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
@@ -399,7 +399,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[x+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
-   out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct));
+   out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
    return out;
  }});
  registered=true;
@@ -678,6 +678,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      }).catch(()=>{});
    };
    const scheduleAlertSync=()=>{window.clearTimeout(alertSyncTimer);alertSyncTimer=window.setTimeout(reconcileAlertGeometry,220);};
+   const handles=new Map<string,any>();
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
    const paint=()=>{
@@ -711,11 +712,11 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          sessionConfig=config; sessionTail=tail; sessionFirst=head; sessionCount=sessionBars.length;
          sessionHigh=lastSessionBar?.high; sessionLow=lastSessionBar?.low;
        }
-       const volume=tapeMarks.length && volumeInPrice && visibilityRef.current.volume
-         ? chart.indicators().find((h:any)=>h.id==="adaline.volume") : undefined;
+       const volume=handles.get("volume") ?? chart.indicators().find((h:any)=>h.id==="adaline.volume");
+       const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
        const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
-         tapeHeightPct:volume?.inputValues?.()?.heightPct??20,
-         tapePins:volume?.visible?tapePins(tapeMarks,bars,Number(velaInterval(timeframe))):[]};
+         tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
+         ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
        overlayId=existing?.id;
        if(!overlayId){
@@ -816,7 +817,6 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
    };
-   const handles=new Map<string,any>();
    const syncIndicators=()=>{
      if(!chart||!ready||dead)return;
      const v=visibilityRef.current;
@@ -976,7 +976,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        disposers.push(chart.on("drawing:tool",syncTool));
        for(const event of ["indicator:inputs","indicator:visibility","indicator:moved","indicator:removed","indicator:added"]){
          disposers.push(chart.on(event,(e:any)=>{
-           if(e.id!=="adaline.volume")return;
+           if(e.id!=="adaline.volume" && e.id!==handles.get("volume")?.id)return;
+           if(event==="indicator:removed")volumeInPrice=false;
            if(event==="indicator:moved")volumeInPrice=e.paneId==="price";
            if(event==="indicator:added")volumeInPrice=true;
            if(tapeMarks.length)queueMicrotask(paint);

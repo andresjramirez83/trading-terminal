@@ -217,17 +217,25 @@ export function tapePins(marks: readonly TapeMark[], bars: readonly { time: numb
   return Array.from(pins.values());
 }
 
+type VolumeBar = {time:number; volume?:number};
 type Frame = {
-  width: number;
-  x: (time: number) => number;
-  bars: (from: number, to: number) => readonly { time: number; volume?: number }[];
-  proj: {
-    paneRect?: (id: string) => { top: number; height: number } | null;
-    pxToPoint: (x: number, y: number, pane: string) => { time: number };
-    barsBetween?: (a: number, b: number) => number;
-  };
-  theme: { font: string };
+  width:number;
+  height?:number;
+  view?:{height?:number};
+  x:(time:number)=>number;
+  theme?:{font?:string};
+  proj?:{paneRect?:(id:string)=>{top:number;height:number}|null};
 };
+
+// Retain only time and volume on the overlay. No drawing-engine bar lookup
+// is required, even when the custom drawing has no projection helpers.
+export function tapeOverlay(marks:readonly TapeMark[], bars:readonly VolumeBar[], minutes:number) {
+  const tapePinsForChart = tapePins(marks,bars,minutes);
+  return {
+    tapePins:tapePinsForChart,
+    tapeBars:tapePinsForChart.length ? bars.map(({time,volume})=>({time,volume})) : [],
+  };
+}
 
 let measure: CanvasRenderingContext2D | null = null;
 
@@ -250,25 +258,22 @@ function lettering(text: string, font: string, width: number) {
   }
 }
 
-// Mirror the native volume overlay, using Vela's current rendered bars rather
-// than a second copy of the feed. Refit on every zoom, pan and volume change.
-export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
-  if (!pins.length || !(c.width > 0)) return [];
-  const pane = c.proj?.paneRect?.("price");
-  if (!pane || !(pane.height > 0) || !c.proj.barsBetween || !c.bars) return [];
-  const timeAt = (x: number) => c.proj.pxToPoint(x, pane.top, "price").time;
-  const step = c.width / c.proj.barsBetween(timeAt(0), timeAt(c.width));
-  if (!Number.isFinite(step) || step <= 0) return [];
-  const width = Math.max(1, Math.floor(step * 0.7 + 1e-8));
-  const inView = pins.filter(pin => {
-    const x = c.x(pin.time);
-    return x >= width / 2 && x <= c.width - width / 2;
+// Use the price-pane coordinates shared by the session and sweep overlays.
+export function tapeShapes(c:Frame,pins:readonly TapePin[],heightPct=20,bars:readonly VolumeBar[]=[]) {
+  if (!pins.length || !bars.length || !(c.width>0)) return [];
+  const height = Number(c.height ?? c.view?.height);
+  const pane = height>0 ? {top:0,height} : c.proj?.paneRect?.("price");
+  if (!pane || !(pane.height>0)) return [];
+  const inView = pins.filter(pin=>{
+    const x=c.x(pin.time);
+    return x>=0 && x<=c.width;
   });
   if (!inView.length) return [];
-
-  // Native volume normalizes to floor(left index)..ceil(right index).
-  // Include the two partial edge bars, but no fully off-screen volume spikes.
-  const bars = c.bars(timeAt(-step), timeAt(c.width + step));
+  const anchor = bars.findIndex(b=>b.time===inView[0]!.time);
+  const neighbor = bars[anchor+1] ?? bars[anchor-1];
+  const spacing = neighbor ? Math.abs(c.x(neighbor.time)-c.x(inView[0]!.time)) : 0;
+  const step = Number.isFinite(spacing) && spacing>0 ? spacing : 10;
+  const width = Math.max(1, Math.floor(step * .7 + 1e-8));
   const visible = new Map<number, number>();
   let peak = 0;
   for (const bar of bars) {
@@ -296,7 +301,8 @@ export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
     const fit = lettering(text, font, width) ?? lettering(text, font, 9);
     if (!fit || fit.length + 4 > pane.height) continue;
     const x = c.x(pin.time), half = fit.length / 2, radius = fit.size * 0.4;
-    if (x < radius || x > c.width - radius) continue;
+    const margin = Math.max(radius, width/2);
+    if (x < margin || x > c.width - margin) continue;
     let y = bottom - Math.max(height / 2, half + 2);
     // Keep the time fixed. Stagger neighboring words vertically, staying
     // near the volume band, even when the histogram columns are very thin.
