@@ -82,7 +82,7 @@ let measure: CanvasRenderingContext2D | null = null;
 
 // Vela centers text using a middle baseline. Center the visible glyphs too:
 // at 1m zoom even one extra pixel can stick out of a narrow column.
-function lettering(text: string, font: string, width: number, height: number) {
+function lettering(text: string, font: string, width: number) {
   if (!measure && typeof document !== "undefined") measure = document.createElement("canvas").getContext("2d");
   if (!measure) return;
   measure.textAlign = "center";
@@ -92,9 +92,9 @@ function lettering(text: string, font: string, width: number, height: number) {
     const { actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent,
       actualBoundingBoxLeft: left, actualBoundingBoxRight: right } = measure.measureText(text);
     if (ascent + descent > 0 && ascent + descent <= width &&
-        left + right > 0 && left + right + 4 <= height) {
+        left + right > 0) {
       // Rotate the correction along with the text, bottom to top.
-      return { size, dx: (ascent - descent) / 2, dy: (right - left) / 2 };
+      return { size, dx: (ascent - descent) / 2, dy: (right - left) / 2, length: left + right };
     }
   }
 }
@@ -137,10 +137,10 @@ export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
     if (!volume) continue;
     const height = maxHeight * (volume / peak);
     const text = pin.level === "strong" ? "BUYERS+" : "BUYERS";
-    const fit = lettering(text, c.theme.font, width, height);
+    const fit = lettering(text, c.theme.font, width);
     if (!fit) continue;
     shapes.push({
-      kind: "text", text, at: [c.x(pin.time) + fit.dx, bottom - height / 2 + fit.dy],
+      kind: "text", text, at: [c.x(pin.time) + fit.dx, bottom - Math.max(height / 2, fit.length / 2 + 2) + fit.dy],
       angle: -Math.PI / 2, color: "#ffffff", bold: true, size: fit.size,
       align: "center", baseline: "middle", front: true, hit: false,
     });
