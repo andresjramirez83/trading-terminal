@@ -546,7 +546,7 @@ const lowBounds = result => protectedLows(result).map(b => [b.bottom, b.top])
 
 test('major low stops at the swept swing before a one-bar lower high', async () => {
   const result = await replay(selloff, swingSetup)
-  assert.deepEqual(lowBounds(result), [[.6613,.80]])
+  assert.deepEqual(lowBounds(result), [[.6613,.68]])
   assert.equal(protectedLows(result)[0].left, bars(selloff)[7].openTime)
   assert.deepEqual(lowBounds(await replay(selloff.slice(0,-1), swingSetup)), [])
   assert.deepEqual(lowBounds(await replay(selloff.with(9,[.81,1.35,1.26]), swingSetup)), [])
@@ -555,23 +555,23 @@ test('major low stops at the swept swing before a one-bar lower high', async () 
 
 test('a straight decline or a rebound reaching the prior high cannot create a lower high', async () => {
   const straight = selloff.with(3,[.79,.84,.80])
-  assert.deepEqual(lowBounds(await replay(straight, swingSetup)), [[.6613,1.01]])
+  assert.deepEqual(lowBounds(await replay(straight, swingSetup)), [[.6613,.68]])
   for (const high of [1.26,1.28]) {
-    assert.deepEqual(lowBounds(await replay(selloff.with(3,[.82,high,.87]), swingSetup)), [[.6613,1.01]])
+    assert.deepEqual(lowBounds(await replay(selloff.with(3,[.82,high,.87]), swingSetup)), [[.6613,.68]])
   }
 })
 
-test('the last strictly swept trough wins, with no change on a touch or after confirmation', async () => {
+test('major low fill contracts to the floor on a touch and retires only on a close below', async () => {
   const two = selloff.with(6,[.75,.79,.78])
-  assert.deepEqual(lowBounds(await replay(two, swingSetup)), [[.6613,.73]])
-  assert.deepEqual(lowBounds(await replay(two.with(7,[.73,.78,.75]).with(8,[.74,.83,.81]), swingSetup)), [[.73,.80]])
+  assert.deepEqual(lowBounds(await replay(two, swingSetup)), [[.6613,.68]])
+  assert.deepEqual(lowBounds(await replay(two.with(7,[.73,.78,.75]).with(8,[.74,.83,.81]), swingSetup)), [[.73,.73]])
   const held = [...two, [.68,1.3,.72], [.6613,.75,.71]]
-  assert.deepEqual(lowBounds(await replay(held, swingSetup)), [[.6613,.73]])
+  assert.deepEqual(lowBounds(await replay(held, swingSetup)), [[.6613,.6613]])
   const wickOnly = [...held,[.65,.72,.68]]
   assert.equal(protectedLows(await replay(wickOnly, swingSetup))[0].extend, 'r')
   const broken = await replay([...wickOnly,[.64,.70,.65]], swingSetup)
   assert.equal(protectedLows(broken)[0].extend, 'n')
-  assert.deepEqual(lowBounds(broken), [[.6613,.73]])
+  assert.deepEqual(lowBounds(broken), [[.6613,.6613]])
 })
 
 test('post-change and reversal paths respect the same swept low without borrowing a later pivot', async () => {
@@ -584,7 +584,7 @@ if bar_index == 2
   const transition = pivot + `
 currentAlerts.swingBullishCHoCH := bar_index == 0
 `
-  assert.deepEqual(lowBounds(await replay(rows,transition)), [[.6613,.80]])
+  assert.deepEqual(lowBounds(await replay(rows,transition)), [[.6613,.68]])
   const reversal = pivot + `
 swingTrend.bias := bar_index < 10 ? BEARISH : BULLISH
 if bar_index == 0
@@ -594,7 +594,7 @@ currentAlerts.swingBullishCHoCH := bar_index == 10
 currentAlerts.swingBullishBOS := bar_index == 11
 `
   assert.deepEqual(lowBounds(await replay(rows.slice(0,-1),reversal)), [])
-  assert.deepEqual(lowBounds(await replay(rows,reversal)), [[.6613,.80]])
+  assert.deepEqual(lowBounds(await replay(rows,reversal)), [[.6613,.68]])
 })
 
 test('liquidity label on a protected high disappears on a wick even if the zone holds', async () => {
@@ -882,4 +882,62 @@ plot(adzCisdHigh.wick, title="peak")
   const tags=(plots.__labels__?.data[0]?.value??[]).filter(t=>!t._deleted && t.text==='Liquidity' && t.x>=at('06:15'))
   console.log('VIVK unswept',tags.map(t=>[pt(t.x),t.y]))
   assert.ok(tags.every(t=>t.style==='style_none' && t.color==null))
+})
+
+test('VIVK untouched major low excludes candles before and after confirmation',async()=>{
+  const rows = [[.6893,1.03,.75],[.728,.85,.81],[.753,.89,.86],[.82,1.02,.98]]
+  const source=seeded(`
+if bar_index == 3
+    adzCreate(true, 0.955, 0.6893, time[3], 3, true)
+`,PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(lowBounds(await replay(rows,'',source)),[[.6893,.728]])
+  const retest=[...rows,[.71,.95,.89],[.82,.97,.96]]
+  assert.deepEqual(lowBounds(await replay(retest,'',source)),[[.6893,.71]])
+  const promote=seeded(`
+if bar_index == 1
+    adzCreate(true, 0.955, 0.6893, time[1], 1, false)
+if bar_index == 3
+    adzPromote(true, time[3]-1, 0.6893)
+`,PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(lowBounds(await replay(rows,'',promote)),[[.6893,.728]])
+})
+
+test('VIVK untouched major low 1m Dec 31 premarket', {skip:process.env.VIVK_LOW_REPLAY!=='1'},async()=>{
+  const at = clock=>Date.parse('2026-12-31T'+clock+':00-08:00')
+  // The opening wick sweeps prior-session levels. Include the chart's warmup.
+  const history=new Map()
+  for(const suffix of ['', '&date=2026-12-30', '&date=2026-12-31']){
+    const res=await fetch('http://127.0.0.1:8000/bars?symbol=VIVK&timeframe=1m&limit=3000'+suffix)
+    if(!res.ok) continue
+    for(const b of (await res.json()).bars){
+      const openTime=b.time<1e11?b.time*1000:b.time
+      if(openTime<at('05:00')) history.set(openTime,{...b,openTime,closeTime:openTime+59999})
+    }
+    if(history.has(at('01:00')) && Math.min(...history.keys())<at('00:00') && Math.max(...history.keys())>=at('04:15')) break
+  }
+  const data=[...history.values()].sort((a,b)=>a.openTime-b.openTime)
+  const i=data.findIndex(b=>b.openTime===at('01:00'))
+  assert.ok(i>=0 && data.at(-1).openTime>=at('04:15'),'Incomplete VIVK premarket history')
+  const {plots}=await new PineTS(data,'VIVK','1').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE)
+  const lows=plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===majorLow)
+  const origin=data[i], cap=Math.min(origin.open,origin.close,...data.slice(i+1).map(b=>b.low))
+  console.log('VIVK 01:00 PT',origin,'untouched ceiling',cap,'major lows',lows.map(b=>[b.left,b.bottom,b.top]))
+  const zone=lows.find(b=>b.left===origin.openTime)
+  assert.ok(zone,'Missing 01:00 PT protected low')
+  assert.equal(zone.bottom,origin.low)
+  assert.ok(zone.top>=zone.bottom && zone.top<=Math.max(cap,zone.bottom)+1e-9)
+})
+
+test('major low display clipping preserves the original structural swing reference',async()=>{
+  const source=PROTECTED_STRUCTURE_SOURCE+`
+float referenceTop = na
+for managed in adzZones
+    if managed.major and managed.bullish
+        referenceTop := managed.oldLevel
+plot(referenceTop, title="referenceTop")
+`
+  for(const [rows,top] of [[selloff,.80],[selloff.with(3,[.79,.84,.80]),1.01],[selloff.with(6,[.75,.79,.78]),.73]]){
+    const {plots}=await new PineTS(bars(rows),'TEST','5').run(inputStudy+swingSetup+'\n'+source)
+    assert.equal(plots.referenceTop.data.at(-1).value,top)
+  }
 })
