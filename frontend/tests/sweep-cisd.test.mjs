@@ -38,15 +38,16 @@ const lead = [
 const raid = [11,11.2,8,9.5]
 const equalClose = [9.5,12.5,9.1,12]
 const confirm = [12,12.8,11.9,12.4]
-async function run(rows, mirror=false) {
+async function run(rows, mirror=false, minutes=1) {
+  const step = minutes*60000
   const candles = rows.map(([o,h,l,c], i) => {
-    const openTime = Date.UTC(2026,0,5,15) + i*60000
+    const openTime = Date.UTC(2026,0,5,15) + i*step
     const [open,high,low,close] = mirror ? [30-o,30-l,30-h,30-c] : [o,h,l,c]
-    return {openTime,closeTime:openTime+59999,open,high,low,close,volume:1000}
+    return {openTime,closeTime:openTime+step-1,open,high,low,close,volume:1000}
   })
   const last = candles.at(-1)
-  candles.push({...last, openTime:last.openTime+60000, closeTime:last.closeTime+60000})
-  const {plots} = await new PineTS(candles, 'TEST', '1', candles.length).run(study)
+  candles.push({...last, openTime:last.openTime+step, closeTime:last.closeTime+step})
+  const {plots} = await new PineTS(candles, 'TEST', String(minutes), candles.length).run(study)
   return (name,i=-2) => plots[name].data.at(i).value
 }
 const absent = x => x == null || Number.isNaN(x)
@@ -106,4 +107,32 @@ test('equal lows need a strict raid, reclaim and closed CISD before IPL', async 
   assert.equal(p('swept'),9)
   const failed = await run([...pair.slice(0,4),[10,11,8,8.5],[9,13,8.5,12.5]])
   assert.ok(absent(failed('floor')))
+})
+
+// Five-minute pullback. The inside close is 0.0006 below the red open.
+const insideLeg = [
+  [3.16,3.98,3.13,3.8699], [3.8699,4.29,3.84,4.0309],
+  [4.0303,4.33,3.92,3.98], [3.98,4.22,3.96,4.0297],
+]
+const insideSweep = [4.03,4.19,3.95,4.0777]
+test('5m green inside low sweep confirms IPL before the breakout', async () => {
+  const p = await run([...insideLeg,insideSweep,[4.075,4.46,4.02,4.2502],
+    [4.2502,5.34,4.25,5.29],[5.3041,5.9,5.08,5.3809]],false,5)
+  assert.ok(absent(p('floor',3)))
+  assert.equal(p('floor',4),3.95)
+  assert.equal(p('swept',4),3.96)
+  assert.equal(p('floor'),3.95)
+  assert.equal(p('swept'),3.96)
+})
+test('inside IPL rejects touches, parent breaches, weak closes and stale opens', async () => {
+  for (const rows of [
+    [...insideLeg,[4.03,4.19,3.96,4.0777]],
+    [...insideLeg,[4.03,4.19,3.91,4.0777]],
+    [...insideLeg,[4.01,4.19,3.95,4.0303]],
+    [...insideLeg,[4.01,4.19,3.98,4.02],insideSweep],
+    [...insideLeg.slice(0,3),[3.98,4.22,3.96,4.04],insideSweep],
+  ]) {
+    const p = await run(rows,false,5)
+    assert.ok(absent(p('floor')),JSON.stringify(rows))
+  }
 })
