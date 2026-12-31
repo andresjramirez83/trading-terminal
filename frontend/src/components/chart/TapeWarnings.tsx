@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Volume2, VolumeX } from "lucide-react";
 import { readTape, soundTape, TAPE_EVENT, TAPE_SOUND_KEY, type TapeSnapshot } from "../../services/tapeWarnings";
+import { rememberMark } from "./vela/TapeVolume";
 
 const statuses = {
   warming: "Learning the previous minute",
@@ -20,6 +22,8 @@ function mutedPreference() {
 // Keep a single audio context across symbol and timeframe switches.
 export default function TapeWarnings({ symbol, connected }: { symbol: string; connected: boolean }) {
   const audio = useRef<AudioContext | null>(null);
+  const control = useRef<HTMLDivElement>(null);
+  const [strip, setStrip] = useState<HTMLElement | null>(null);
   const [muted, setMuted] = useState(mutedPreference);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -74,6 +78,7 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
   useEffect(() => {
     setSnapshot(null);
     setNotice(null);
+    setStrip(null);
     if (!connected || !ticker) return;
     let last = 0;
     let expire = 0;
@@ -86,6 +91,9 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
       window.clearTimeout(stale);
       stale = window.setTimeout(() => setSnapshot(null), 35000);
       if (!s.warning) return;
+      rememberMark(s);
+      const panel = control.current?.closest(".chart-toolbar-v2")?.parentElement;
+      setStrip(panel?.querySelector<HTMLElement>("[data-tape-strip]") ?? null);
       setNotice(s);
       window.clearTimeout(expire);
       expire = window.setTimeout(() => setNotice(null), 20000);
@@ -112,25 +120,29 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
   const sound = !muted && ready && !failed;
   const action = sound ? "Mute tape sound" : "Enable and test tape sound";
   const alert = connected && notice?.symbol === ticker ? notice : null;
-  const color = alert?.warning === "strong" ? "#fda4af" : alert ? "#fcd34d" : current?.state === "watching" ? "#5eead4" : "#cbd5e1";
+  const color = current?.state === "watching" ? "#5eead4" : "#cbd5e1";
+  const ink = alert?.warning === "strong" ? "#fb7185" : "#fbbf24";
+  const details = alert ? ` · ${clock.format(alert.end * 1000)} PT · ${alert.multiple}× volume · +${(alert.ask - alert.bid).toLocaleString("en-US")} delta · ${(100 * alert.ask / (alert.ask + alert.bid)).toFixed(1)}% ask of matched · ${Math.round(100 * (alert.ask + alert.bid) / alert.volume)}% matched` : "";
+  const banner = alert && <div role="status" aria-live="polite" aria-atomic="true"
+    style={{ display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
+    <span style={{ flex: 1, height: 1, background: `linear-gradient(to right, transparent, ${ink}99)` }} />
+    <span style={{ background: "#101318f2", color: ink, padding: "3px 10px", borderRadius: 4, fontWeight: 700,
+      fontSize: 11, lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+      {alert.warning === "strong" ? "STRONG TAPE" : "EARLY TAPE"} · {ticker} · ${alert.close.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
+    </span>
+    <span style={{ flex: 1, height: 1, background: `linear-gradient(to left, transparent, ${ink}99)` }} />
+  </div>;
   return (
-    <div style={{ position: "relative", flexShrink: 0 }}>
+    <div ref={control} style={{ position: "relative", flexShrink: 0 }}>
       <button type="button" data-tape-sound="" onClick={toggle} aria-pressed={sound}
-        aria-label={"Tape warnings · " + action} title={status + " · " + action + " · 1 beep early, 2 strong"}
+        aria-label={"Tape warnings · " + action} title={status + " · " + action + " · E = Early, S = Strong" + details}
         style={{ display: "flex", alignItems: "center", gap: 5, height: 28, borderRadius: 6, fontSize: 11,
           fontWeight: 700, background: "#111923", border: "1px solid #374151", color, cursor: "pointer", padding: "0 8px" }}>
         {sound ? <Volume2 size={14} /> : <VolumeX size={14} />}
         {failed ? "Tape · Retry" : "Tape 15s"}
       </button>
-      <div role="status" aria-live="polite" aria-atomic="true">
-        {alert && <div style={{ position: "absolute", top: 38, right: 0, width: "max-content", pointerEvents: "none",
-          color, background: "#111923", border: "1px solid currentColor", borderRadius: 7, padding: "9px 12px",
-          boxShadow: "0 6px 24px #0005", fontSize: 12, lineHeight: 1.6, fontVariantNumeric: "tabular-nums" }}>
-          <strong>{ticker} · {alert.warning === "strong" ? "Strong" : "Early"} tape warning · ${Number(alert.close.toFixed(4))}</strong>
-          <div style={{ color: "#e2e8f0" }}>{clock.format(alert.end * 1000)} PT · {alert.multiple}× volume · +{(alert.ask - alert.bid).toLocaleString("en-US")} delta</div>
-          <div style={{ color: "#cbd5e1" }}>{(100 * alert.ask / (alert.ask + alert.bid)).toFixed(1)}% ask of matched · {Math.round(100 * (alert.ask + alert.bid) / alert.volume)}% matched</div>
-        </div>}
-      </div>
+      {banner && (strip ? createPortal(banner, strip) :
+        <div style={{ position: "absolute", top: 38, right: 0, width: "max-content", pointerEvents: "none" }}>{banner}</div>)}
     </div>
   );
 }
