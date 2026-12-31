@@ -66,28 +66,84 @@ export function tapePins(marks: readonly TapeMark[], bars: readonly { time: numb
   return Array.from(pins.values());
 }
 
-type Frame = { width: number; height?: number; view?: { height?: number }; x: (time: number) => number };
+type Frame = {
+  width: number;
+  x: (time: number) => number;
+  bars: (from: number, to: number) => readonly { time: number; volume?: number }[];
+  proj: {
+    paneRect?: (id: string) => { top: number; height: number } | null;
+    pxToPoint: (x: number, y: number, pane: string) => { time: number };
+    barsBetween?: (a: number, b: number) => number;
+  };
+  theme: { font: string };
+};
 
-// Coordinates follow the volume columns through zoom, pan and resize. Resolve
-// collisions only for this frame so zooming back in reveals the original marks.
-export function tapeShapes(c: Frame, pins: readonly TapePin[]) {
-  const w = Number(c.width), h = Number(c.height ?? c.view?.height);
-  if (!pins.length || !Number.isFinite(w + h) || w < 24 || h < 48) return [];
-  const ordered = [...pins].sort((a, b) =>
-    Number(b.level === "strong") - Number(a.level === "strong") || b.time - a.time);
-  const occupied: number[] = [];
+let measure: CanvasRenderingContext2D | null = null;
+
+// Vela centers text using a middle baseline. Center the visible glyphs too:
+// at 1m zoom even one extra pixel can stick out of a narrow column.
+function lettering(text: string, font: string, width: number, height: number) {
+  if (!measure && typeof document !== "undefined") measure = document.createElement("canvas").getContext("2d");
+  if (!measure) return;
+  measure.textAlign = "center";
+  measure.textBaseline = "middle";
+  for (let size = Math.min(12, width + 3); size >= 8; size--) {
+    measure.font = `bold ${size}px ${font}`;
+    const { actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent,
+      actualBoundingBoxLeft: left, actualBoundingBoxRight: right } = measure.measureText(text);
+    if (ascent + descent > 0 && ascent + descent <= width &&
+        left + right > 0 && left + right + 4 <= height) {
+      // Rotate the correction along with the text, bottom to top.
+      return { size, dx: (ascent - descent) / 2, dy: (right - left) / 2 };
+    }
+  }
+}
+
+// Mirror the native volume overlay, using Vela's current rendered bars rather
+// than a second copy of the feed. Refit on every zoom, pan and volume change.
+export function tapeShapes(c: Frame, pins: readonly TapePin[], heightPct = 20) {
+  if (!pins.length || !(c.width > 0)) return [];
+  const pane = c.proj?.paneRect?.("price");
+  if (!pane || !(pane.height > 0) || !c.proj.barsBetween || !c.bars) return [];
+  const timeAt = (x: number) => c.proj.pxToPoint(x, pane.top, "price").time;
+  const step = c.width / c.proj.barsBetween(timeAt(0), timeAt(c.width));
+  const width = Math.floor(step * 0.7 + 1e-8);
+  if (!Number.isFinite(width) || width < 6) return [];
+  const inView = pins.filter(pin => {
+    const x = c.x(pin.time);
+    return x >= width / 2 && x <= c.width - width / 2;
+  });
+  if (!inView.length) return [];
+
+  // Native volume normalizes to floor(left index)..ceil(right index).
+  // Include the two partial edge bars, but no fully off-screen volume spikes.
+  const bars = c.bars(timeAt(-step), timeAt(c.width + step));
+  const visible = new Map<number, number>();
+  let peak = 0;
+  for (const bar of bars) {
+    const v = bar.volume ?? 0;
+    if (!Number.isFinite(v) || v <= 0) continue;
+    const x = c.x(bar.time);
+    if (!(x > -step + 1e-6 && x < c.width + step - 1e-6)) continue;
+    peak = Math.max(peak, v);
+    visible.set(bar.time, v);
+  }
+  if (!peak) return [];
+  const maxHeight = pane.height * Math.max(.05, Math.min(.5, heightPct / 100));
+  const bottom = pane.top + pane.height;
   const shapes = [];
-  const y = Math.round(h - 12);
-  for (const pin of ordered) {
-    const x = Math.round(c.x(pin.time));
-    if (!Number.isFinite(x) || x < 8 || x > w - 8 || occupied.some(prev => Math.abs(x - prev) < 19)) continue;
-    occupied.push(x);
-    const strong = pin.level === "strong";
-    shapes.push(
-      { kind: "rect", from: [x-7,y-7], to: [x+7,y+7], fill: strong ? "#fb7185" : "#fbbf24", front: true, hit: false },
-      { kind: "text", at: [x,y], text: strong ? "S" : "E", color: "#101318", size: 11,
-        align: "center", baseline: "middle", front: true, hit: false },
-    );
+  for (const pin of inView) {
+    const volume = visible.get(pin.time);
+    if (!volume) continue;
+    const height = maxHeight * (volume / peak);
+    const text = pin.level === "strong" ? "BUYERS+" : "BUYERS";
+    const fit = lettering(text, c.theme.font, width, height);
+    if (!fit) continue;
+    shapes.push({
+      kind: "text", text, at: [c.x(pin.time) + fit.dx, bottom - height / 2 + fit.dy],
+      angle: -Math.PI / 2, color: "#ffffff", bold: true, size: fit.size,
+      align: "center", baseline: "middle", front: true, hit: false,
+    });
   }
   return shapes;
 }

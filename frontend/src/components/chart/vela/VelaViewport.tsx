@@ -401,7 +401,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[x+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
-   out.push(...tapeShapes(c,c.props.tapePins??[]));
+   out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct));
    return out;
  }});
  registered=true;
@@ -668,6 +668,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    };
    const scheduleAlertSync=()=>{window.clearTimeout(alertSyncTimer);alertSyncTimer=window.setTimeout(reconcileAlertGeometry,220);};
    let tapeMarks=readMarks(symbol);
+   let volumeInPrice=true;
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
      overlayPainting=true;
@@ -696,8 +697,11 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          sessionConfig=config; sessionTail=tail; sessionFirst=head; sessionCount=sessionBars.length;
          sessionHigh=lastSessionBar?.high; sessionLow=lastSessionBar?.low;
        }
+       const volume=tapeMarks.length && volumeInPrice && visibilityRef.current.volume
+         ? chart.indicators().find((h:any)=>h.id==="adaline.volume") : undefined;
        const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps,
-         tapePins:visibilityRef.current.volume?tapePins(tapeMarks,bars,Number(velaInterval(timeframe))):[]};
+         tapeHeightPct:volume?.inputValues?.()?.heightPct??20,
+         tapePins:volume?.visible?tapePins(tapeMarks,bars,Number(velaInterval(timeframe))):[]};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
        overlayId=existing?.id;
        if(!overlayId){
@@ -956,6 +960,14 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        }
        disposers.push(chart.on("drawing:selected",(e:any)=>updateSelection(Array.isArray(e?.ids)?e.ids:[e?.id])));
        disposers.push(chart.on("drawing:tool",syncTool));
+       for(const event of ["indicator:inputs","indicator:visibility","indicator:moved","indicator:removed","indicator:added"]){
+         disposers.push(chart.on(event,(e:any)=>{
+           if(e.id!=="adaline.volume")return;
+           if(event==="indicator:moved")volumeInPrice=e.paneId==="price";
+           if(event==="indicator:added")volumeInPrice=true;
+           if(tapeMarks.length)queueMicrotask(paint);
+         }));
+       }
        syncTool();
        resize=new ResizeObserver(()=>{if(!dead)chart?.resize();});if(host.current)resize.observe(host.current);
        offFeed=feed.subscribe(symbol,timeframe,(kind)=>{if(dead)return;publishCrosshair();if(kind==="history"){

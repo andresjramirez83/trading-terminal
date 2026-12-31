@@ -121,21 +121,22 @@ export default function TapeWarnings({ symbol, connected }: { symbol: string; co
   const action = sound ? "Mute tape sound" : "Enable and test tape sound";
   const alert = connected && notice?.symbol === ticker ? notice : null;
   const color = current?.state === "watching" ? "#5eead4" : "#cbd5e1";
-  const ink = alert?.warning === "strong" ? "#fb7185" : "#fbbf24";
+  const ink = alert?.warning === "strong" ? "#5eead4" : "#fbbf24";
   const details = alert ? ` · ${clock.format(alert.end * 1000)} PT · ${alert.multiple}× volume · +${(alert.ask - alert.bid).toLocaleString("en-US")} delta · ${(100 * alert.ask / (alert.ask + alert.bid)).toFixed(1)}% ask of matched · ${Math.round(100 * (alert.ask + alert.bid) / alert.volume)}% matched` : "";
   const banner = alert && <div role="status" aria-live="polite" aria-atomic="true"
     style={{ display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
     <span style={{ flex: 1, height: 1, background: `linear-gradient(to right, transparent, ${ink}99)` }} />
     <span style={{ background: "#101318f2", color: ink, padding: "3px 10px", borderRadius: 4, fontWeight: 700,
       fontSize: 11, lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-      {alert.warning === "strong" ? "STRONG TAPE" : "EARLY TAPE"} · {ticker} · ${alert.close.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
+      {alert.warning === "strong" ? "STRONG BUY PRESSURE" : "BUY PRESSURE"} · {ticker} · ${alert.close.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
+      {" · "}{alert.multiple.toFixed(1)}× VOL · {Math.round(100 * alert.ask / (alert.ask + alert.bid))}% OF MATCHED AT ASK
     </span>
     <span style={{ flex: 1, height: 1, background: `linear-gradient(to left, transparent, ${ink}99)` }} />
   </div>;
   return (
     <div ref={control} style={{ position: "relative", flexShrink: 0 }}>
       <button type="button" data-tape-sound="" onClick={toggle} aria-pressed={sound}
-        aria-label={"Tape warnings · " + action} title={status + " · " + action + " · E = Early, S = Strong" + details}
+        aria-label={"Tape warnings · " + action} title={status + " · " + action + " · BUYERS = early buying pressure, BUYERS+ = strong buying pressure" + details}
         style={{ display: "flex", alignItems: "center", gap: 5, height: 28, borderRadius: 6, fontSize: 11,
           fontWeight: 700, background: "#111923", border: "1px solid #374151", color, cursor: "pointer", padding: "0 8px" }}>
         {sound ? <Volume2 size={14} /> : <VolumeX size={14} />}
