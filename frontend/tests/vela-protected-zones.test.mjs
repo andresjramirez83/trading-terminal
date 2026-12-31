@@ -448,7 +448,9 @@ if bar_index == 8
 test('equal prints connect once, stop at the last touch and do not count as a sweep', async () => {
   const rows = [...reclaim.slice(0,8),[11,20,15],[12,21,20.5]]
   const result = await liquidityReplay(rows)
-  assert.deepEqual(result.equal.map(t => [t.x,t.y]), [[result.time(6),20]])
+  const touch = await liquidityReplay(rows.slice(0,-1))
+  assert.deepEqual(touch.equal.map(t => [t.x,t.y]), [[touch.time(6),20]])
+  assert.deepEqual(result.equal, [])
   const dotted = result.lines.filter(l => l.style === 'style_dotted')
   assert.deepEqual(dotted.map(l => [l.x1,l.x2,l.y1,l.y2,l.extend]), [[result.time(4),result.time(8),20,20,'n']])
   assert.deepEqual(result.setups, [])
@@ -567,4 +569,31 @@ currentAlerts.swingBullishBOS := bar_index == 11
 `
   assert.deepEqual(lowBounds(await replay(rows.slice(0,-1),reversal)), [])
   assert.deepEqual(lowBounds(await replay(rows,reversal)), [[.6613,.80]])
+})
+
+test('liquidity label on a protected high disappears on a wick even if the zone holds', async () => {
+  const source = seeded(`
+if bar_index == 5
+    adzCreate(false, 19.0, 20.0, time[1], 3, true)
+`, PROTECTED_STRUCTURE_SOURCE)
+  const rows = reclaim.slice(0,6)
+  const ph = await liquidityReplay(rows,{source})
+  assert.deepEqual(ph.equal.map(t=>[t.x,t.y]), [[ph.time(4),20]])
+  const pair = await liquidityReplay(reclaim,{source})
+  assert.deepEqual(pair.equal.map(t=>[t.x,t.y]), [[pair.time(5),20]])
+  const taken = [...reclaim,[12,20.1,18],[13,19.3,16]]
+  const r = await liquidityReplay(taken,{source})
+  assert.deepEqual(r.equal,[])
+  assert.ok(r.lines.some(l=>l.style==='style_dotted' && l.y1===20))
+  assert.ok(summary(await replay(taken,'',source)).some(([name])=>name==='Protected High Zone (PH)'))
+})
+
+test('liquidity label on an expired pair is removed on a later sweep without moving the dots', async () => {
+  const rows = [...reclaim, ...Array.from({length:53},(_,i)=>[12,17+i/100,15])]
+  const before = await liquidityReplay(rows)
+  assert.ok(before.equal.some(t=>t.y===20))
+  const after = await liquidityReplay([...rows,[13,20.2,16]])
+  assert.ok(!after.equal.some(t=>t.y===20))
+  assert.ok(after.lines.some(l=>l.style==='style_dotted' && l.y1===20 &&
+    l.x1===after.time(4) && l.x2===after.time(6)))
 })
