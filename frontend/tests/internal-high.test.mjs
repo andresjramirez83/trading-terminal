@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {internalHighBoxes} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {internalHighBoxes,protectedLegHighBoxes} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -80,4 +80,22 @@ test("second VIVK-style sweep ends the old zone and locks the failed double top 
  assert.deepEqual(second(rows.slice(0,-1)),[]);
  const [z]=second(rows);
  assert.deepEqual([z?.p,z?.p2],[rows[22].high,rows[20].high]);
+});
+
+test("only native bullish legs qualify, starting at the most recent major PL",()=>{
+ const base=(i,baseLayer,baseTf="15m")=>({t:sequence[i].time,baseTf,baseLayer});
+ const run=(...bases)=>protectedLegHighBoxes(sequence,"15m",bases);
+ assert.deepEqual(run(),[]);
+ assert.deepEqual(run(base(0,"PL","1m")),[]);
+ assert.deepEqual(run(base(0,"PL"),base(9,"PL")),[]);
+ assert.deepEqual(run(base(0,"PL"),base(9,"IPL")),show(sequence));
+ assert.deepEqual(run(base(3,"PL")),[]);
+});
+test("a lower peak during the decline needs its own bullish base",()=>{
+ const rows=structuredClone(sequence);
+ rows[0].high=1.27;
+ const root={t:rows[0].time,baseTf:"15m",baseLayer:"PL"};
+ assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root]),[]);
+ const fresh={t:rows[1].time,baseTf:"15m",baseLayer:"IPL"};
+ assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root,fresh]),show(rows));
 });

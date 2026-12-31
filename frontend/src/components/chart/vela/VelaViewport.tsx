@@ -1,4 +1,4 @@
-import { internalHighBoxes } from "./InternalProtectedHigh";
+import { protectedLegHighBoxes } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
 import { protectionBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
@@ -691,8 +691,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const syncProtectionItems=(bars:readonly VelaBar[])=>{
      const tail=bars.at(-1)?.time;
      if(tail===undefined || protectionTail===tail)return;
-     protectionItems=protectionBoxes(bars,timeframe);
-     highItems=internalHighBoxes(bars,timeframe);
+     const bases=protectionBoxes(bars,timeframe);
+     protectionItems=bases;
+     highItems=protectedLegHighBoxes(bars,timeframe,bases);
      protectionTail=tail;
    };
    const paint=()=>{

@@ -78,7 +78,7 @@ export function originalProtectedLows(closed:readonly Bar[]){
 
 function boxes(closed:readonly Bar[],tf:string){
   return originalProtectedLows(closed).slice(-6).map(z=>({
-    kind:"box" as const,t:z.time,p:z.floor,p2:z.ceiling,extend:true,
+    kind:"box" as const,baseTf:tf,baseLayer:z.layer,t:z.time,p:z.floor,p2:z.ceiling,extend:true,
     color:"#d1d5db",fill:"#d1d5db2e",
     label:tf+" "+z.layer+" "+z.floor.toFixed(4)+"–"+z.ceiling.toFixed(4)
   }));
@@ -97,3 +97,4 @@ export function protectionBoxes(bars:readonly Bar[],tf:string){
   return [...references,...native.filter(n=>!references.some(r=>
     r.p===n.p && r.p2===n.p2))];
 }
+
