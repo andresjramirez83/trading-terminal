@@ -52,12 +52,12 @@ export function liquidityShapes(c:View,pairs:readonly Pair[],live?:Candle,marker
     const left=c.x(pair.first),right=c.x(pair.last),y=c.y(pair.level);
     if(![left,right,y].every(Number.isFinite)||right<0||left>c.width)continue;
     // Use actual dots so short adjacent wick pairs have visible endpoints.
-    const steps=Math.max(1,Math.round((right-left)/5));
+    const steps=Math.max(1,Math.floor((right-left)/5));
     const dx=(right-left)/steps;
     const start=dx>0?Math.max(0,Math.ceil(-left/dx)):0;
     for(let i=start;i<=steps && left+i*dx<=c.width;i++){
       const x=left+i*dx;
-      out.push({kind:"rect",from:[x-1,y-1],to:[x+1,y+1],fill:"#fcd34d",hit:false,front:true});
+      out.push({kind:"rect",from:[x-1,y-1],to:[x+1,y+1],fill:"#fff33d",stroke:{color:"#fff33d",width:1},hit:false,front:true});
     }
     if(pair.taken || (live && (pair.high?live.high>pair.level:live.low<pair.level)))continue;
     out.push({kind:"text",at:[(left+right)/2,y+(pair.high?-4:4)],text:"Liquidity",

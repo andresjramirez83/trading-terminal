@@ -16,7 +16,7 @@ test("VIVK 18:15 and 19:00 PT have yellow dots, 01:00 removes only text",()=>{
   assert.equal(labels(fresh)[0].size,9);
   assert.equal(labels(fresh)[0].fill,undefined);
   assert.equal(dots(fresh).length,7);
-  assert.ok(dots(fresh).every(d=>d.fill==="#fcd34d"));
+  assert.ok(dots(fresh).every(d=>d.fill==="#fff33d" && d.stroke.color===d.fill && d.to[0]-d.from[0]+d.stroke.width===3));
   assert.deepEqual(liquidityShapes(view,pairs,{low:.7,high:.9,time:5}),fresh);
   const sweep={time:28,low:.6893,high:.96};
   assert.deepEqual(liquidityShapes(view,pairs,sweep),dots(fresh));
@@ -67,5 +67,15 @@ test("one marker per wick, including mirrored high sweeps",()=>{
  for(const [close,count] of [[.99,1],[1,0],[1.01,0]]){
    const pairs=equalLiquidity([...highs,{time:2,high:1.1,low:.9,close}]);
    assert.equal(diamonds(liquidityShapes(view,pairs)).length,count);
+ }
+});
+
+test("bright dots stay separated on a narrow gray zone and match on both sides",()=>{
+ for(const high of [true,false]){
+   const pair={first:0,last:1,level:.7,high,taken:true};
+   const marks=dots(liquidityShapes({...view,x:t=>t*14},[pair]));
+   assert.equal(marks.length,3);
+   assert.ok(marks.every(m=>m.stroke.color==="#fff33d" && m.front));
+   assert.ok(marks[1].from[0]-marks[0].to[0]-marks[0].stroke.width>=2);
  }
 });
