@@ -1,3 +1,4 @@
+import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
 import { protectionBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
 import { useEffect, useRef, useState } from "react";
@@ -374,7 +375,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],equalPairs:[],liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
    const events:Sweep[]=c.props.significantSweeps??[];
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
@@ -400,6 +401,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
+   if(c.props.equalPairs)out.push(...liquidityShapes(c,c.props.equalPairs,c.props.liveWick));
    out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
    return out;
  }});
@@ -682,6 +684,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const handles=new Map<string,any>();
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
+   let equalTail:number|undefined,equalPairs:ReturnType<typeof equalLiquidity>=[];
    let protectionTail:number|undefined,protectionItems:PaintItem[]=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
    const syncProtectionItems=(bars:readonly VelaBar[])=>{
@@ -725,7 +728,12 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
        const showPL=visibilityRef.current.demandZones;
        if(showPL)syncProtectionItems(sessionBars);
-       const overlayProps={items:showPL && protectionItems.length?[...latest,...protectionItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const showPairs=showPL && !visibilityRef.current.marketStructure;
+       if(showPairs && equalTail!==tail){
+         equalPairs=equalLiquidity(sessionBars.slice(0,-1));
+         equalTail=tail;
+       }
+       const overlayProps={equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL && protectionItems.length?[...latest,...protectionItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -855,7 +863,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        await runPine(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE+(junsTraceEnabled(symbol,timeframe)?JUNS_TRACE_PINE:"")+"\nplot(swingHigh.currentLevel, title=\"Bridge_swingHigh_price\", display=display.none)\nplot(swingHigh.barTime, title=\"Bridge_swingHigh_time\", display=display.none)\nplot(swingLow.currentLevel, title=\"Bridge_swingLow_price\", display=display.none)\nplot(swingLow.barTime, title=\"Bridge_swingLow_time\", display=display.none)\nplot(internalHigh.currentLevel, title=\"Bridge_internalHigh_price\", display=display.none)\nplot(internalHigh.barTime, title=\"Bridge_internalHigh_time\", display=display.none)\nplot(internalLow.currentLevel, title=\"Bridge_internalLow_price\", display=display.none)\nplot(internalLow.barTime, title=\"Bridge_internalLow_time\", display=display.none)\nplot(swingTrend.bias, title=\"Bridge_swing_bias\", display=display.none)\nplot(currentAlerts.swingBullishBOS ? 1 : 0, title=\"Bridge_swingBullishBOS\", display=display.none)\nplot(currentAlerts.swingBullishCHoCH ? 1 : 0, title=\"Bridge_swingBullishCHoCH\", display=display.none)\nplot(currentAlerts.swingBearishBOS ? 1 : 0, title=\"Bridge_swingBearishBOS\", display=display.none)\nplot(currentAlerts.swingBearishCHoCH ? 1 : 0, title=\"Bridge_swingBearishCHoCH\", display=display.none)\nplot(internalTrend.bias, title=\"Bridge_internal_bias\", display=display.none)\nplot(currentAlerts.internalBullishBOS ? 1 : 0, title=\"Bridge_internalBullishBOS\", display=display.none)\nplot(currentAlerts.internalBullishCHoCH ? 1 : 0, title=\"Bridge_internalBullishCHoCH\", display=display.none)\nplot(currentAlerts.internalBearishBOS ? 1 : 0, title=\"Bridge_internalBearishBOS\", display=display.none)\nplot(currentAlerts.internalBearishCHoCH ? 1 : 0, title=\"Bridge_internalBearishCHoCH\", display=display.none)\nplot(time, title=\"Bridge_bar_time\", display=display.none)\nplot(bar_index, title=\"Bridge_bar_index\", display=display.none)\n",true,false,true);
      }catch(e){setLuxStructureStatus(`Error: ${pineError(e)}`);}
    };
-   refreshRef.current=()=>{syncIndicators();if(tapeMarks.length)paint();run();void syncLuxStructure();};
+   refreshRef.current=()=>{syncIndicators();paint();run();void syncLuxStructure();};
    const boot=async()=>{
      try{
        const [{VelaWorkspace},{defineDrawing,registerDrawingAction,registerRendererLayer}]=await Promise.all([import("@luxalgo/vela/workspace"),import("@luxalgo/vela/plugin")]);
@@ -1009,7 +1017,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          }catch{}
          persist();setRevision(x=>x+1);
        }else{if(kind==="context" && sessionSettingsRef.current.significantSweeps!==false) paint();
-       if(kind==="bar" && (tapeMarks.length>0 || sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)){
+       if(kind==="bar" && ((visibilityRef.current.demandZones && !visibilityRef.current.marketStructure) || tapeMarks.length>0 || sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)){
          const lastBar=feed.snapshot(symbol,timeframe).at(-1);
          if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow || !!lastBar.volume!==traded)) paint();
        }run();}});
