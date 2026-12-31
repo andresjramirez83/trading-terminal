@@ -2,7 +2,8 @@ import { reversalPoints } from "./ReversalProjectionStudy";
 import { adaptiveMirrorResult } from "./AdaptiveMirrorStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
 import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
-import { buildGapCampaignLiquidityBlocks, findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
+import { liquiditySweepZones } from "./LiquiditySweepZones";
+import { findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngine";
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
 import { detectBattleZones } from "../studies/BattleZonesStudy";
@@ -44,36 +45,13 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     for(const b of snapshot.breaks.filter(x=>x.index<=last).sort((a,b)=>a.index-b.index).slice(-55))line(t(b.referenceIndex),b.price,t(b.index),b.side==="high"?"#22c55e":"#ef4444",b.label,false,true);
   }
   if(visibility.liquidityBlocks)safe("Liquidity blocks",()=>{
-    const blocks=buildGapCampaignLiquidityBlocks(bars,snapshot).filter(b=>b.confirmationIndex<=last);
-    // Keep distinct, untouched campaign entry levels visible on the right.
-    const closedLast=Math.min(last,bars.length-2);
-    const rightIndex=bars.length-1;
-    const campaignStart=findChartLiquidityCampaignStart(bars,closedLast);
-    const confirmedAt=(b:typeof blocks[number])=>Math.max(b.confirmationIndex,b.structureConfirmationIndex??b.confirmationIndex);
-    const nextProjectionEnd=(b:typeof blocks[number]):number|undefined=>{
-      if(campaignStart<0||b.sweepIndex<campaignStart||b.zoneLow==null||b.zoneHigh==null)return undefined;
-      let end=Infinity;
-      for(const next of blocks){
-        if(next.side!==b.side||next.sweepIndex<=b.sweepIndex||confirmedAt(next)>closedLast||confirmedAt(next)<=confirmedAt(b)||next.zoneLow==null||next.zoneHigh==null)continue;
-        // Only overlapping same-side zones replace each other, not a separate price level.
-        if(Math.min(b.zoneHigh,next.zoneHigh)<=Math.max(b.zoneLow,next.zoneLow)+1e-9)continue;
-        end=Math.min(end,confirmedAt(next));
-      }
-      return Number.isFinite(end)?end:undefined;
-    };
-    for(const b of blocks){
+    for(const b of liquiditySweepZones(bars,snapshot)){
       sweepLabelKeys.add(b.side+":"+b.sweepIndex);
-      const color=b.side==="sell-side"?"#22c55e":"#ef4444", label=b.layer==="internal"?"ILB":"LB";
-      const historical=campaignStart<0||b.sweepIndex<campaignStart;
-      const nextEnd=nextProjectionEnd(b);
-      const invalidation=b.zoneInvalidationIndex!=null&&b.zoneInvalidationIndex<=closedLast?b.zoneInvalidationIndex:undefined;
-      const end=historical?Math.min(b.zoneEndIndex??Infinity,b.zoneInvalidationIndex??Infinity):Math.min(nextEnd??Infinity,invalidation??Infinity);
-      const active=!Number.isFinite(end);
-      const stop=Math.min(rightIndex,end);
-      const sweep=bars[b.sweepIndex]; if(!sweep||stop<b.sweepIndex)continue;
-      const low=b.zoneLow??Math.min(b.price,b.side==="sell-side"?sweep.low:sweep.high),high=b.zoneHigh??Math.max(b.price,b.side==="sell-side"?sweep.low:sweep.high);
-      box(t(b.sweepIndex),low,t(stop),high,color,label,active);
-      if(b.layer!=="internal")line(t(b.sweepIndex),b.price,t(stop),color,undefined,active,true);
+      const color=b.side==="sell-side"?"#fbbf24":"#c084fc";
+      const internal=b.layer==="internal", active=b.end===undefined;
+      const start=t(b.sweepIndex), stop=t(b.end??bars.length-1);
+      box(start,b.zoneLow,stop,b.zoneHigh,color,internal?"ILB":"LB",active);
+      if(!internal)line(start,b.price,stop,color,undefined,active,true);
     }
   });
   if(["1m","1min"].includes(timeframe.toLowerCase())&&visibility.battleFlags)safe("Battle flags",()=>{for(const f of detectBattleOwnershipFlags(bars,snapshot).filter(f=>f.confirmationIndex<=last).slice(-30))text(t(f.index),f.wickPrice,"⚑",f.side==="bull"?"#22c55e":"#ef4444");});
