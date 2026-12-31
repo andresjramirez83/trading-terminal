@@ -422,6 +422,11 @@ async function liquidityReplay(rows, {source = PROTECTED_STRUCTURE_SOURCE, nativ
 plot(adzLiquidityAbove, title="overhead")
 plot(adzReclaimedLow, title="reclaim")
 plot(adzReclaimTags.size(), title="markers")
+int activeSetups = 0
+for marker in adzReclaimTags
+    if marker.active
+        activeSetups += 1
+plot(activeSetups, title="activeSetups")
 `)
   const visible = key => (plots[key]?.data[0]?.value ?? []).filter(o => !o._deleted)
   const tags = visible('__labels__')
@@ -432,6 +437,7 @@ plot(adzReclaimTags.size(), title="markers")
     lines: visible('__lines__'),
     overhead: plots.overhead.data.map(p => p.value),
     reclaimed: plots.reclaim.data.map(p => p.value),
+    activeSetups: plots.activeSetups.data.map(p => p.value),
     markers: plots.markers.data.map(p => p.value),
     time: i => data.at(i).openTime,
   }
@@ -474,14 +480,15 @@ test('equal prints connect once, stop at the last touch and do not count as a sw
 test('the full study marks a low sweep only at the close with an earlier untouched pair overhead', async () => {
   const result = await liquidityReplay([...reclaim,[8,16,12],[11,21,20]], {native:true})
   const first = await liquidityReplay(reclaim, {native:true})
-  assert.deepEqual(first.setups.map(t => [t.x,t.y]), [[first.time(8),9]])
+  assert.deepEqual(first.setups, [])
+  assert.equal(first.markers.at(-1), 1)
   assert.deepEqual(result.setups,[])
   assert.equal(result.overhead[8], 20)
   assert.equal(result.reclaimed[8], 10)
   assert.deepEqual(result.markers, [0,0,0,0,0,0,0,0,1,1,1])
   assert.ok(result.lines.some(l => l.style === 'style_dashed' && l.x1 === result.time(2)
     && l.x2 === result.time(8) && l.y1 === 10 && l.y2 === 10 && l.extend === 'n'))
-  assert.deepEqual((await liquidityReplay(reclaim, {live:true})).setups, [])
+  assert.equal((await liquidityReplay(reclaim, {live:true})).markers.at(-1), 0)
 })
 
 test('no setup on a touch, failed reclaim, near match, late match or consumed liquidity', async () => {
@@ -494,17 +501,18 @@ test('no setup on a touch, failed reclaim, near match, late match or consumed li
     reclaim.with(7,[11,21,14]), // already taken
     reclaim.with(8,[9,20,12]), // reached on the reclaim
     reclaim.with(8,[9,21,12]), // both sides swept
-  ]) assert.deepEqual((await liquidityReplay(rows)).setups, [], JSON.stringify(rows))
+  ]) assert.equal((await liquidityReplay(rows)).markers.at(-1), 0, JSON.stringify(rows))
 })
 
 test('liquidity controls are independent and signals survive a later native IPL', async () => {
   const without = key => PROTECTED_STRUCTURE_SOURCE.replace(key+' = input.bool(true',key+' = input.bool(false')
   const hidden = await liquidityReplay(reclaim,{source:without('adzShowEqual')})
   assert.deepEqual(hidden.equal, [])
-  assert.equal(hidden.setups.length, 1)
+  assert.equal(hidden.markers.at(-1), 1)
   const off = await liquidityReplay(reclaim,{source:without('adzShowReclaim')})
   assert.equal(off.equal.length, 1)
   assert.deepEqual(off.setups, [])
+  assert.equal(off.markers.at(-1), 0)
   assert.deepEqual((await liquidityReplay(rejection,{source:without('adzShowRejection')})).bands, [])
   const source = seeded(`
 if bar_index == 9
@@ -513,7 +521,8 @@ if bar_index == 9
   const rows = [...reclaim,[11,18.5,16]]
   assert.deepEqual(summary(await replay(rows, '', source)), [[low,9,10]])
   const result = await liquidityReplay(rows,{source})
-  assert.deepEqual(result.setups.map(t => t.x), [result.time(8)])
+  assert.equal(result.markers.at(-1), 1)
+  assert.deepEqual(result.setups, [])
 })
 
 // A major low can stay pending for many bars before its native confirmation.
@@ -633,10 +642,13 @@ test('equal lows connect exact touches once and retain dots after a wick sweep',
 
 test('label cleanup keeps sweep records and dashed lines after a failed reclaim', async () => {
   const held = await liquidityReplay([...reclaim,[9,16,10]])
-  assert.equal(held.setups.length,1)
+  assert.deepEqual(held.setups,[])
+  assert.equal(held.markers.at(-1),1)
+  assert.equal(held.activeSetups.at(-1),1)
   for(const fail of [[9.25,16,9.5],[8.95,16,12]]) {
     const r = await liquidityReplay([...reclaim,fail,[11,17,15]])
     assert.equal(r.markers.at(-1),1)
+    assert.equal(r.activeSetups.at(-1),0)
     assert.deepEqual(r.setups,[])
     assert.ok(r.lines.some(l=>l.style==='style_dashed' && l.y1===10 && l.x2===r.time(8)))
   }
@@ -771,9 +783,11 @@ test('IPH retest POAS keeps two independent swept peaks and ignores the lower re
   ]
   const data = bars(candles.map(([,h,l,c])=>[l,h,c])).map((b,i)=>({...b,open:candles[i][0]}))
   const result = await new PineTS(data,'TEST','5').run(inputStudy + PROTECTED_STRUCTURE_SOURCE)
-  const labels = result.plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+  const boxes = result.plots.__boxes__.data[0].value.filter(b=>!b._deleted)
+  const labels = boxes.filter(b=>b.text===high)
+  assert.ok(boxes.some(b=>b.left===data[5].openTime && b.bottom===1.49 && b.top===1.52 && b.text==='' && b.extend==='r'))
   assert.deepEqual(labels.map(b=>[b.left,b.bottom,b.top]),[
-    [data[5].openTime,1.49,1.52],[data[11].openTime,1.52,1.53],
+    [data[11].openTime,1.52,1.53],
   ])
 })
 
@@ -791,13 +805,33 @@ test('IPH retest POAS 5m Dec 31 premarket peaks and opening retest', {skip:proce
   const first=peak('02:00','02:30'), second=peak('06:00','06:30'), retest=peak('06:30','07:00')
   assert.ok(first && second && retest && data.at(-1).openTime>=at('08:00'),'Incomplete POAS history')
   const {plots} = await new PineTS(data,'POAS','5').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE)
-  const labels = plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+  const boxes = plots.__boxes__.data[0].value.filter(b=>!b._deleted)
+  const labels = boxes.filter(b=>b.text===high)
+  const preserved = boxes.some(b=>b.left===first.openTime && b.top===first.high && b.bottom===1.49 && b.text==='')
   const pt = ms=>new Date(ms-8*3600000).toISOString().slice(11,16)
   console.log('POAS PT peaks', [first,second,retest].map(b=>[pt(b.openTime),b.high,b.close]))
   console.log('POAS IPH',labels.map(b=>[pt(b.left),b.bottom,b.top]))
-  if (!labels.some(z=>z.left===first.openTime) || !labels.some(z=>z.left===second.openTime) || labels.some(z=>z.left===retest.openTime)) {
+  if (!preserved || labels.some(z=>z.left===first.openTime) || !labels.some(z=>z.left===second.openTime) || labels.some(z=>z.left===retest.openTime)) {
     for(const b of data) if(b.openTime>=at('00:45')) console.log(pt(b.openTime),b.open,b.high,b.low,b.close)
   }
-  for(const b of [first,second]) assert.ok(labels.some(z=>z.left===b.openTime && z.top===b.high),'Missing IPH at '+pt(b.openTime))
+  assert.ok(preserved,'Missing historical 02:15 band')
+  assert.ok(!labels.some(z=>z.left===first.openTime),'Stale IPH at 02:15')
+  assert.ok(labels.some(z=>z.left===second.openTime && z.top===second.high),'Missing IPH at 06:10')
   assert.ok(!labels.some(z=>z.left===retest.openTime),'Unexpected IPH on opening retest')
+})
+
+test('IPH retest only transfers text after confirmation and keeps the old box silent on redraw', async () => {
+  const rows = [[1.40,1.52,1.46],[1.36,1.45,1.38],[1.35,1.53,1.4998],
+    [1.33,1.50,1.36],[1.31,1.42,1.33]]
+  const source = seeded(`
+if bar_index == 1
+    adzCreate(false, 1.49, 1.52, time[1], 0, false)
+if bar_index == 3
+    adzCreate(false, 1.52, 1.53, time[1], 1, false)
+if bar_index == 4
+    adzCreate(false, 1.49, 1.52, time[4], 2, false)
+`, PROTECTED_STRUCTURE_SOURCE)
+  assert.deepEqual(summary(await replay(rows.slice(0,3),'',source)),[[high,1.49,1.52]])
+  const result = await replay(rows,'',source)
+  assert.deepEqual(summary(result).sort((a,b)=>a[1]-b[1]),[['',1.49,1.52],[high,1.52,1.53]])
 })
