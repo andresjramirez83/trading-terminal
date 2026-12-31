@@ -1,3 +1,4 @@
+import { quarterBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar, CrosshairInfo } from "../ChartTypes";
@@ -397,7 +398,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      const stroke={color:item.color,width:1,dash:item.dashed?"dashed":"solid"};
      if(item.kind==="box")out.push({kind:"rect",from:[x,y],to:[Math.max(x+1,x2),y2],fill:item.fill,stroke,hit:false});
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
-     if(item.label)out.push({kind:"text",at:[x+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
+     if(item.label)out.push({kind:"text",at:[(item.label.startsWith("15m PL ")?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
    out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
    return out;
@@ -681,6 +682,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    const handles=new Map<string,any>();
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
+   const showQuarterLows=/^(1|15)m(in)?$/i.test(timeframe);
+   let quarterTail:number|undefined,quarterItems:PaintItem[]=[];
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
      overlayPainting=true;
@@ -714,7 +717,12 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        }
        const volume=handles.get("volume") ?? chart.indicators().find((h:any)=>h.id==="adaline.volume");
        const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
-       const overlayProps={items:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const showPL=showQuarterLows && visibilityRef.current.demandZones;
+       if(showPL && tail!==undefined && quarterTail!==Math.floor(tail/900000)){
+         quarterItems=quarterBoxes(sessionBars);
+         quarterTail=Math.floor(tail/900000);
+       }
+       const overlayProps={items:showPL && quarterItems.length?[...latest,...quarterItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
