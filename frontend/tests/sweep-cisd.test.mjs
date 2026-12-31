@@ -12,6 +12,7 @@ function section(a, b) {
 }
 const study = [
   '//@version=5', 'indicator("Sweep CISD regression", overlay=true)',
+  'swingsLengthInput = 50',
   section('adzShow =', '// A native swing BOS'),
   section('adzCloseBreak =', '// Retain each eligible').trimEnd().replace(/if adzShow and barstate.isconfirmed$/, ''),
   section('// Sweep CISD', '// Automatic major protection'),
@@ -93,4 +94,16 @@ test('no previous-candle protection on equal lows, no sweep or failed reclaim', 
     assert.ok(absent(p('pending',4)))
     assert.ok(absent(p('floor')))
   }
+})
+
+test('equal lows need a strict raid, reclaim and closed CISD before IPL', async () => {
+  const pair = [[10,11.5,9.8,11],[11,13,10,12],[12,12.5,9,11],[11,12,9,10],[10,11,8,9.5]]
+  const p = await run([...pair,[9.5,12.5,9.4,12],[12,13,11,12.5]])
+  assert.ok(absent(p('pending',3)))
+  assert.equal(p('pending',4),12)
+  assert.ok(absent(p('floor',5)))
+  assert.equal(p('floor'),8)
+  assert.equal(p('swept'),9)
+  const failed = await run([...pair.slice(0,4),[10,11,8,8.5],[9,13,8.5,12.5]])
+  assert.ok(absent(failed('floor')))
 })

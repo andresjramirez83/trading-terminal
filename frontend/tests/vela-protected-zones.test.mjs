@@ -449,9 +449,9 @@ test('equal prints connect once, stop at the last touch and do not count as a sw
   const rows = [...reclaim.slice(0,8),[11,20,15],[12,21,20.5]]
   const result = await liquidityReplay(rows)
   const touch = await liquidityReplay(rows.slice(0,-1))
-  assert.deepEqual(touch.equal.map(t => [t.x,t.y]), [[touch.time(6),20]])
-  assert.deepEqual(result.equal, [])
-  const dotted = result.lines.filter(l => l.style === 'style_dotted')
+  assert.deepEqual(touch.equal.filter(t=>t.y===20).map(t => [t.x,t.y]), [[touch.time(6),20]])
+  assert.deepEqual(result.equal.filter(t=>t.y===20), [])
+  const dotted = result.lines.filter(l => l.style === 'style_dotted' && l.y1===20)
   assert.deepEqual(dotted.map(l => [l.x1,l.x2,l.y1,l.y2,l.extend]), [[result.time(4),result.time(8),20,20,'n']])
   assert.deepEqual(result.setups, [])
   assert.deepEqual(result.overhead.map(Number.isFinite), rows.map((_,i) => i === 7))
@@ -596,4 +596,20 @@ test('liquidity label on an expired pair is removed on a later sweep without mov
   assert.ok(!after.equal.some(t=>t.y===20))
   assert.ok(after.lines.some(l=>l.style==='style_dotted' && l.y1===20 &&
     l.x1===after.time(4) && l.x2===after.time(6)))
+})
+
+test('equal lows connect exact touches once and retain dots after a wick sweep', async () => {
+  const rows = [[13,18,15],[11,17,14],[11,16,12],[12,15,13],[11,14,12]]
+  const marks = r => r.equal.filter(t=>t.y===11)
+  const dots = r => r.lines.filter(l=>l.style==='style_dotted' && l.y1===11)
+  const first = await liquidityReplay(rows.slice(0,3))
+  assert.equal(marks(first).length,1)
+  const held = await liquidityReplay(rows)
+  assert.deepEqual(marks(held).map(t=>t.x),[(held.time(1)+held.time(4))/2])
+  const taken = await liquidityReplay([...rows,[10,13,12],[11.5,12.5,12]])
+  assert.deepEqual(marks(taken),[])
+  assert.deepEqual(dots(taken).map(l=>[l.x1,l.x2,l.y2,l.extend]),[[taken.time(1),taken.time(4),11,'n']])
+  assert.equal(marks(await liquidityReplay([...rows,[10,13,12]],{live:true})).length,0)
+  assert.equal(dots(await liquidityReplay(rows.slice(0,3).with(2,[11.01,16,12]))).length,0)
+  assert.equal(dots(await liquidityReplay(rows.slice(0,3),{live:true})).length,0)
 })
