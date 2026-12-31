@@ -215,7 +215,7 @@ test('a later native upgrade keeps the first confirmation and the original wick 
   assert.equal(zones[0].layer, 'major')
 })
 
-test('demand stops exactly on a closed breach and survives a wick', () => {
+test('demand becomes inactive on a closed breach but keeps its continuous box', () => {
   const rows = [pivot, green, breakout, [4.5,4.55,3.75,4.07], [4.07,4.15,3.78,3.90], live]
   const snapshot = {confirmedPoints:[], breaks:[high(0,2)], asOfIndex:3}
   const [held] = chartDemandZones(bars(rows),snapshot)
@@ -223,7 +223,7 @@ test('demand stops exactly on a closed breach and survives a wick', () => {
   assert.equal(held.extend,true)
   const [old] = chartDemandZones(bars(rows),{...snapshot,asOfIndex:4})
   assert.equal(old.label,'OLD DEMAND')
-  assert.equal(old.extend,false)
+  assert.equal(old.extend,true)
   assert.equal(old.endIndex,4)
   assert.equal(old.zone.active,false)
   assert.equal(old.zone.invalidationIndex,4)
@@ -244,7 +244,7 @@ test('intact early demand survives more than 24 later zones on the chart', () =>
   assert.equal(display[0].extend,true)
 })
 
-test('chart demand resumes only above the ceiling and leaves closed intervals blank', () => {
+test('chart demand resumes only above the ceiling without splitting the drawing', () => {
   const rows = [pivot,green,breakout,[4.5,4.6,3.7,3.92],[4,4.2,3.7,3.8],
     [3.8,4.6,3.7,4.1],[4.1,4.6,4,4.33],[4.3,4.6,4.2,4.34],
     [4.3,4.4,3.6,3.8],[3.8,4.7,3.7,4.5],live]
@@ -252,14 +252,15 @@ test('chart demand resumes only above the ceiling and leaves closed intervals bl
     confirmedPoints:[],breaks:[high(0,2)],asOfIndex
   })
   assert.equal(chart(3)[0].extend,true)
-  assert.equal(chart(6).length,1)
-  assert.equal(chart(6)[0].extend,false)
-  assert.equal(chart(7)[1].zone.active,true)
-  assert.equal(chart(7)[1].zone.invalidationIndex,undefined)
-  assert.deepEqual(chart(9).map(d=>[d.startIndex,d.endIndex,d.extend]),[
-    [0,4,false],[7,8,false],[9,9,true]
-  ])
-  assert.deepEqual(bounds(chart(9).map(d=>d.zone)),Array(3).fill([0,3.92,4.33]))
+  for(const i of [4,5,6,7,8,9]) {
+    const shown = chart(i)
+    assert.equal(shown.length,1)
+    const [box] = shown
+    assert.deepEqual([box.startIndex,box.endIndex,box.extend],[0,i,true])
+    assert.equal(box.zone.active,i===7 || i===9)
+    assert.equal(box.color,box.zone.active?'#22c55e':'#16a34a')
+    assert.deepEqual(bounds([box.zone]),[[0,3.92,4.33]])
+  }
 })
 
 test('chart demand keeps green major zones and separate internal levels above them', () => {
@@ -278,7 +279,7 @@ test('chart demand keeps green major zones and separate internal levels above th
   }
 })
 
-test('chart demand keeps the earlier green internal segment but hides its nested reclaim', () => {
+test('an earlier internal band remains continuous when it reclaims after another major forms', () => {
   const data = bars([pivot,green,breakout,
     [4.56,4.60,4.35,4.41],[4.41,4.79,4.40,4.70],
     [4.20,4.21,3.81,3.90],[4.01,4.45,3.75,3.85],
@@ -286,6 +287,25 @@ test('chart demand keeps the earlier green internal segment but hides its nested
   const breaks = [high(0,2),high(3,4,4.60,'internal'),high(6,7,4.45)]
   const shown = chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex:8})
   assert.ok(shown.some(d=>d.zone.originIndex===6 && d.extend))
-  assert.ok(shown.every(d=>d.color===(d.extend?'#22c55e':'#16a34a')))
-  assert.deepEqual(shown.filter(d=>d.zone.originIndex===3).map(d=>[d.startIndex,d.endIndex,d.label]),[[3,5,'OLD INTERNAL DEMAND']])
+  assert.ok(shown.every(d=>d.color===(d.zone.active?'#22c55e':'#16a34a')))
+  assert.deepEqual(shown.filter(d=>d.zone.originIndex===3).map(d=>[d.startIndex,d.endIndex,d.label]),[[3,8,'INTERNAL DEMAND']])
+})
+
+test('DFLI-style original internal band survives a breakdown and absorbs the later retest', () => {
+  for(const [bottom,top,layer,visible] of [
+    [3.96,4.18,'internal',false],[3.89,4.20,'external',false],
+    [3.92,4.33,'internal',false],[3.60,3.99,'external',true],
+    [4.40,4.70,'internal',true],
+  ]) {
+    const rows = [[2,2.1,1.8,1.9],[2,3.8,2,3.7],pivot,green,breakout,
+      [4.1,4.12,3.75,3.8],[top-0.03,top,bottom,top-0.06],
+      [top-0.01,5,top-0.02,4.9],[4.9,4.95,3.5,3.55],live]
+    const breaks = [high(0,1,2.1),high(2,4,4.33,'internal'),high(6,7,top,layer)]
+    const snapshot = {confirmedPoints:[],breaks,asOfIndex:8}
+    const data = bars(rows)
+    assert.ok(detect(data,{structure:snapshot}).some(z=>z.originIndex===6))
+    const shown = chartDemandZones(data,snapshot)
+    assert.deepEqual(shown.filter(d=>d.startIndex===2).map(d=>[d.zone.bottom,d.zone.top,d.endIndex,d.extend]),[[3.92,4.33,8,true]])
+    assert.equal(shown.some(d=>d.startIndex===6),visible)
+  }
 })

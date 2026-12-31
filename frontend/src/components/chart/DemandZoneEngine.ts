@@ -268,60 +268,45 @@ export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDe
   return zones.slice(-Math.max(1,options.maxZones??24));
 }
 
-// Replay separate Vela segments so a later reclaim never paints across
-// a closed interval. Keep the first invalidation for non-chart consumers.
+// Draw a single continuous band per origin. Its current status still
+// changes only on a completed close below the floor or above the ceiling.
 export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure) {
   const zones = buildAutomaticDemandZones(bars, {
     structure, includeReversalZones: true, maxZones: Number.MAX_SAFE_INTEGER,
   });
   const completed = bars.slice(0, structure.asOfIndex + 1);
-  const display: Array<{
-    zone: AutomaticDemandZone; startIndex: number; endIndex: number;
-    color: string; label: string; extend: boolean;
-  }> = [];
-  // Use confirmation/reclaim times, not the backdated left edge of the box.
-  // Preserve the complete major history even beyond the drawing limit.
-  const majorWindows: Array<{from:number; until:number; bottom:number; top:number}> = [];
-  zones.forEach((original, i) => {
-    const name = original.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
-    let startIndex = original.originIndex;
+  const kept: AutomaticDemandZone[] = [];
+  for (const original of zones) {
+    // Earlier confirmed bands own their price range, including during a
+    // temporary breakdown. A later layer change must not redraw a retest.
+    const nested = kept.some(parent => {
+      if (original.layer === "major" && parent.layer === "major") return false;
+      if (original.layer === "internal" && original.bottom >= parent.bottom &&
+          original.bottom <= parent.top) return true;
+      if (original.top > parent.top || original.top <= parent.bottom) return false;
+      const width = original.top - original.bottom;
+      // A smaller retest can wick below the floor. Require more than
+      // half inside and keep independent lower ranges.
+      return width <= parent.top - parent.bottom &&
+        (original.bottom >= parent.bottom || original.top - parent.bottom > width / 2);
+    });
+    if (nested) continue;
     let zone = original;
-    while (true) {
-      const endIndex = zone.invalidationIndex ?? structure.asOfIndex;
-      if (zone.layer === "major") {
-        majorWindows.push({
-          from: Math.max(startIndex, zone.confirmationIndex),
-          until: zone.invalidationIndex ?? Infinity,
-          bottom: zone.bottom, top: zone.top,
-        });
-      }
-      if (zone.active || i >= zones.length - 24) {
-        display.push({
-          zone, startIndex, endIndex, extend: zone.active,
-          color: zone.active ? "#22c55e" : "#16a34a",
-          label: zone.active ? name : "OLD " + name,
-        });
-      }
-      if (zone.active) break;
-      let next = endIndex + 1;
+    while (zone.invalidationIndex !== undefined) {
+      let next = zone.invalidationIndex + 1;
       while (next < completed.length && completed[next].close <= original.top) next++;
       if (next >= completed.length) break;
-      startIndex = next;
       zone = evaluateLifecycle(completed, {
         ...original, active: true, invalidationIndex: undefined, invalidationTime: undefined,
       }, next);
     }
-  });
-  // A wick originating in active major demand is a defense of that zone.
-  // Evaluate every segment separately to avoid erasing earlier chart history.
-  return display.filter(({zone,startIndex}) => {
-    if (zone.layer !== "internal") return true;
-    const at = Math.max(startIndex, zone.confirmationIndex);
-    return !majorWindows.some(parent =>
-      parent.from <= at && at < parent.until &&
-      zone.bottom >= parent.bottom && zone.bottom <= parent.top
-    );
-  });
+    kept.push(zone);
+  }
+  return kept.filter((zone,i) => zone.active || i >= kept.length - 24).map(zone => ({
+    zone, startIndex: zone.originIndex, endIndex: structure.asOfIndex, extend: true,
+    color: zone.active ? "#22c55e" : "#16a34a",
+    label: (zone.active ? "" : "OLD ") + (zone.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND"),
+  }));
 }
 
 function normalizeSymbol(symbol?: string): string {
