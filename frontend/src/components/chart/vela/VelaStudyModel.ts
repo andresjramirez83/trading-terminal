@@ -52,7 +52,7 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       const start=t(b.sweepIndex), stop=t(b.end??bars.length-1);
       if(b.side==="sell-side"){
         items.push({kind:"box",t:start,p:b.zoneLow,t2:stop,p2:b.zoneHigh,
-          color:"#7dd3fc",fill:"transparent",dashed:true,extend:active});
+          color:"transparent",fill:"#7dd3fc4d",extend:active});
         text(start,b.zoneHigh,internal?"ILB":"LB","#d1d5db");
         continue;
       }
