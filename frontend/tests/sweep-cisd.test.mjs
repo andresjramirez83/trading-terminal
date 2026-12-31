@@ -15,13 +15,16 @@ const study = [
   section('adzShow =', '// A native swing BOS'),
   section('adzCloseBreak =', '// Retain each eligible').trimEnd().replace(/if adzShow and barstate.isconfirmed$/, ''),
   section('// Sweep CISD', '// Automatic major protection'),
+  'float sweptPrice = na',
   'float floorPrice = na',
   'float ceilingPrice = na',
   'for zone in adzZones',
   '    if zone.bullish',
   '        floorPrice := zone.extreme',
+  '        sweptPrice := zone.oldLevel',
   '    else',
   '        ceilingPrice := zone.extreme',
+  'plot(sweptPrice, title="swept")',
   'plot(floorPrice, title="floor")',
   'plot(ceilingPrice, title="ceiling")',
   'plot(adzCisdLow.trigger, title="pending")',
@@ -69,4 +72,25 @@ test('a reclaimed wick survives but a close below retires protection', async () 
   const p = await run([...lead,raid,equalClose,confirm,[12,12,7.8,10],[10,10,7,7.5]])
   assert.equal(p('floor',7),8)
   assert.ok(absent(p('floor')))
+})
+
+// Synthetic five-bar impulse and pullback. No confirmed low pivot.
+const rise = [[5,8,4,7],[7,11,6,10],[10,14,9,13],[13,13,8,10]]
+const rebound = [9,15,8.5,14]
+test('a prior pullback candle sweep needs CISD and keeps exact zone edges', async () => {
+  const bars = [...rise,[10,11,7,9],rebound]
+  const p = await run(bars)
+  assert.equal(p('pending',4),13)
+  assert.ok(absent(p('floor',4)))
+  assert.equal(p('floor'),7)
+  assert.equal(p('swept'),8)
+  const m = await run(bars,true)
+  assert.equal(m('ceiling'),23)
+})
+test('no previous-candle protection on equal lows, no sweep or failed reclaim', async () => {
+  for (const bar of [[10,11,8,9],[10,11,8.25,9],[10,11,7,8],[10,11,7,7.5]]) {
+    const p = await run([...rise,bar,rebound])
+    assert.ok(absent(p('pending',4)))
+    assert.ok(absent(p('floor')))
+  }
 })
