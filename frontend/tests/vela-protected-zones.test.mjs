@@ -902,30 +902,61 @@ if bar_index == 3
   assert.deepEqual(lowBounds(await replay(rows,'',promote)),[[.6893,.728]])
 })
 
-test('VIVK untouched major low 1m Dec 31 premarket', {skip:process.env.VIVK_LOW_REPLAY!=='1'},async()=>{
+// Use the chart's primary feed, including its deduplication and history cap.
+// The screenshot was taken at 13:08 PT. A premarket-only replay misses
+// later swing confirmations. Exclude the still-open 13:08 candle.
+async function vivkChartHistory(rows) {
+  const { VelaFeed } = await import('../src/components/chart/vela/VelaFeed.ts')
+  const feed = new VelaFeed()
+  feed.reset('VIVK','1m')
+  feed.history('VIVK','1m',rows.map(b=>({...b,time:b.time>1e11?b.time/1000:b.time}))
+    .filter(b=>b.time*1000<Date.parse('2026-12-31T13:08:00-08:00')))
+  return feed.snapshot('VIVK','1m').map(b=>({...b,openTime:b.time,closeTime:b.time+59999}))
+}
+
+test('VIVK untouched replay keeps the regular session and excludes future bars',async()=>{
+  const stop=Date.parse('2026-12-31T13:08:00-08:00')
+  const rows=Array.from({length:1602},(_,i)=>({time:stop+(i-1600)*60000,open:1,low:.9,high:1.1,close:1,volume:100}))
+  const data=await vivkChartHistory([...rows.reverse(),{...rows[2],time:rows[2].time/1000}])
+  assert.equal(data.length,1500)
+  assert.equal(data.at(-1).openTime,stop-60000)
+  assert.equal(data[0].openTime,stop-1500*60000)
+})
+
+test('VIVK untouched major low 1m Dec 31 through 13:08 PT', {skip:process.env.VIVK_LOW_REPLAY!=='1'},async()=>{
   const at = clock=>Date.parse('2026-12-31T'+clock+':00-08:00')
-  // The opening wick sweeps prior-session levels. Include the chart's warmup.
-  const history=new Map()
+  const rows=[]
+  let data=[]
   for(const suffix of ['', '&date=2026-12-30', '&date=2026-12-31']){
     const res=await fetch('http://127.0.0.1:8000/bars?symbol=VIVK&timeframe=1m&limit=3000'+suffix)
     if(!res.ok) continue
-    for(const b of (await res.json()).bars){
-      const openTime=b.time<1e11?b.time*1000:b.time
-      if(openTime<at('05:00')) history.set(openTime,{...b,openTime,closeTime:openTime+59999})
-    }
-    if(history.has(at('01:00')) && Math.min(...history.keys())<at('00:00') && Math.max(...history.keys())>=at('04:15')) break
+    rows.push(...(await res.json()).bars)
+    data=await vivkChartHistory(rows)
+    if(data.length===1500 && data.some(b=>b.openTime===at('01:00')) && data.at(-1).openTime>=at('13:00')) break
   }
-  const data=[...history.values()].sort((a,b)=>a.openTime-b.openTime)
   const i=data.findIndex(b=>b.openTime===at('01:00'))
-  assert.ok(i>=0 && data.at(-1).openTime>=at('04:15'),'Incomplete VIVK premarket history')
-  const {plots}=await new PineTS(data,'VIVK','1').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE)
-  const lows=plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===majorLow)
+  const pt=ms=>new Date(ms-8*3600000).toISOString().slice(5,16)
+  console.log('VIVK PT window',data.length,pt(data[0].openTime),pt(data.at(-1).openTime))
+  assert.ok(i>=0 && data.at(-1).openTime>=at('13:00'),'Incomplete VIVK chart history')
+  const trace = `
+plot(currentAlerts.swingBullishBOS ? 1 : 0, title="vivkBOS")
+plot(currentAlerts.swingBullishCHoCH ? 1 : 0, title="vivkChange")
+plot(adzMajorOriginLow, title="vivkFloor")
+`
+  const {plots}=await new PineTS(data,'VIVK','1').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE+trace)
+  const boxes=plots.__boxes__.data[0].value.filter(b=>!b._deleted)
   const origin=data[i], cap=Math.min(origin.open,origin.close,...data.slice(i+1).map(b=>b.low))
-  console.log('VIVK 01:00 PT',origin,'untouched ceiling',cap,'major lows',lows.map(b=>[b.left,b.bottom,b.top]))
-  const zone=lows.find(b=>b.left===origin.openTime)
+  for(let j=i;j<data.length;j++){
+    if(plots.vivkBOS.data[j].value || plots.vivkChange.data[j].value)
+      console.log('VIVK PT',pt(data[j].openTime),plots.vivkBOS.data[j].value?'BOS':'CHoCH',data[j].close,'leg low',plots.vivkFloor.data[j].value)
+  }
+  console.log('VIVK 01:00 PT low',origin.low,'untouched ceiling',cap,'boxes',
+    boxes.filter(b=>b.text===majorLow || b.left===origin.openTime).map(b=>[pt(b.left),b.text,b.bottom,b.top]))
+  const zone=boxes.find(b=>b.left===origin.openTime && b.text===majorLow)
   assert.ok(zone,'Missing 01:00 PT protected low')
   assert.equal(zone.bottom,origin.low)
   assert.ok(zone.top>=zone.bottom && zone.top<=Math.max(cap,zone.bottom)+1e-9)
+  if(cap>origin.low) assert.ok(zone.top>zone.bottom,'Untouched wick should retain visible fill')
 })
 
 test('major low display clipping preserves the original structural swing reference',async()=>{
