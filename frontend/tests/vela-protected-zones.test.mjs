@@ -663,3 +663,45 @@ test('IPH retest filter allows separate lower highs, swept highs and major confi
   const major = await iphRetest(4.82,true)
   assert.deepEqual(summary(major.result),[[high,4.74,4.88],[majorHigh,4.60,4.82]])
 })
+
+test('IPH retest keeps the earliest wick even when it confirms last or on the same bar', async () => {
+  const rows = [[4.58,4.88,4.62],[4.48,4.65,4.50],[4.39,4.88,4.46],
+    [4.25,4.53,4.30],[4.23,4.41,4.27]]
+  for(const [first,second] of [[3,4],[4,3],[4,4]]) {
+    const source = seeded(`
+if bar_index == ${second}
+    adzCreate(false, 4.60, 4.88, time[${second-2}], 2, false)
+if bar_index == ${first}
+    adzCreate(false, 4.74, 4.88, time[${first}], 1, false)
+`, PROTECTED_STRUCTURE_SOURCE)
+    const result = await replay(rows,'',source)
+    assert.equal(result.counts.at(-1),1)
+    assert.deepEqual(summary(result),[[high,4.74,4.88]])
+    assert.equal(result.boxes[0].left,bars(rows)[0].openTime)
+  }
+})
+
+// Opt-in replay against the terminal's local data service only.
+test('IPH retest DFLI 5m Dec 30 evening', {skip:process.env.DFLI_REPLAY !== '1'}, async () => {
+  const res = await fetch('http://127.0.0.1:8000/bars?symbol=DFLI&timeframe=5m&limit=1500')
+  assert.ok(res.ok)
+  const {bars:rows} = await res.json()
+  const data = rows.map(b=>{
+    const openTime = b.time < 1e11 ? b.time*1000 : b.time
+    return {...b,openTime,closeTime:openTime+299999}
+  }).filter(b=>b.openTime<=Date.parse('2026-12-30T18:45:00-08:00'))
+  const start = Date.parse('2026-12-30T16:55:00-08:00')
+  const end = Date.parse('2026-12-30T18:05:00-08:00')
+  const window = data.filter(b=>b.openTime>=start && b.openTime<=end)
+  assert.ok(window.length>=10,'Incomplete evening session')
+  const {plots} = await new PineTS(data,'DFLI','5').run(LUXALGO_STRUCTURE_SOURCE+PROTECTED_STRUCTURE_SOURCE+'\nplot(adzZones.size(), title="zones")\n')
+  const boxes = plots.__boxes__.data[0].value.filter(b=>!b._deleted && b.text===high)
+    .sort((a,b)=>a.left-b.left)
+  const pt = ms=>new Date(ms-8*3600000).toISOString().slice(11,16)
+  console.log('DFLI PT highs',window.map(b=>pt(b.openTime)+'='+b.high).join(' '))
+  console.log('DFLI IPH',boxes.map(b=>pt(b.left)+' '+b.bottom+'-'+b.top).join(', '))
+  const originals = boxes.filter(b=>b.left>=start && b.left<=start+600000 && Math.abs(b.top-4.88)<0.001)
+  assert.equal(originals.length,1,'Expected the original 5 PM 4.88 IPH')
+  const original = originals[0]
+  assert.ok(!boxes.some(b=>b.left>original.left && b.left<=end && b.top>=original.bottom && b.top<=original.top),'Repeated IPH within the original zone')
+})
