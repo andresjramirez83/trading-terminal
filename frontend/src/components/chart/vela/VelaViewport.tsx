@@ -684,6 +684,13 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let volumeInPrice=true;
    const showQuarterLows=/^(1|15)m(in)?$/i.test(timeframe);
    let quarterTail:number|undefined,quarterItems:PaintItem[]=[];
+   // Share the same 1500-bar protection window with the shorter demand worker.
+   const syncQuarterItems=(bars:readonly VelaBar[])=>{
+     const tail=bars.at(-1)?.time;
+     if(tail===undefined || quarterTail===Math.floor(tail/900000))return;
+     quarterItems=quarterBoxes(bars);
+     quarterTail=Math.floor(tail/900000);
+   };
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
      overlayPainting=true;
@@ -718,10 +725,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        const volume=handles.get("volume") ?? chart.indicators().find((h:any)=>h.id==="adaline.volume");
        const showTape=volumeInPrice && visibilityRef.current.volume && volume?.visible!==false;
        const showPL=showQuarterLows && visibilityRef.current.demandZones;
-       if(showPL && tail!==undefined && quarterTail!==Math.floor(tail/900000)){
-         quarterItems=quarterBoxes(sessionBars);
-         quarterTail=Math.floor(tail/900000);
-       }
+       if(showPL)syncQuarterItems(sessionBars);
        const overlayProps={items:showPL && quarterItems.length?[...latest,...quarterItems]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
@@ -809,7 +813,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    };
    const run=()=>{
      if(dead||!ready||!worker)return;
-     const data=feed.snapshot(symbol,timeframe).slice(-1000);if(data.length<3)return;
+     const history=feed.snapshot(symbol,timeframe),data=history.slice(-1000);if(data.length<3)return;
      const v=visibilityRef.current;
      const context=feed.context(symbol,timeframe);
      const key=JSON.stringify([data[0].time,data.at(-2)?.time,data.length,v,context.version,(v.ema9||v.ema20||v.ema50)?data.at(-1)?.close:null]);
@@ -822,6 +826,10 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      // The extra reference bars are only needed on the chart thread.
      const studyContext:VelaStudyContext={...context.data};
      delete studyContext.historicalSourceBars;
+     if(showQuarterLows && v.demandZones){
+       syncQuarterItems(history);
+       studyContext.demandStartMs=quarterItems.length?Math.min(...quarterItems.map(z=>z.t)):null;
+     }
      worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
    };

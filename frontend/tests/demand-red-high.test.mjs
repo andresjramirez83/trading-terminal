@@ -386,3 +386,22 @@ test('oversized wick POAS 1m overnight Dec 30 uses a narrower red base', {skip:p
   assert.ok(base.top-base.bottom<candle.high-candle.low)
   console.log('POAS replacement',new Date(base.originTime*1000).toISOString(),base.bottom,base.top)
 })
+
+test('first protected origin includes same-bar demand and excludes earlier overlapping parents',()=>{
+  const data=bars([[2,2.1,1.8,1.9],[2,3.8,2,3.7],pivot,green,breakout,
+    [4.1,4.12,3.75,3.8],[4.15,4.18,3.96,4.12],[4.17,5,4.16,4.9],live])
+  const snapshot={confirmedPoints:[],breaks:[high(0,1,2.1),high(2,4,4.33,'internal'),high(6,7,4.18,'internal')],asOfIndex:7}
+  const at=start=>chartDemandZones(data,snapshot,start).map(d=>d.startIndex)
+  assert.deepEqual(at(null),[])
+  assert.deepEqual(at(data[6].time*1000),[6])
+  assert.deepEqual(at(data[7].time*1000),[])
+  assert.ok(at(undefined).includes(2))
+})
+test('protected display hides retired demand until a strict reclaim',()=>{
+  const data=bars([pivot,green,breakout,[4,4.2,3.7,3.8],[3.8,4.6,3.7,4.33],[4.3,4.6,4.2,4.34],live])
+  const at=asOfIndex=>chartDemandZones(data,{confirmedPoints:[],breaks:[high(0,2)],asOfIndex},data[0].time*1000)
+  assert.equal(at(2).length,1)
+  assert.equal(at(3).length,0)
+  assert.equal(at(4).length,0)
+  assert.equal(at(5)[0].startIndex,0)
+})

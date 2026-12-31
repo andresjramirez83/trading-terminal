@@ -316,7 +316,9 @@ export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDe
 
 // Draw a single continuous band per origin. Its current status still
 // changes only on a completed close below the floor or above the ceiling.
-export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure) {
+// Undefined keeps the native display on other timeframes. Null waits for protection.
+export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure, demandStartMs?:number|null) {
+  if (demandStartMs === null) return [];
   const zones = buildAutomaticDemandZones(bars, {
     structure, includeReversalZones: true, maxZones: Number.MAX_SAFE_INTEGER,
   });
@@ -334,6 +336,8 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     return higher;
   });
   for (const original of zones) {
+    // Exclude earlier origins before grouping so they cannot absorb current demand.
+    if (demandStartMs !== undefined && Number(bars[original.originIndex].time)*1000 < demandStartMs) continue;
     let higher = newHigh[original.confirmationIndex];
     for (let i = original.confirmationIndex + 1; !higher && i < completed.length; i++) {
       const bar = completed[i];
@@ -367,7 +371,7 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     }
     kept.push(zone);
   }
-  return kept.filter((zone,i) => zone.active || i >= kept.length - 24).map(zone => ({
+  return kept.filter((zone,i) => zone.active || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => ({
     zone, startIndex: zone.originIndex, endIndex: structure.asOfIndex, extend: true,
     color: zone.active ? "#22c55e" : "#16a34a",
     label: (zone.active ? "" : "OLD ") + (zone.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND"),

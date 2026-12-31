@@ -74,7 +74,7 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
   if(visibility.demandZones)safe("Demand zones",()=>{
-    for(const {zone:z,startIndex,endIndex,color,label,extend} of chartDemandZones(bars,snapshot)){
+    for(const {zone:z,startIndex,endIndex,color,label,extend} of chartDemandZones(bars,snapshot,context.demandStartMs)){
       if(z.confirmationIndex>last)continue;
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);
     }
