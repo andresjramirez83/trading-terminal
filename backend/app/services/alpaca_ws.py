@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
@@ -14,6 +15,7 @@ from dotenv import load_dotenv
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.services.live_bar_aggregator import live_bar_aggregator
+from app.services.tape_warnings import TapeStream
 from app.services.live_bar_timeframes import normalize_live_timeframe, register_timeframe
 
 
@@ -148,8 +150,8 @@ class AlpacaWSManager:
     LiveBarAggregator, which builds the application's 1m and higher-timeframe
     chart candles.
 
-    Frontend payload compatibility is intentionally unchanged: each update is a
-    JSON array containing one normalized chart bar.
+    Candle updates remain single-bar arrays. SIP tape snapshots are separate,
+    typed messages that do not pass through the candle aggregator.
     """
 
     def __init__(self) -> None:
@@ -177,6 +179,7 @@ class AlpacaWSManager:
         self._closing = False
 
         self._subscriptions: Set[str] = set()
+        self._tapes: dict[str, TapeStream] = {}
         self._desired_symbols: Set[str] = set()
 
         self._clients_by_key: DefaultDict[str, Set[WebSocket]] = defaultdict(set)
@@ -419,6 +422,7 @@ class AlpacaWSManager:
                 {
                     "action": "subscribe",
                     "trades": symbols,
+                    **({"quotes": symbols} if self.feed == "sip" else {}),
                 }
             )
         )
@@ -443,6 +447,7 @@ class AlpacaWSManager:
                         {
                             "action": "unsubscribe",
                             "trades": clean,
+                            **({"quotes": clean} if self.feed == "sip" else {}),
                         }
                     )
                 )
@@ -450,10 +455,34 @@ class AlpacaWSManager:
                 _debug(f"[alpaca_ws] unsubscribe send failed: {exc}")
 
         self._subscriptions.difference_update(clean)
+        for symbol in clean:
+            self._tapes.pop(symbol, None)
         _debug(f"[alpaca_ws] unsubscribed trades={clean}")
+
+    async def _flush_tapes(self, ws: Any) -> None:
+        # Independent clock so an idle symbol can still finish a bucket.
+        while ws is self._ws:
+            await asyncio.sleep(.25)
+            for symbol, stream in list(self._tapes.items()):
+                if ws is not self._ws or self._tapes.get(symbol) is not stream:
+                    continue
+                try:
+                    snapshot = stream.finish(time.time())
+                    if snapshot is None:
+                        continue
+                    payload = json.dumps({"type": "tape15", "symbol": symbol, **snapshot})
+                    clients = {client for key, group in self._clients_by_key.items()
+                               if key.startswith(symbol + "::") for client in group}
+                    if clients:
+                        await asyncio.gather(*(asyncio.wait_for(c.send_text(payload), 1)
+                                               for c in clients), return_exceptions=True)
+                except Exception:
+                    logger.exception("[tape] skipping incomplete interval for %s", symbol)
+                    self._tapes[symbol] = TapeStream(time.time())
 
     async def _listen_loop(self, ws: Any) -> None:
         failure: Optional[Exception] = None
+        timer = asyncio.create_task(self._flush_tapes(ws)) if self.feed == "sip" else None
 
         try:
             async for raw in ws:
@@ -470,6 +499,10 @@ class AlpacaWSManager:
                     message_type = str(message.get("T") or "")
 
                     if message_type == "subscription":
+                        if self.feed == "sip" and ws is self._ws:
+                            active = self._desired_symbols.intersection(
+                                message.get("trades") or [], message.get("quotes") or [])
+                            self._tapes = {s: self._tapes.get(s) or TapeStream(time.time()) for s in active}
                         _debug(f"[alpaca_ws] subscription state: {message}")
                         continue
 
@@ -485,10 +518,15 @@ class AlpacaWSManager:
                         )
                         continue
 
-                    if message_type != "t":
+                    if message_type not in ("q", "t"):
                         continue
 
                     symbol = _normalize_symbol(message.get("S"))
+                    tape = self._tapes.get(symbol)
+                    if tape is not None:
+                        tape.push(message)
+                    if message_type == "q":
+                        continue
                     price = float(message.get("p") or 0)
                     volume = float(message.get("s") or 0)
                     timestamp = _timestamp_ms(message.get("t"))
@@ -525,6 +563,10 @@ class AlpacaWSManager:
             failure = exc
             logger.warning("[alpaca_ws] shared listen failed: %s", exc)
         finally:
+            if timer is not None:
+                timer.cancel()
+                with suppress(asyncio.CancelledError):
+                    await timer
             await self._handle_disconnect(ws, failure)
 
     async def _broadcast(
@@ -574,6 +616,7 @@ class AlpacaWSManager:
             self._connected = False
             self._authenticated = False
             self._subscriptions.clear()
+            self._tapes.clear()
             self._ws = None
             self._listen_task = None
             should_reconnect = bool(self._desired_symbols) and not self._closing
@@ -631,6 +674,7 @@ class AlpacaWSManager:
         self._connected = False
         self._authenticated = False
         self._subscriptions.clear()
+        self._tapes.clear()
 
         if ws is not None:
             with suppress(Exception):

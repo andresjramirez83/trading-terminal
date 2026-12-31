@@ -1,4 +1,5 @@
 import { API_BASE_URL } from "../config";
+import { TAPE_EVENT } from "./tapeWarnings";
 import type {
   BarsResponse,
   LastTradeResponse,
@@ -1572,6 +1573,13 @@ export function connectChartV2BarsSocket(params: {
   ws.onmessage = (event) => {
     try {
       const msg = JSON.parse(event.data);
+
+      if (msg?.type === "tape15") {
+        if (msg.symbol === symbol && ws.readyState === WebSocket.OPEN) {
+          window.dispatchEvent(new CustomEvent(TAPE_EVENT, { detail: msg }));
+        }
+        return;
+      }
 
       // The Alpaca backend sends chart updates as an array containing one
       // normalized candle. Keep compatibility with older object and { bar }

@@ -21,6 +21,7 @@ import type {
 } from "../../trading/replay/ReplayTypes";
 import CrosshairInfoBox from "./CrosshairInfoBox";
 import ChartStudyToggles from "./ChartStudyToggles";
+import TapeWarnings from "./TapeWarnings";
 import TimeframeButton from "./TimeframeButton";
 import TimeframeMenu from "./TimeframeMenu";
 import {
@@ -579,6 +580,8 @@ export default function ChartToolbarV2({
       />
 
       <div style={{ flex: 1, minWidth: 8 }} />
+
+      {!isReplay && <TapeWarnings symbol={symbol} connected={isConnected} />}
 
       {isReplay ? (
         <div
