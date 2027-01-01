@@ -60,7 +60,7 @@ export async function bars(symbols,tf,start,end,request=json){
         for(const r of rows){
           const time=Date.parse(r.t)/1000;
           if(time>=start&&time<end&&r.v>0&&r.l>0&&r.h>=r.l)
-            result.get(symbol)?.set(time,{time,low:r.l,high:r.h,open:r.o,close:r.c,volume:r.v});
+            result.get(symbol)?.set(time,{time,low:r.l,high:r.h,open:r.o,close:r.c,volume:r.v,vwap:r.vw});
         }
       }
       if(!page.next_page_token)break;

@@ -1,3 +1,4 @@
+import {selectSweeps} from './sweep-quality.mjs';
 import {registerHooks} from 'node:module';
 const hooks=registerHooks({resolve(name,ctx,next){
   return next(name.startsWith('.')&&!name.endsWith('.ts')?name+'.ts':name,ctx);
@@ -87,6 +88,7 @@ function finish(s,f,events){
   }
   f.pending=f.pending.filter(z=>z.floor<=b.low);
   advanceMajorLows(f.pending,b,b.hits,f.wicks??={pivots:[]});
+  for(const z of f.pending)if(z.time===b.time)z.wickAt=b.wickAt;
   for(const z of f.pending)if(z.confirmedAt!==undefined)
     events.push({tf:f.tf,major:true,...z,at:b.time+f.tf*60});
   f.pending=f.pending.filter(z=>z.confirmedAt===undefined);
@@ -107,6 +109,7 @@ export function step(s,b,frames=s.frames){
   for(const f of frames){
     const period=f.tf*60;
     const bar=f.bar??={time:Math.floor(b.time/period)*period,low:b.low,high:b.high,hits:[]};
+    if(bar.wickAt===undefined||b.low<bar.low)bar.wickAt=b.time;
     bar.low=Math.min(b.low,bar.low);
     bar.high=Math.max(b.high,bar.high);
     bar.close=b.close;
@@ -126,6 +129,7 @@ export function seed(minutes,quarters,hourly,end){
   s.recent=minutes.filter(b=>b.time>=end-7200).map(({time,low})=>({time,low}));
   const boundary=Math.floor(end/3600)*3600;
   mergeRefs(s,references(hourly.filter(b=>b.time<boundary),boundary));
+  s.minuteWindow=minutes.filter(b=>b.time>=end-900&&b.time<end);
   s.next=end;
   return s;
 }
@@ -140,5 +144,5 @@ export function ingest(s,rows,end){
   for(const f of s.frames)if(f.bar&&f.bar.time+f.tf*60<=end)finish(s,f,events);
   s.recent=s.recent.filter(b=>b.time>=end-7200);
   s.next=end;
-  return events.filter(e=>e.at===end);
+  return selectSweeps(s,rows,end,events.filter(e=>e.at===end));
 }

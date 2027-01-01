@@ -8,15 +8,16 @@ import {seed,ingest,mergeRefs,references} from './major-signal.mjs';
 const now=()=>Math.floor((Date.now()-10000)/60000)*60;
 const clock=t=>new Date(t*1000).toLocaleTimeString('en-US',{timeZone:'America/Los_Angeles',hour:'2-digit',minute:'2-digit'});
 const log=(...x)=>console.log(new Date().toISOString(),...x);
+const eligible=e=>(e.major||e.significant)&&e.quality?.shares>0&&!e.quality.reason&&Number.isFinite(e.wickAt);
 export function messages(events,watch){
   const out=[];
   for(const major of [true,false]){
-    const rows=events.filter(e=>!!e.major===major).sort((a,b)=>Number(watch.has(b.symbol))-Number(watch.has(a.symbol)));
+    const rows=events.filter(e=>eligible(e)&&!!e.major===major).sort((a,b)=>Number(watch.has(b.symbol))-Number(watch.has(a.symbol)));
     if(!rows.length)continue;
-    const title=(major?'MAJOR SWEEP · NEW PROTECTED LOW':'Low sweeps')+' · '+rows.length+' · '+clock(rows[0].at)+' PT';
+    const title=(major?'MAJOR SWEEP · NEW PROTECTED LOW':'Significant low reclaims')+' · '+rows.length+' · '+clock(rows[0].at)+' PT';
     const lines=rows.map(e=>(watch.has(e.symbol)?'★ ':'')+e.symbol+' '+(major?
       e.tf+'m $'+e.floor+'–'+e.top:
-      e.hits.map(l=>l.label+' '+l.price).join(', ')+' → '+e.low));
+      e.hits.map(l=>l.label+' '+l.price).join(', ')+' → '+e.low)+' · '+Math.floor(e.quality.shares/1000)+'k shares / 15m');
     if(major){
       let chunk='';
       for(const line of lines){
@@ -38,15 +39,25 @@ export function messages(events,watch){
 }
 export function ledger(db){
   db.exec('CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, at INTEGER, detail TEXT); CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, at INTEGER, title TEXT, message TEXT)');
+  // Drop legacy unfiltered messages once, while keeping the event history.
+  db.exec('CREATE TABLE IF NOT EXISTS phone_wicks(symbol TEXT, wick INTEGER, PRIMARY KEY(symbol,wick))');
+  if(db.prepare('PRAGMA user_version').get().user_version===0)
+    db.exec('BEGIN; DELETE FROM queue; PRAGMA user_version=1; COMMIT');
   return {
     record(events,watch,end){
       db.exec('BEGIN');
       try{
         const insert=db.prepare('INSERT OR IGNORE INTO events VALUES(?,?,?)');
-        const fresh=events.filter(e=>insert.run(JSON.stringify([e.symbol,e.at,e.tf??0]),e.at,JSON.stringify(e)).changes);
-        for(const m of messages(fresh,watch))db.prepare('INSERT INTO queue(at,title,message) VALUES(?,?,?)').run(end,m.title,m.message);
+        const fresh=events.filter(e=>insert.run(JSON.stringify([e.symbol,e.at,e.tf??0,e.wickAt,e.significant??false]),e.at,JSON.stringify(e)).changes);
+        const claim=db.prepare('INSERT OR IGNORE INTO phone_wicks VALUES(?,?)');
+        const selected=fresh.filter(eligible)
+          .sort((a,b)=>Number(!!b.major)-Number(!!a.major)||b.tf-a.tf)
+          .filter(e=>claim.run(e.symbol,e.wickAt).changes);
+        db.prepare('DELETE FROM phone_wicks WHERE wick<?').run(end-86400);
+        for(const m of messages(selected,watch))db.prepare('INSERT INTO queue(at,title,message) VALUES(?,?,?)').run(end,m.title,m.message);
         db.prepare('DELETE FROM events WHERE at<?').run(end-7*86400);
         db.exec('COMMIT');
+        return selected.length;
       }catch(e){db.exec('ROLLBACK');throw e}
     },
     async flush(end,send=phone){
@@ -168,7 +179,8 @@ export async function main(path='/var/lib/adaline-sweeps/sweeps.sqlite',once=fal
       }
       await Promise.all([run(),run(),run()]);
       log('1/5/15m',clock(end),'watch',roster.watch.size,'covered',scanned,'of',roster.symbols.length,'errors',errors,'events',events.length);
-      queue.record(events,roster.watch,end);
+      const selected=queue.record(events,roster.watch,end);
+      if(events.length)log('Qualified sweep alerts',selected,'of',events.length);
       await queue.flush(now());
     }catch(e){log('Alert cycle failed',e.message)}
   }
