@@ -14,11 +14,11 @@ export function majorSweepLows(bars:readonly Bar[], events:readonly Sweep[]) {
     levels=levels.filter(z=>b.low>=z.floor);
     if(i===bars.length-1)break;
     const hits=byTime.get(b.time)?.filter(h=>!h.high && h.price>b.low && h.price<=b.high);
-    if(hits && hits.some(h=>/swing L$/i.test(h.label)) && new Set(hits.map(h=>h.price)).size>=2){
+    const swings=hits?.filter(h=>/swing L$/i.test(h.label));
+    if(hits && swings?.length && new Set(hits.map(h=>h.price)).size>=2){
       const reclaim=Math.max(...hits.map(h=>h.price));
-      // Use the highest swept session low as the upper edge when available.
-      const sessions=hits.filter(h=>/^(PM|RTH|ON|AH) ?L$/i.test(h.label));
-      const top=sessions.length?Math.max(...sessions.map(h=>h.price)):reclaim;
+      // Anchor to the deepest swept swing wick. Other hits affect reclaim only.
+      const top=Math.min(...swings.map(h=>h.price));
       levels.push({time:b.time,floor:b.low,top,reclaim});
     }
     for(const z of levels)if(z.confirmedAt===undefined && b.close>z.reclaim)z.confirmedAt=b.time;
