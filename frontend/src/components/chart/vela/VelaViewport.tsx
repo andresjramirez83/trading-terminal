@@ -1,7 +1,7 @@
 import { sessionStamp } from "./SessionStamp";
 import { visibleSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
-import { protectionBoxes } from "./OriginalProtectedLow";
+import { protectionBoxes, sellerBaseHistory } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
 import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar, CrosshairInfo } from "../ChartTypes";
@@ -712,7 +712,9 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
      const bases=protectionBoxes(bars,timeframe);
      protectionItems=bases;
      const demandSweeps=new Set(latest.filter(item=>item.demandSweep).map(item=>item.t));
-     highItems=trackSellerZones(bars,timeframe,protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints,demandSweeps,majorLows,true));
+     const history=sellerBaseHistory(bars,timeframe);
+     const zones=protectedLegHighBoxes(bars,timeframe,history,true,swingPoints,demandSweeps,majorLows,true);
+     highItems=trackSellerZones(bars,timeframe,zones);
      protectionTail=tail;
    };
    const paint=()=>{

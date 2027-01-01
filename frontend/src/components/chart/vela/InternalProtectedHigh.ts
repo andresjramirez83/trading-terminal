@@ -4,7 +4,7 @@ type Zone = { t: number; p: number; p2: number; t2?: number; confirmedAt?: numbe
 
 // Native bars are in milliseconds. Ignore the forming candle, including
 // when confirming a pivot with its right-hand neighbor.
-export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void, demandSweeps?: ReadonlySet<number>, requireSweepCloseBefore = -Infinity) {
+export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void, demandSweeps?: ReadonlySet<number>, requireSweepCloseBefore = -Infinity, retainHistory=false) {
   const zones: Zone[] = [];
   let pending: Setup[] = [];
   for (let i = 2; i < bars.length - 1; i++) {
@@ -58,7 +58,7 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
       zones.push({ t, p, p2, confirmedAt:bar.time });
       // Consume the rebound peaks used by this zone, preserving independent setups.
       pending = pending.filter(s => s.high < lowerHigh || s.high > p2);
-      if (zones.length > 24) zones.shift();
+      if (!retainHistory && zones.length > 24) zones.shift();
     }
   }
   return zones.map(({ t, p, p2, t2, confirmedAt }) => ({
@@ -122,7 +122,7 @@ function failedSweeps(bars:readonly {high:number}[], last:number, refs:HighRefer
 
 // A bearish continuation does not require a buy-side sweep. Track the
 // trough between two peaks, then require a closed break below that wick.
-function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:Set<number>) {
+function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:Set<number>, retainHistory=false) {
   const zones: Zone[] = [];
   let prior: number | undefined;
   let trough: number | undefined;
@@ -153,7 +153,7 @@ function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:S
     if(pending && bar.close<pending.floor){
       const k=pending.peak;
       zones.push({t:bars[k].time,p:bars[k+1].high,p2:bars[k].high,confirmedAt:bar.time});
-      if(zones.length>24)zones.shift();
+      if(!retainHistory && zones.length>24)zones.shift();
       pending=undefined;
     }
   }
@@ -172,7 +172,7 @@ export function protectedLegHighBoxes(
 ) {
   const native = bases.filter(b => b.baseTf === tf)
     .sort((a, b) => a.t - b.t);
-  const major = native.filter(b => b.baseLayer === "PL").at(-1);
+  const major = includeSweepSetups ? undefined : native.filter(b => b.baseLayer === "PL").at(-1);
   const nativeStart=major?.t ?? native[0]?.t ?? Infinity;
   // A confirmed white low can start a leg before the first IPL. Preserve
   // the latest native PL reset and never let a later low qualify older highs.
@@ -220,8 +220,8 @@ export function protectedLegHighBoxes(
   const breaks: {origin:number;high:number;at:number}[] = [];
   const confirmed = internalHighBoxes(bars, tf, t => eligible(t) && !outerOrigins.has(t), (origin, high, at) => {
     breaks.push({origin, high, at});
-  }, demandSweeps, nativeStart);
-  const continuation = bearishContinuationHighs(bars,start,new Set([...baseTimes,...outerOrigins]));
+  }, demandSweeps, nativeStart, includeSweepSetups);
+  const continuation = bearishContinuationHighs(bars,start,new Set([...baseTimes,...outerOrigins]),includeSweepSetups);
   for(const {t,p,p2,t2,confirmedAt} of continuation){
     const existing=confirmed.findIndex(z=>z.t===t);
     const box={kind:"box" as const,t,p,p2,t2,confirmedAt,extend:t2===undefined,
@@ -287,12 +287,12 @@ export function protectedLegHighBoxes(
     // Do not turn a white low alone into provisional yellow boxes.
     if(peak.time<=nativeStart)continue;
     candidates.push({t: peak.time, p: right.high, p2: peak.high});
-    if (candidates.length > 24) candidates.shift();
+    if (!includeSweepSetups && candidates.length > 24) candidates.shift();
   }
   return [...candidates.map(({t, p, p2, t2, confirmedAt}) => ({
     kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
     color: "#facc15", fill: "#facc1514", confirmedAt, dashed: true, label: ""
-  })), ...outer.slice(-24).map(({t,p,p2,t2,confirmedAt}) => ({
+  })), ...outer.slice(includeSweepSetups?0:-24).map(({t,p,p2,t2,confirmedAt}) => ({
     kind:"box" as const, t,p,p2,t2, confirmedAt, extend:t2 === undefined,
     color:"#facc15", fill:"#facc152e", dashed:false,
     label:t2 === undefined ? tf+" PH "+p.toFixed(4)+"–"+p2.toFixed(4) : ""
@@ -341,25 +341,27 @@ export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly 
   const result:TrackedHigh[]=[];
   const indices=new Map(bars.map((b,i)=>[b.time,i]));
   for(const box of boxes){
-    if(!box.extend || box.t2!==undefined || box.confirmedAt===undefined)continue;
+    if(box.confirmedAt===undefined)continue;
     const origin=indices.get(box.t);
     if(origin===undefined || origin+2>=bars.length)continue;
     const formedAt=tf.toLowerCase()==="4h"?bars[origin+1].time:box.confirmedAt;
-    let tapAt:number|undefined, taken=false;
+    let tapAt:number|undefined, takenAt=box.t2;
     for(let i=origin+2;i<bars.length-1;i++){
       const b=bars[i];
-      if(b.high>box.p2){taken=true;break;}
+      if(b.high>box.p2){takenAt=b.time;break;}
       if(b.time>formedAt && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;
     }
-    if(!taken)result.push({...box,formedAt,tapAt,dashed:false,fill:"#facc152e",
-      label:tf+" Liquidity "+box.p2.toFixed(4)});
+    // Keep completed targets for replay, but never offer them again.
+    if(takenAt!==undefined && tapAt===undefined)continue;
+    result.push({...box,formedAt,tapAt,t2:takenAt,extend:takenAt===undefined,dashed:false,fill:"#facc152e",
+      label:tf+" Liquidity · Target "+box.p2.toFixed(4)});
   }
   return result;
 }
 
 export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
   return tracked.flatMap(z=>{
-    if(live && live.high>z.p2)return [];
+    if(z.t2!==undefined || (live && live.high>z.p2))return [];
     const tapAt=z.tapAt??(live && live.time>z.formedAt && live.high>=z.p && live.low<=z.p2 ? live.time : undefined);
     return tapAt===undefined?[]:[{...z,tapAt,t:tapAt,origin:z.t}];
   });
@@ -370,7 +372,7 @@ export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
 export function visibleSellerZones(tracked:readonly TrackedHigh[],tf:string,live?:Bar):TrackedHigh[]{
   const active=activeSellerZones(tracked,live);
   let newest:TrackedHigh|undefined;
-  for(const z of tracked)if(!newest || z.t>newest.t)newest=z;
+  for(const z of tracked)if(z.t2===undefined && (!newest || z.t>newest.t))newest=z;
   if(!newest || newest.tapAt!==undefined || (live && live.high>newest.p2))return active;
   const current=newest;
   if(active.some(z=>z.origin===current.t))return active;

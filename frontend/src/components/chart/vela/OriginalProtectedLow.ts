@@ -21,7 +21,7 @@ export function completedQuarters(bars:readonly Bar[]):Bar[] {
   return out;
 }
 
-export function originalProtectedLows(closed:readonly Bar[]){
+export function originalProtectedLows(closed:readonly Bar[], onConfirmed?:(zone:Zone)=>void){
   let pivot:number|undefined;
   let pivotHigh=-Infinity;
   let outer=-Infinity, inner=-Infinity;
@@ -46,7 +46,9 @@ export function originalProtectedLows(closed:readonly Bar[]){
     pending=pending.filter(z=>{
       if(b.close<z.floor)return false;
       if(b.high<=z.target || (!external && b.high<=inner))return true;
-      active.push({...z,layer:external?"PL":"IPL"});
+      const confirmed:Zone={...z,layer:external?"PL":"IPL"};
+      active.push(confirmed);
+      onConfirmed?.(confirmed);
       return false;
     });
     if(external){
@@ -98,3 +100,12 @@ export function protectionBoxes(bars:readonly Bar[],tf:string){
     r.p===n.p && r.p2===n.p2))];
 }
 
+
+
+// Seller zones can survive a break of the bullish base that preceded them.
+// Replay every confirmed base, without changing the visible protected lows.
+export function sellerBaseHistory(bars:readonly Bar[],tf:string){
+  const bases:{t:number;baseTf:string;baseLayer:Zone["layer"]}[]=[];
+  originalProtectedLows(bars.slice(0,-1),z=>bases.push({t:z.time,baseTf:tf,baseLayer:z.layer}));
+  return bases;
+}

@@ -426,7 +426,7 @@ test("POAS-style 4H IPH keeps the next wick when a later rebound reaches 3.60",(
 
 test("POAS 4H server replay checks the November 3.83 peak against its next wick",
  {skip:process.env.POAS_4H_REPLAY!=="1"},async()=>{
- const {protectionBoxes}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
+ const {protectionBoxes,sellerBaseHistory}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
  const r=await fetch("http://127.0.0.1:8000/bars?symbol=POAS&timeframe=4h&limit=5000&lookback=100d");
  assert.ok(r.ok);
  const rows=(await r.json()).bars.map(b=>({...b,time:b.time>1e11?b.time:b.time*1000}))
@@ -438,6 +438,12 @@ test("POAS 4H server replay checks the November 3.83 peak against its next wick"
  const bars=rows.slice(-1000).map(b=>({...b,time:b.time/1000}));
  const snap=buildCanonicalStructureSnapshot(bars);
  const swings=swingHighs(bars,snap.confirmedPoints,snap.asOfIndex,snap.breaks);
+ const tracked=trackSellerZones(rows,"4h",protectedLegHighBoxes(rows,"4h",sellerBaseHistory(rows,"4h"),true,swings,undefined,[],true));
+ const sweep=rows.find(b=>b.time>=Date.parse("2026-12-29") && Math.abs(b.high-2.48)<1e-6);
+ assert.ok(sweep,"Missing POAS 2.48 sweep in 4H data");
+ const hits=tracked.filter(z=>z.tapAt!==undefined && z.tapAt<sweep.time && z.t2===sweep.time);
+ console.table(hits.map(z=>({floor:z.p,target:z.p2,tap:new Date(z.tapAt).toISOString(),sweep:new Date(z.t2).toISOString()})));
+ assert.ok(hits.length,"No previously tapped wick was cleared by the 2.48 sweep. Inspect POAS 4H bars.");
  const boxes=protectedLegHighBoxes(rows,"4h",protectionBoxes(rows,"4h"),true,swings)
    .filter(z=>z.extend&&!z.dashed);
  for(const z of boxes){
@@ -497,4 +503,46 @@ test("POAS displays only the newest untouched band alongside tapped highs",()=>{
  }
  assert.deepEqual(show(2.49).map(z=>z.p2),[5.6]);
  assert.deepEqual(visibleSellerZones([older,{...zone,tapAt:50}],"4h").map(z=>z.p2),[2.48]);
+});
+
+test("older hidden 4H band becomes a target across a fresh PL, then stays swept on replay",()=>{
+ const bars=[2,3,2.5,4.77,3.32,2,2.4,2.1,2.48,1.95,1.4,3.45,3.1,4.77,4.8,3.4,3.5]
+   .map((high,i)=>({time:i*14400000,open:1.2,low:1,high,close:1.3}));
+ const bases=[0,5].map(i=>({t:bars[i].time,baseLayer:"PL",baseTf:"4h"}));
+ const read=n=>{
+   const rows=bars.slice(0,n);
+   const raw=protectedLegHighBoxes(rows,"4h",bases,true,[],undefined,[],true);
+   const records=trackSellerZones(rows,"4h",raw);
+   const shown=visibleSellerZones(records,"4h",rows.at(-1));
+   return {record:records.find(z=>z.p2===4.77),target:shown.find(z=>z.p2===4.77),shown};
+ };
+ assert.ok(read(11).record);
+ assert.equal(read(11).target,undefined);
+ assert.ok(read(11).shown.some(z=>z.p2===2.48&&z.dashed));
+ assert.equal(read(12).target.label,"4h Liquidity · Target 4.7700");
+ assert.equal(read(14).target.tapAt,bars[11].time);
+ assert.equal(read(15).target,undefined);
+ const {record,target}=read(17);
+ assert.equal(target,undefined);
+ assert.deepEqual([record.tapAt,record.t2],[bars[11].time,bars[14].time]);
+});
+
+test("seller history retains a confirmed base after the protected low disappears",async()=>{
+ const {sellerBaseHistory,protectionBoxes}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
+ const rows=[[.74,.66,.74],[.75,.7,.72],[.76,.71,.72],[.74,.7,.71],
+ [.73,.7,.72],[.7899,.71,.71],[.74,.675,.71],[.75,.71,.72],
+ [.8437,.6886,.8437],[.85,.66,.66],[.8,.64,.66]].map(([high,low,close],time)=>({time,high,low,close}));
+ assert.deepEqual(sellerBaseHistory(rows.slice(0,9),"4h"),[]);
+ assert.equal(protectionBoxes(rows,"4h").some(z=>z.t===6),false);
+ assert.ok(sellerBaseHistory(rows,"4h").some(z=>z.t===6));
+});
+
+test("more than 24 later pivots cannot evict an untouched sweep from tracking",()=>{
+ const highs=[2,3,2.5,4.77,3.32,2];
+ for(let k=0;k<35;k++)highs.push(3-k*.02,2);
+ highs.push(3.4,2);
+ const rows=highs.map((high,time)=>({time,high,low:1,open:1.1,close:1.2}));
+ const raw=protectedLegHighBoxes(rows,"4h",[{t:0,baseTf:"4h",baseLayer:"PL"}],true,[],undefined,[],true);
+ const targets=activeSellerZones(trackSellerZones(rows,"4h",raw));
+ assert.equal(targets.find(z=>z.p2===4.77)?.tapAt,rows.at(-2).time);
 });
