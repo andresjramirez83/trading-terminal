@@ -195,9 +195,9 @@ test("VIVK external 1.63 waits for its own bearish BOS and keeps the first confi
    {time:23*900000,open:.65,high:.85,low:.64,close:.79}];
  const points=[1,5,21].map(index=>({index,confirmationIndex:index+1,layer:"external",side:"high"}));
  const br={index:23,referenceIndex:0,price:.675,label:"BOS",side:"low",layer:"external"};
- function run(events,n=bars.length){
+ function run(events,n=bars.length,tf="15m"){
    const swings=swingHighs(bars.map(b=>({...b,time:b.time/1000})),points,n-2,events);
-   return protectedLegHighBoxes(bars.slice(0,n),"15m",[{t:-900000,baseTf:"15m",baseLayer:"PL"}],true,swings);
+   return protectedLegHighBoxes(bars.slice(0,n),tf,[{t:-900000,baseTf:tf,baseLayer:"PL"}],true,swings);
  }
  const outer=zones=>zones.find(z=>z.p2===1.63);
  assert.ok(run([]).some(z=>z.p2===1.19 && z.p===1.15));
@@ -208,6 +208,10 @@ test("VIVK external 1.63 waits for its own bearish BOS and keeps the first confi
  assert.equal(outer(run([br],24)),undefined);
  const zone=outer(run([br]));
  assert.deepEqual([zone.p,zone.p2,zone.dashed],[1.19,1.63,false]);
+ // The same structural confirmation on 4H uses the adjacent wick for geometry.
+ assert.equal(outer(run([],bars.length,"4h")),undefined);
+ const four=outer(run([br],bars.length,"4h"));
+ assert.deepEqual([four.p,four.p2,four.label],[bars[2].high,1.63,"4h PH 1.0200–1.6300"]);
 
  // A break of a shallower external level alone is insufficient.
  const shallow={...br,price:.72};
@@ -400,4 +404,48 @@ test("CPOP-style outside rebound keeps the broken lower high in history with wor
  assert.deepEqual(run(9),[]);
  assert.deepEqual(run(10).map(z=>[z.p,z.p2,z.extend]),[[4.0999,4.2,true]]);
  assert.deepEqual(run(12).map(z=>[z.p,z.p2,z.t2,z.label]),[[4.0999,4.2,bars[10].time,""]]);
+});
+
+test("POAS-style 4H IPH keeps the next wick when a later rebound reaches 3.60",()=>{
+ const bars=[
+   [2.7,2.9,2.6,2.85],[2.85,3.83,2.8,3.05],
+   [3.05,3.11,2.70,2.85],[2.85,2.95,2.50,2.65],
+   [2.65,3.00,2.6,2.95],[2.95,3.60,2.85,3.1],
+   [3.1,3.15,2.35,2.4],[2.4,3.84,2.3,3.5],[3.5,3.6,3.4,3.5]
+ ].map(([open,high,low,close],i)=>({time:i*14400000,open,high,low,close}));
+ const run=(tf,n)=>protectedLegHighBoxes(bars.slice(0,n),tf,[{t:0,baseTf:tf,baseLayer:"PL"}],true)
+   .find(z=>z.t===bars[1].time);
+ assert.equal(run("4h",7).dashed,true);
+ const z=run("4h",8);
+ assert.deepEqual([z.p,z.p2,z.label,z.extend],[bars[2].high,3.83,"4h IPH 3.1100–3.8300",true]);
+ assert.equal(run("1h",8).p,3.60);
+ assert.equal(run("4h",9).t2,bars[7].time);
+ bars[2].high=3.72;
+ assert.equal(run("4h",8).p,3.72);
+});
+
+test("POAS 4H server replay checks the November 3.83 peak against its next wick",
+ {skip:process.env.POAS_4H_REPLAY!=="1"},async()=>{
+ const {protectionBoxes}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
+ const r=await fetch("http://127.0.0.1:8000/bars?symbol=POAS&timeframe=4h&limit=5000&lookback=100d");
+ assert.ok(r.ok);
+ const rows=(await r.json()).bars.map(b=>({...b,time:b.time>1e11?b.time:b.time*1000}))
+   .filter(b=>b.time<Date.parse("2027-01-01T00:00:00-08:00")).sort((a,b)=>a.time-b.time);
+ const {registerHooks}=await import("node:module");
+ const hooks=registerHooks({resolve(s,c,next){return next(s.startsWith(".")&&!s.endsWith(".ts")?s+".ts":s,c)}});
+ const {buildCanonicalStructureSnapshot}=await import("../src/components/chart/studies/StructureStudy.ts");
+ hooks.deregister();
+ const bars=rows.slice(-1000).map(b=>({...b,time:b.time/1000}));
+ const snap=buildCanonicalStructureSnapshot(bars);
+ const swings=swingHighs(bars,snap.confirmedPoints,snap.asOfIndex,snap.breaks);
+ const boxes=protectedLegHighBoxes(rows,"4h",protectionBoxes(rows,"4h"),true,swings)
+   .filter(z=>z.extend&&!z.dashed);
+ for(const z of boxes){
+   const i=rows.findIndex(b=>b.time===z.t);
+   assert.ok(i>=0&&i+1<rows.length-1);
+   console.log("POAS 4H",new Date(z.t).toISOString(),z.label,"next wick",rows[i+1].high);
+   assert.deepEqual([z.p,z.p2],[rows[i+1].high,rows[i].high]);
+ }
+ assert.ok(boxes.some(z=>z.p2===3.83&&z.t>=Date.parse("2026-11-01")&&z.t<Date.parse("2026-12-02")),
+   "Missing November POAS 3.83 peak. Check 4H history coverage and session alignment.");
 });

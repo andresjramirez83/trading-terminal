@@ -51,7 +51,9 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
       const { t, lowerHigh, nextHigh, bodyTop, high: p2 } = winner;
       // If only the adjacent wick reached the top of the sweep body,
       // keep it instead of widening the box to a much lower rebound.
-      const p = lowerHigh < bodyTop && nextHigh >= bodyTop ? nextHigh : lowerHigh;
+      // On 4H a rebound confirms structure but never moves the adjacent wick.
+      const p = tf.toLowerCase() === "4h" || (lowerHigh < bodyTop && nextHigh >= bodyTop)
+        ? nextHigh : lowerHigh;
       onBreak?.(t, p2, bar.time);
       zones.push({ t, p, p2 });
       // Consume the rebound peaks used by this zone, preserving independent setups.
@@ -269,7 +271,7 @@ export function protectedLegHighBoxes(
         if (bar.time >= bosAt && bar.close < peak.low) closeAt ??= bar.time;
       }
       if (closeAt === undefined || (sweptAt !== undefined && sweptAt <= swing.confirmedAt)) continue;
-      outer.push({t:peak.time, p:anchor.high, p2:peak.high, t2:sweptAt});
+      outer.push({t:peak.time, p:tf.toLowerCase()==="4h" ? right.high : anchor.high, p2:peak.high, t2:sweptAt});
       continue;
     } else if (swings && peak.high > rangeHigh && !classified.has(peak.time)) {
       // Don't flash a box on a new range extreme awaiting classification.
