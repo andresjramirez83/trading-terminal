@@ -216,3 +216,30 @@ test("VIVK external 1.63 waits for its own bearish BOS and keeps the first confi
  bars[24].high=1.64;
  assert.equal(outer(run([shallow])),undefined); // swept before qualification
 });
+
+test("VIVK Dec 31 15m: the PMH close precedes the rebound and the 06:30 sweep ends its box",()=>{
+ // Server replay PT, Dec 30 18:00 range reference then Dec 31 03:30–06:45.
+ const start=Date.parse("2026-12-31T03:30:00-08:00");
+ const bars=[
+  [.8445,1.63,.6856,.77],
+  [.853,.8829,.8504,.8699],[.8699,.8811,.86,.8603],
+  [.8605,1.09,.8603,1.0699],[1.0603,1.10,.98,1],
+  [1,1.04,.97,.99],[.99,1.02,.95,.9623],[.9624,1.04,.9443,1.0298],
+  [1.0292,1.03,.9658,.9867],[.9867,1.07,.9766,1.0197],
+  [1.02,1.02,.98,.989],[.989,1.01,.9506,.9875],[.9877,.9949,.9525,.9682],
+  [.9688,1.27,.9525,1.06],[1.06,1.14,.89,1.09]
+ ].map(([open,high,low,close],i)=>({open,high,low,close,time:i?start+(i-1)*900000:start-38*900000}));
+ const swings=[false,true].map(external=>({external,time:bars[4].time,confirmedAt:bars[5].time}));
+ const markers=demandSweepMarkers(bars,13,[{layer:"internal",confirmationIndex:3,previousHigh:.968}]);
+ assert.deepEqual(markers.map(m=>m.index),[4]);
+ const marked=new Set(markers.map(m=>bars[m.index].time));
+ const show=(n,times=marked)=>protectedLegHighBoxes(bars.slice(0,n),"15m",
+   [{t:bars[0].time,baseTf:"15m",baseLayer:"PL"}],true,swings,times)
+   .filter(z=>z.t===bars[4].time && !z.dashed);
+ assert.deepEqual(show(11),[]);
+ assert.deepEqual(show(12).map(z=>[z.p,z.p2,z.extend]),[[1.07,1.10,true]]);
+ assert.deepEqual(show(15).map(z=>[z.p,z.p2,z.t2]),[[1.07,1.10,bars[13].time]]);
+ assert.deepEqual(show(15,new Set()),[]);
+ bars[6].close=.98;
+ assert.deepEqual(show(12),[]);
+});

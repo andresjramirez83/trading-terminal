@@ -700,7 +700,8 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      if(tail===undefined || protectionTail===tail)return;
      const bases=protectionBoxes(bars,timeframe);
      protectionItems=bases;
-     highItems=protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints);
+     const demandSweeps=new Set(latest.filter(item=>item.demandSweep).map(item=>item.t));
+     highItems=protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints,demandSweeps);
      protectionTail=tail;
    };
    const paint=()=>{

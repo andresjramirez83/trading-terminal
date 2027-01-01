@@ -1,10 +1,10 @@
 type Bar = { time: number; open: number; high: number; low: number; close: number };
-type Setup = { t: number; high: number; low?: number; lowerHigh?: number };
+type Setup = { t: number; high: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
 type Zone = { t: number; p: number; p2: number; t2?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
 // when confirming a pivot with its right-hand neighbor.
-export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void) {
+export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void, demandSweeps?: ReadonlySet<number>) {
   const zones: Zone[] = [];
   let pending: Setup[] = [];
   for (let i = 2; i < bars.length - 1; i++) {
@@ -22,7 +22,8 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
     // Keep the first pullback low fixed through subsequent inside swings.
     if (peak && eligible(pivot.time) &&
         !zones.some(z => z.t2 === undefined && pivot.high === z.p2)) {
-      pending.push({ t: pivot.time, high: pivot.high });
+      pending.push({ t: pivot.time, high: pivot.high,
+        sweepLow: demandSweeps?.has(pivot.time) ? pivot.low : undefined });
     }
     let winner: Setup | undefined;
     pending = pending.filter(s => {
@@ -30,13 +31,16 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
       // Track the highest confirmed rebound after the low until the close
       // breaks it. An early flat retest can be overtaken before that close.
       if (s.low === undefined) {
+        // A marked internal sweep can break before its rebound. Keep that
+        // completed close, then wait for a separate confirmed lower high.
+        if (s.sweepLow !== undefined && bar.close < s.sweepLow) s.brokeBeforeRebound = true;
         if (trough && pivot.time > s.t) s.low = pivot.low;
         return true;
       }
       if (failedHigh && pivot.high < s.high && pivot.high > (s.lowerHigh ?? -Infinity)) {
         s.lowerHigh = pivot.high;
       }
-      if (bar.close >= s.low) return true;
+      if (bar.close >= s.low && !(s.brokeBeforeRebound && s.lowerHigh !== undefined)) return true;
       if (s.lowerHigh === undefined) return false;
       if (!winner || s.high > winner.high) winner = s;
       return false;
@@ -90,6 +94,7 @@ type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
 // starts another leg but does not erase prior legs within the same PL.
 export function protectedLegHighBoxes(
   bars: readonly Bar[], tf: string, bases: readonly BullishBase[], includeCandidates = false, swings?: readonly SwingHigh[],
+  demandSweeps?: ReadonlySet<number>,
 ) {
   const native = bases.filter(b => b.baseTf === tf)
     .sort((a, b) => a.t - b.t);
@@ -119,7 +124,7 @@ export function protectedLegHighBoxes(
   const breaks: {origin:number;high:number;at:number}[] = [];
   const confirmed = internalHighBoxes(bars, tf, t => eligible(t) && !outerOrigins.has(t), (origin, high, at) => {
     breaks.push({origin, high, at});
-  });
+  }, demandSweeps);
   if (!includeCandidates) return confirmed;
 
   let rangeHigh = -Infinity;
