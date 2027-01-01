@@ -3071,6 +3071,7 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
         )}
 
         <MobileChartWorkspace
+          replay={marketDataMode === "replay"}
           symbol={symbol}
           currentPrice={chartState?.price ?? 0}
           studyVisibility={studyVisibility}

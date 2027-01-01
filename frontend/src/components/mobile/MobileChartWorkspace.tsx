@@ -39,6 +39,7 @@ export const MOBILE_WORKSPACE_EVENT = "trading-mobile-workspace";
 export type MobileWorkspaceId = "studies" | "trade" | "lists" | "news" | "coach" | "level2";
 
 type Props = {
+  replay: boolean;
   symbol: string;
   currentPrice: number;
   studyVisibility: StudyVisibility;
@@ -57,6 +58,7 @@ function LoadingCard() {
 // MOBILE_BOTTOM_TABS_PHASE17
 // MOBILE_STUDIES_PHASE20_FIXED
 export default function MobileChartWorkspace({
+  replay,
   symbol,
   currentPrice,
   studyVisibility,
@@ -164,7 +166,7 @@ export default function MobileChartWorkspace({
 
             {workspace === "news" && <NewsWorkspacePanel symbol={symbol} />}
 
-            {workspace === "coach" && <CoachWorkspacePanel symbol={symbol} />}
+            {workspace === "coach" && <CoachWorkspacePanel symbol={symbol} replay={replay} />}
 
             {workspace === "level2" && <Level2WorkspacePanel symbol={symbol} />}
 
