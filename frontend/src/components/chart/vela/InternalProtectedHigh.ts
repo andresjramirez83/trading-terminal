@@ -145,9 +145,20 @@ export function protectedLegHighBoxes(
       // Freeze the first internal high that confirmed its own break.
       const anchor = breaks.find(b => b.origin > peak.time && b.at <= bosAt && b.high < peak.high);
       if (!anchor) continue;
-      const swept = bars.slice(i, last + 1).find(b => b.high > peak.high);
-      if (swept && swept.time <= Math.max(bosAt,swing.confirmedAt)) continue;
-      outer.push({t:peak.time, p:anchor.high, p2:peak.high, t2:swept?.time});
+      // The external BOS can break a shallower level. Wait for a completed
+      // close strictly below the sweep candle's entire wick range.
+      let closeAt: number | undefined;
+      let sweptAt: number | undefined;
+      for (let j = i; j <= last; j++) {
+        const bar = bars[j];
+        if (bar.high > peak.high) {
+          sweptAt = bar.time;
+          break;
+        }
+        if (bar.time >= bosAt && bar.close < peak.low) closeAt ??= bar.time;
+      }
+      if (closeAt === undefined || (sweptAt !== undefined && sweptAt <= swing.confirmedAt)) continue;
+      outer.push({t:peak.time, p:anchor.high, p2:peak.high, t2:sweptAt});
       continue;
     } else if (swings && peak.high > rangeHigh && !classified.has(peak.time)) {
       // Don't flash a box on a new range extreme awaiting classification.

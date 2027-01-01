@@ -202,4 +202,17 @@ test("VIVK external 1.63 waits for its own bearish BOS and keeps the first confi
  assert.equal(outer(run([br],24)),undefined);
  const zone=outer(run([br]));
  assert.deepEqual([zone.p,zone.p2,zone.dashed],[1.19,1.63,false]);
+
+ // A break of a shallower external level alone is insufficient.
+ const shallow={...br,price:.72};
+ for(const close of [.70,.6856]){
+   bars[23].close=close; // wick .64 is already below .6856
+   assert.equal(outer(run([shallow])),undefined);
+ }
+ bars[24].close=.6855;
+ assert.equal(outer(run([shallow])),undefined); // still live
+ bars.push({...bars[24],time:24*900000});
+ assert.equal(outer(run([shallow])).p,1.19);
+ bars[24].high=1.64;
+ assert.equal(outer(run([shallow])),undefined); // swept before qualification
 });
