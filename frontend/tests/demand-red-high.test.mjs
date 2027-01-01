@@ -458,6 +458,16 @@ test('CPOP 5m second leg clears 3.90 and retains both overlapping bases in the s
     return {time:cpop[0].time-(80-i)*300,open,close:price,high:Math.max(open,price)+random()*.04,
       low:Math.min(open,price)-random()*.04,volume:3000}
   })
+  const {demandSnapshot}=await import('../scripts/demand-watch.mjs')
+  const stories=cpop.map((_,i)=>demandSnapshot([...warm,...cpop.slice(0,i+1)].map(b=>({...b,time:b.time*1000})),'5m').idea)
+  assert.equal(stories[4]?.top,2.45)
+  assert.equal(stories[4]?.watch,true)
+  assert.equal(stories[4]?.touched,null)
+  assert.equal(stories[7]?.touched,cpop[7].time*1000)
+  assert.equal(stories[10]?.top,2.8)
+  assert.equal(stories[10]?.second,true)
+  assert.equal(stories[10]?.watch,true)
+  assert.equal(stories[10]?.asOf,Date.parse('2026-12-31T08:30:00-08:00'))
   const run=rows=>demandWatch([...warm,...rows].map(b=>({...b,time:b.time*1000})),'5m')
     .filter(z=>[2.45,2.80,4.10].includes(z.top)).map(z=>[z.bottom,z.top,z.confirmed])
   const first=[2.34,2.45,(cpop[4].time+300)*1000]
@@ -508,4 +518,18 @@ test('CPOP keeps the original range and tracks each visit depth independently',(
   ])
   assert.deepEqual(show(11).map(d=>d.label),['DEMAND · 19% MITIGATED','DEMAND · 8% MITIGATED'])
   assert.ok(show(11).every(d=>d.zone.active && d.zone.touchCount===1))
+})
+
+test('secondary opportunity requires a failed band, sweep and separate retest',async()=>{
+  const hook=registerHooks({resolve(s,c,next){return next(s.startsWith('.')&&!s.endsWith('.ts')?s+'.ts':s,c)}})
+  const {reclaimedBase}=await import('../src/components/chart/vela/DemandStory.ts')
+  hook.deregister()
+  const zone={top:12,bottom:11,confirmationIndex:0}
+  const rows=[13,10,13,12.5,10].map((close,i)=>({time:i+1,close,low:i===3?11.5:close,high:close}))
+  const check=n=>reclaimedBase(rows.slice(0,n),[zone],9,3000,15)
+  assert.equal(check(2),undefined)
+  assert.equal(check(3).test,-1)
+  assert.equal(check(4).held,true)
+  assert.equal(check(5),undefined)
+  assert.equal(reclaimedBase(rows.slice(0,4),[zone],9,2000,15),undefined)
 })

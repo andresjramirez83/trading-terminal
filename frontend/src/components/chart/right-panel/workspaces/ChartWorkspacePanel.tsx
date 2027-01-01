@@ -1,16 +1,12 @@
 import CollapsibleCard from "./CollapsibleCard";
-import DecisionEngineWidget from "../widgets/DecisionEngineWidget";
-import MarketStoryWidget from "../widgets/MarketStoryWidget";
 import MarketObjectsWidget from "../widgets/MarketObjectsWidget";
 import LiquidityWidget from "../widgets/LiquidityWidget";
-import TradeReadinessWidget from "../widgets/TradeReadinessWidget";
 import PerformanceIndicatorsWidget from "../widgets/PerformanceIndicatorsWidget";
 import StructureWidget from "../widgets/StructureWidget";
 import MomentumWidget from "../widgets/MomentumWidget";
 import CompressionWidget from "../widgets/CompressionWidget";
 import TrendStrengthWidget from "../widgets/TrendStrengthWidget";
 import BalanceWidget from "../widgets/BalanceWidget";
-import EntryQualityWidget from "../widgets/EntryQualityWidget";
 import RiskWidget from "../widgets/RiskWidget";
 import VWAPWidget from "../widgets/VWAPWidget";
 import KeyStatsWidget from "../widgets/KeyStatsWidget";
@@ -25,18 +21,15 @@ export default function ChartWorkspacePanel() {
       }}
     >
       {/* ==========================================================
-          Decision Engine
+          Supporting studies
       ========================================================== */}
 
-      <CollapsibleCard workspace="chart" id="DecisionEngineWidget" title="Decision Engine"><DecisionEngineWidget /></CollapsibleCard>
 
-      <CollapsibleCard workspace="chart" id="MarketStoryWidget" title="Market Story"><MarketStoryWidget /></CollapsibleCard>
 
       <CollapsibleCard workspace="chart" id="MarketObjectsWidget" title="Market Objects"><MarketObjectsWidget /></CollapsibleCard>
 
       <CollapsibleCard workspace="chart" id="LiquidityWidget" title="Liquidity"><LiquidityWidget /></CollapsibleCard>
 
-      <CollapsibleCard workspace="chart" id="TradeReadinessWidget" title="Trade Readiness"><TradeReadinessWidget /></CollapsibleCard>
 
       <CollapsibleCard workspace="chart" id="PerformanceIndicatorsWidget" title="Performance Indicators"><PerformanceIndicatorsWidget /></CollapsibleCard>
 
@@ -58,7 +51,6 @@ export default function ChartWorkspacePanel() {
           Trade Analysis
       ========================================================== */}
 
-      <CollapsibleCard workspace="chart" id="EntryQualityWidget" title="Entry Quality"><EntryQualityWidget /></CollapsibleCard>
 
       <CollapsibleCard workspace="chart" id="RiskWidget" title="Risk"><RiskWidget /></CollapsibleCard>
 

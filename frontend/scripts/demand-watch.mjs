@@ -8,6 +8,7 @@ const hooks=registerHooks({resolve(name,ctx,next){
 const {buildCanonicalStructureSnapshot}=await import('../src/components/chart/studies/StructureStudy.ts');
 const {chartDemandZones}=await import('../src/components/chart/DemandZoneEngine.ts');
 const {protectionBoxes}=await import('../src/components/chart/vela/OriginalProtectedLow.ts');
+const {MarketNarrativeEngine}=await import('../src/trading/narrative/MarketNarrativeEngine.ts');
 hooks.deregister();
 
 const periods={'1m':60,'5m':300,'15m':900,'1h':3600};
@@ -38,8 +39,10 @@ export function demandSnapshot(rows,tf='5m'){
   const bars=history.slice(-1000);
   const snapshot=buildCanonicalStructureSnapshot(bars);
   const change=bullishChange(bars,snapshot,tf);
-  if(!bases.length)return {zones:[],change};
-  const zones=chartDemandZones(bars,snapshot,Math.min(...bases.map(b=>b.t)))
+  const radar=tf==='5m'?discovery(bars,snapshot):undefined;
+  if(!bases.length)return {zones:[],change,radar};
+  const displayed=chartDemandZones(bars,snapshot,Math.min(...bases.map(b=>b.t)));
+  const zones=displayed
     .filter(({zone:z})=>z.active&&z.confirmationIndex<=snapshot.asOfIndex&&z.top>z.bottom)
     .map(({zone:z})=>{
       const confirmed=(bars[z.confirmationIndex].time+seconds)*1000;
@@ -48,11 +51,31 @@ export function demandSnapshot(rows,tf='5m'){
         bottom:z.bottom,top:z.top,layer:z.layer,active:true,confirmed,
         touch:touched?last.time*1000:null,change:change&&change.at>confirmed?change:null};
     });
-  return {zones,change};
+  let idea;
+  try { idea=MarketNarrativeEngine.reviewDemand(bars,tf,snapshot,displayed.map(d=>d.zone)); }
+  catch(err){ console.error("Demand story unavailable",String(err)); }
+  return {zones,change,idea,radar};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const batch=JSON.parse(readFileSync(0,'utf8'));
   const calculate=process.argv[3]==='--signals'?demandSnapshot:demandWatch;
   process.stdout.write(JSON.stringify(Object.fromEntries(
     Object.entries(batch).map(([symbol,rows])=>[symbol,calculate(rows,process.argv[2])]))));
+}
+
+function discovery(bars,snap){
+  const n=snap.asOfIndex;
+  if(n<1)return;
+  const b=bars[n];
+  const prior=bars.slice(Math.max(0,n-20),n);
+  const low=snap.confirmedPoints.filter(p=>p.side==='low'&&p.layer!=='internal'&&p.confirmationIndex<n)
+    .sort((a,b)=>b.index-a.index)[0];
+  const reasons=[];
+  if(low && b.low<low.wickPrice && b.close>low.wickPrice &&
+    bars.slice(low.index+1,n).every(x=>x.low>=low.wickPrice))reasons.push('Swing low swept and reclaimed');
+  if(prior.length===20){
+    if(b.high>Math.max(...prior.map(x=>x.high)))reasons.push('New 20-bar high');
+    if(b.volume>3*prior.reduce((s,x)=>s+x.volume,0)/20)reasons.push('Volume above 3× average');
+  }
+  return {asOf:(b.time+300)*1000,price:b.close,reasons};
 }

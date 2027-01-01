@@ -31,7 +31,14 @@ const DecisionCenterProvider = lazy(() =>
   })),
 );
 
+import {IdeaList, StoryCard} from "./DemandIdeas";
+import type {NamedStory} from "./vela/DemandStory";
 type Props = {
+  idea?:NamedStory;
+  showStory:boolean;
+  toggleStory:()=>void;
+  replay:boolean;
+  openIdea:(symbol:string,tf:string)=>void;
   symbol: string;
   collapsed: boolean;
   onToggleCollapsed: () => void;
@@ -68,6 +75,7 @@ function WorkspaceLoading() {
 }
 
 export default function RightInfoPanel({
+  idea,showStory,toggleStory,replay,openIdea,
   symbol,
   collapsed,
   onToggleCollapsed,
@@ -325,6 +333,8 @@ export default function RightInfoPanel({
           padding: 10,
         }}
       >
+        {workspace==="watchlists" && !replay && <IdeaList open={(sym,tf)=>{openIdea(sym,tf);setWorkspace("chart");}}/>}
+        {workspace==="chart" && <StoryCard idea={idea} show={showStory} toggle={toggleStory} replay={replay}/>}
         <Suspense fallback={<WorkspaceLoading />}>
           {workspace === "chart" && (
             <DecisionCenterProvider chartState={chartState}>
@@ -343,7 +353,7 @@ export default function RightInfoPanel({
 
           {workspace === "news" && <NewsWorkspacePanel symbol={symbol} />}
 
-          {workspace === "coach" && <div style={{ zoom: coachZoom }}><CoachWorkspacePanel symbol={symbol} /></div>}
+          {workspace === "coach" && <div style={{ zoom: coachZoom }}><CoachWorkspacePanel symbol={symbol} replay={replay} /></div>}
 
           {workspace === "level2" && <Level2WorkspacePanel symbol={symbol} />}
         </Suspense>

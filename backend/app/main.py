@@ -53,6 +53,7 @@ from app.services.alpaca_ws import AlpacaWSManager, alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
 from app.services.demand_relay import DemandRelay
+from app.services import demand_ideas
 from app.services.demand_watch import (
     FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
 )
@@ -3584,6 +3585,23 @@ async def _refresh_demand_zone_cache(symbols, tf):
     changes = {symbol: snapshot["change"] for symbol, snapshot in data.items() if snapshot["change"]}
     # Publish the entire interval together. A failed calculation cannot erase another frame.
     demand_frames[tf].update(zones=zones, changes=changes, refresh=now, symbols=tuple(symbols), error=None)
+    try:
+        from app.services.csma_alert_gate import levels_for
+        selected = sorted((s for s, d in data.items() if (d.get("idea") or {}).get("watch")),
+                          key=lambda s: (-data[s]["idea"]["priority"], data[s]["idea"]["distance"], s))[:5]
+        if tf == "5m":
+            selected += sorted((s for s,d in data.items() if d.get("radar") and s not in selected),
+                               key=lambda s: -len(data[s]["radar"]["reasons"]))[:5]
+        levels = {}
+        if selected:
+            try:
+                values = await asyncio.wait_for(asyncio.gather(*(levels_for(market, s, now) for s in selected)), 3)
+                levels = dict(zip(selected, values))
+            except asyncio.TimeoutError:
+                pass
+        await asyncio.to_thread(demand_ideas.publish, APP_STATE_DIR, tf, data, time.time(), levels)
+    except Exception as exc:
+        print(f"[demand-ideas] {tf} unavailable: {type(exc).__name__}")
     print(f"[demand-zone-alert] {tf} refreshed symbols={len(symbols)} "
           f"active_zones={sum(map(len, zones.values()))}", flush=True)
 
@@ -4743,6 +4761,16 @@ def toggle_user_watchlist_symbol(watchlist_id: str, payload: dict = Body(default
         state["updatedAt"] = updated_at
         _write_alpaca_state_unlocked(state)
         return _user_watchlist_response(state)
+
+
+@app.get("/demand-ideas/history")
+def demand_idea_history(symbol: str):
+    return demand_ideas.history(APP_STATE_DIR, symbol)
+
+
+@app.get("/demand-ideas")
+def demand_idea_list():
+    return demand_ideas.shortlist(APP_STATE_DIR, DEMAND_FRAMES)
 
 
 @app.get("/health")

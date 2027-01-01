@@ -1,0 +1,154 @@
+import { equalLiquidity } from "./EqualLiquidity";
+import { protectedLegHighBoxes, swingHighs } from "./InternalProtectedHigh";
+import { protectionBoxes } from "./OriginalProtectedLow";
+import type { CleanBar } from "../ChartTypes";
+import type { AutomaticDemandZone } from "../DemandZoneEngine";
+import type { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
+
+type Structure=ReturnType<typeof buildCanonicalStructureSnapshot>;
+type Zone=Pick<AutomaticDemandZone,"active"|"top"|"bottom"|"originIndex"|"confirmationIndex"|"previousHigh">;
+type Mark={time:number;price:number;label:string;above:boolean};
+export type Story=NonNullable<ReturnType<typeof demandStory>>;
+export type NamedStory=Story & {symbol:string; tape?:string; headline?:string; csma?:string; observed?:number};
+const periods:Record<string,number>={"1m":60,"5m":300,"15m":900,"1h":3600};
+
+// Read only closed candles. Build the overhead map as it stood before
+// the first visit, so a later high cannot be backfilled as a target.
+export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Zone[]){
+  const n=snap.asOfIndex;
+  if(n<2 || !periods[tf])return;
+  const bars=input.slice(0,n+1);
+  const ms=(i:number)=>Number(bars[i].time)*1000;
+  const price=bars[n].close;
+  const events=snap.breaks.filter(b=>b.index<=n && b.referenceIndex<b.index &&
+    !snap.lines.some(l=>l.id===b.id && l.pending) && /(BOS|CHoCH)$/.test(b.label) &&
+    (b.side==="high"?bars[b.index].close>b.price:bars[b.index].close<b.price))
+    .sort((a,b)=>a.index-b.index);
+  const candidates=zones.filter(z=>z.active && z.confirmationIndex<=n && z.top>z.bottom &&
+    bars[z.confirmationIndex].close>z.previousHigh).map(z=>{
+    const c=z.confirmationIndex;
+    let touch=-1;
+    for(let i=c+1;i<=n;i++){
+      if(bars[i].close<z.bottom)return;
+      if(touch<0 && bars[i].low<=z.top && bars[i].high>=z.bottom)touch=i;
+    }
+    // A distinct second base requires a visit to the earlier zone and
+    // a completed close above the entire first push.
+    const parent=zones.filter(a=>a.confirmationIndex<z.originIndex && a.top<z.top)
+      .sort((a,b)=>b.confirmationIndex-a.confirmationIndex).find(a=>{
+        let peak=bars[a.confirmationIndex].high, visited=false;
+        for(let i=a.confirmationIndex+1;i<c;i++){
+          if(bars[i].close<a.bottom)return false;
+          if(bars[i].low<=a.top && bars[i].high>=a.bottom)visited=true;
+          if(!visited)peak=Math.max(peak,bars[i].high);
+        }
+        return visited && bars[c].close>peak;
+      });
+    const distance=Math.max(0,price/z.top-1);
+    const rank=c===n?12:touch===n?11:touch<0?(distance<=.10?8:parent?5:2):
+      n-touch<=12?4:0;
+    return {z,c,touch,parent,distance,rank};
+  }).filter(v=>v!==undefined).sort((a,b)=>b.rank-a.rank||b.c-a.c);
+  const choice=candidates[0];
+  if(!choice)return;
+  const {z,c,touch,parent,distance}=choice;
+  const cutoff=touch<0?n:touch-1;
+  const native=bars.slice(0,cutoff+1).map((b,i)=>({...b,time:ms(i)}));
+  if(!native.length)return;
+  const tail=native[native.length-1];
+  native.push({...tail,time:tail.time+periods[tf]*1000});
+  const bases=protectionBoxes(native,tf);
+  const swings=swingHighs(bars,snap.confirmedPoints,cutoff,events);
+  const highs=protectedLegHighBoxes(native,tf,bases,false,swings)
+    .filter(h=>h.extend && h.t>=ms(c) && h.p2>Math.max(z.top,tail.close))
+    .sort((a,b)=>a.p2-b.p2);
+  const targets=highs.filter((h,i)=>!i||h.p2!==highs[i-1].p2).slice(0,2).map(h=>{
+    const hit=bars.findIndex((b,i)=>i>cutoff && b.high>h.p2);
+    return {low:h.p,high:h.p2,origin:h.t,hit:hit<0?null:ms(hit)};
+  });
+  const equal=equalLiquidity(native.slice(0,-1)).filter(p=>p.high&&!p.taken&&p.first>=ms(c)&&p.level>z.top)
+    .sort((a,b)=>a.level-b.level).slice(0,3).map(p=>({
+      level:p.level, time:p.last, inside:highs.some(h=>p.level>=h.p&&p.level<=h.p2),
+      swept:bars.some((b,i)=>i>cutoff&&b.high>p.level)
+    }));
+  const marks:Mark[]=[];
+  for(const p of equal)if(!p.swept)marks.push({time:p.time,price:p.level,label:"Equal highs",above:true});
+  function mark(i:number,label:string,above:boolean){
+    marks.push({time:ms(i),price:above?bars[i].high:bars[i].low,label,above});
+  }
+  if(parent)mark(parent.originIndex,"First demand",false);
+  mark(z.originIndex,parent?"Second demand":"Demand base",false);
+  mark(c,"New high",true);
+  const up=events.filter(e=>e.side==="high"&&e.index>=c&&e.index<=cutoff&&e.label.endsWith("BOS"));
+  const down=events.find(d=>d.side==="low"&&d.index>c&&d.index<=cutoff&&
+    up.some(u=>u.index<d.index && d.referenceIndex>=u.referenceIndex));
+  const induced=up.filter(u=>u.index<(down?.index??Infinity)).at(-1);
+  if(induced)mark(induced.index,"Bullish BOS",true);
+  if(down)mark(down.index,down.label+" ↓ · Buyer trap?",false);
+  // Only call a retest defended if a confirmed lower high existed at
+  // the break, then a later bar tested it and closed below the band.
+  let defended=-1;
+  if(down && highs.length){
+    const prefix=native.slice(0,down.index+2);
+    const known=protectedLegHighBoxes(prefix,tf,protectionBoxes(prefix,tf),false,
+      swingHighs(bars,snap.confirmedPoints,down.index,events));
+    for(const h of highs){
+      if(!known.some(k=>k.extend&&k.t===h.t&&k.p2===h.p2&&k.p===h.p))continue;
+      defended=bars.findIndex((b,i)=>i>down.index && i<=cutoff && b.high>=h.p && b.high<=h.p2 && b.close<h.p);
+      if(defended>=0){mark(defended,"Seller zone held",true);break;}
+    }
+  }
+  if(touch>=0)mark(touch,"Demand test",false);
+  const reaction=touch>=0?events.find(e=>e.side==="high"&&e.index>touch):undefined;
+  if(reaction)mark(reaction.index,reaction.label+" ↑",false);
+  targets.forEach((t,i)=>{
+    marks.push({time:t.origin,price:t.high,label:"T"+(i+1)+" "+t.high,above:true});
+    if(t.hit)marks.push({time:t.hit,price:t.high,label:"T"+(i+1)+" swept",above:true});
+  });
+  const next=targets.find(t=>!t.hit);
+  const sweep=targets[0]?.hit;
+  const continuation=sweep && next ? reclaimedBase(bars,zones,z.top,sweep,next.high) : undefined;
+  if(continuation){
+    mark(continuation.failed,"Demand failed",false);
+    mark(continuation.reclaim,"Reclaimed",true);
+    if(continuation.test>=0)mark(continuation.test,"Reclaim test",false);
+  }
+  const stage=continuation?(continuation.test<0?"Watch reclaimed demand":continuation.held?"Reclaim held":"Reclaim tested"):touch<0?(distance<=.10?"Near demand":"Wait for demand"):
+    targets.length&&!next?"Targets swept":targets[0]?.hit?"First sweep":
+    reaction?"Bullish break":"Demand tested";
+  const guide=continuation?(continuation.held?"Monitor the remaining protected high.":"Wait for a separate pullback and a close above the reclaimed band."):touch<0?"Watch for a return to demand. A direct retest needs no trap.":
+    stage==="Targets swept"?"Earlier targets consumed. Wait for new structure.":
+    stage==="First sweep"?"Watch the pullback. A wick alone does not confirm continuation.":
+    reaction?"Check whether the broken level holds on a retest.":"Wait for a bullish close through structure.";
+  return {tf,equal,continuation,origin:ms(z.originIndex),confirmed:ms(c)+periods[tf]*1000,
+    touched:touch<0?null:ms(touch),asOf:ms(n)+periods[tf]*1000,price,stage,guide,top:z.top,bottom:z.bottom,
+    second:!!parent,buyerTrap:!!down,defended:defended>=0,targets,marks,
+    resolved:stage==="Targets swept",
+    watch:continuation!==undefined || (touch<0?distance<=.10||n-c<=2:n-touch<=12 && stage!=="Targets swept"),
+    priority:(continuation?12:0)+rankStory(stage,!!parent,!!down,defended>=0,!!next),distance};
+}
+function rankStory(stage:string,second:boolean,trap:boolean,defended:boolean,target:boolean){
+  return (stage==="Near demand"?8:stage==="Wait for demand"?0:4)+
+    Number(second)*2+Number(trap)+Number(defended)+Number(target);
+}
+
+// Only an already failed overhead band qualifies. Never infer intrabar
+// event order from the sweep candle or count a reclaim as its own retest.
+export function reclaimedBase(bars:CleanBar[],zones:Zone[],floor:number,sweep:number,target:number){
+  const k=bars.findIndex(b=>Number(b.time)*1000===sweep);
+  if(k<1)return;
+  for(const z of [...zones].sort((a,b)=>b.confirmationIndex-a.confirmationIndex)){
+    if(z.top<=floor||z.top>=target||z.confirmationIndex>=k)continue;
+    let failed=-1,reclaim=-1,test=-1;
+    for(let i=z.confirmationIndex+1;i<bars.length;i++){
+      const b=bars[i];
+      if(b.close<z.bottom){failed=i;reclaim=test=-1;continue;}
+      if(failed<0||failed>=k)continue;
+      if(reclaim<0 && b.close>z.top){reclaim=i;continue;}
+      if(reclaim>=0 && i>k && b.low<=z.top && b.high>=z.bottom)test=i;
+    }
+    if(reclaim<0||failed>=k)continue;
+    if(reclaim<k && bars[k].close<=z.top)continue;
+    return {top:z.top,bottom:z.bottom,failed,reclaim,test,held:test>=0&&bars.at(-1)!.close>z.top};
+  }
+}

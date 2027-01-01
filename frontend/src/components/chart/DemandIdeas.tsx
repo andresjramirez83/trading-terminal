@@ -1,0 +1,121 @@
+import {useEffect,useState} from "react";
+import {API_BASE} from "../../services/api";
+import type {NamedStory} from "./vela/DemandStory";
+
+const price=(n:number)=>"$"+Number(n.toFixed(4));
+const clock=(time:number)=>new Date(time).toLocaleString("en-US",{timeZone:"America/Los_Angeles",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})+" PT";
+const card={marginBottom:10,padding:12,background:"#101d25",color:"#dce6ef",border:"1px solid #304956",borderRadius:9,fontSize:12,lineHeight:1.55};
+
+export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
+  const [data,setData]=useState<{ready:string[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
+  const [error,setError]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer=0;
+    async function refresh(){
+      try{
+        const r=await fetch(API_BASE+"/demand-ideas",{cache:"no-store",signal:controller.signal});
+        if(!r.ok)throw Error();
+        const payload=await r.json();
+        if(!Array.isArray(payload.ideas)||!Array.isArray(payload.ready))throw Error();
+        setData(payload);setError(false);
+      }catch{if(!controller.signal.aborted)setError(true);}
+      finally{if(!controller.signal.aborted)timer=window.setTimeout(refresh,15000);}
+    }
+    void refresh();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[]);
+  return <section style={card}>
+    <strong>AI Trade Ideas</strong>
+    <div style={{color:"#a6bccc"}}>{error?"Scanner unavailable":!data?"Checking scanner…":!data.ready.length?"Waiting for a fresh scan":data.ready.join(" · ")}</div>
+    {!error && data && data.ready.length>0 && !data.ideas.length && <div>No recent qualifying setups.</div>}
+    {!error && data?.ideas.map(i=><button type="button" key={i.symbol} onClick={()=>open(i.symbol,i.tf)}
+      style={{display:"block",width:"100%",textAlign:"left",padding:"8px 0",border:0,borderTop:"1px solid #304956",background:"transparent",color:"#e2edf5",cursor:"pointer"}}>
+      <b>{i.symbol} · {i.tf}</b> <span style={{color:"#59e2bf"}}>{i.stage}</span>
+      <div>{price((i.continuation??i).bottom)}–{price((i.continuation??i).top)} · {i.continuation?"Reclaimed":i.second?"Second base":"Demand"}</div>
+      {i.headline&&<div>{i.headline}</div>}
+      {i.tape&&<small>{i.tape} · </small>}
+      <small>{clock(i.asOf)} · Open chart →</small>
+    </button>)}
+    {!error&&!!data?.radar?.length&&<details><summary>Radar · awaiting demand</summary>
+      {data.radar.map(r=><button type="button" key={r.symbol} onClick={()=>open(r.symbol,"5m")}
+        style={{display:"block",textAlign:"left",padding:7,color:"#bbd6e9",background:"transparent",border:0,cursor:"pointer"}}>
+        <b>{r.symbol}</b> · {clock(r.asOf)}<br/>{r.reasons.join(" · ")}
+      </button>)}
+    </details>}
+  </section>;
+}
+
+export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boolean;toggle:()=>void;replay:boolean}){
+  const [saved,setSaved]=useState<NamedStory>();
+  const sym=idea?.symbol,tf=idea?.tf,at=idea?.asOf;
+  useEffect(()=>{
+    if(!sym||replay)return;
+    const c=new AbortController();
+    const refresh=()=>fetch(API_BASE+"/demand-ideas/history?symbol="+encodeURIComponent(sym),{signal:c.signal,cache:"no-store"})
+      .then(r=>r.json()).then((rows:NamedStory[])=>setSaved(rows.find(x=>x.tf===tf&&x.asOf===at))).catch(()=>{});
+    void refresh();
+    const retry=window.setTimeout(refresh,25000);
+    return ()=>{c.abort();window.clearTimeout(retry);};
+  },[sym,tf,at,replay]);
+  const context=!replay&&saved&&saved.symbol===sym&&saved.tf===tf&&saved.asOf===at&&saved.origin===idea?.origin?saved:undefined;
+  return <section style={card}>
+    <label style={{display:"flex",justifyContent:"space-between"}}><strong>Adaline · Trade idea{replay?" · Replay":""}</strong>
+      <span><input type="checkbox" checked={show} onChange={toggle}/> Mark chart</span></label>
+    {!idea?<div>Waiting for confirmed demand. Available on 1m, 5m, 15m or 1h.</div>:<>
+      <div style={{color:"#a6bccc"}}>{idea.symbol} · {idea.tf} · {clock(idea.asOf)}</div>
+      <div style={{fontSize:15,color:"#59e2bf",marginTop:7}}>{idea.stage} · {price(idea.price)}</div>
+      {context?.headline&&<p>Recent news · {context.headline}</p>}
+      {context?.csma&&<div>{context.csma}</div>}
+      <div>{context?.tape?"Last five minutes · "+context.tape:"No verified tape warning available"}</div>
+      <b>{price(idea.bottom)}–{price(idea.top)}</b>
+      <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A closed break confirmed this demand base."}
+      {idea.buyerTrap?" A downside break followed bullish BOS. Buyers may be trapped.":""}
+      {idea.defended?" A retest of the protected high closed below the zone.":""}</p>
+      {idea.equal.map(p=><div key={p.time}>Equal highs · {price(p.level)} {p.inside?"inside protected zone":""} · {p.swept?"swept":"open"}</div>)}
+      {idea.continuation&&<p>Secondary watch · {price(idea.continuation.bottom)}–{price(idea.continuation.top)}. A close below this band cancels the reclaim.</p>}
+      {idea.targets.map((t,i)=><div key={t.origin} style={{color:t.hit?"#a6bccc":"#ffda77"}}>
+        T{i+1} · {price(t.low)}–{price(t.high)} · {t.hit?"Swept":"Overhead"}
+      </div>)}
+      {!idea.targets.length && <div>No confirmed overhead target yet.</div>}
+      <p style={{marginBottom:4}}><b>Watch next</b> · {idea.guide}</p>
+      <div style={{color:"#ffaaa7"}}>Demand fails on a {idea.tf} close below {price(idea.bottom)}.</div>
+      <small>Closed candles · Levels for review only</small>
+    </>}
+  </section>;
+}
+
+export function IdeaReview({symbol,trades}:{symbol:string;trades:readonly {symbol:string;entryTimestamp?:string;entry:number}[]}){
+  const [rows,setRows]=useState<NamedStory[]>();
+  const [error,setError]=useState(false);
+  useEffect(()=>{
+    const c=new AbortController();
+    fetch(API_BASE+"/demand-ideas/history?symbol="+encodeURIComponent(symbol),{signal:c.signal,cache:"no-store"})
+      .then(async r=>{if(!r.ok)throw Error();const data=await r.json();if(!Array.isArray(data))throw Error();setRows(data);})
+      .catch(()=>{if(!c.signal.aborted)setError(true);});
+    return ()=>c.abort();
+  },[symbol]);
+  const seen=new Set<string>();
+  return <details style={card}>
+    <summary>Adaline review · {symbol}</summary>
+    <p>First recorded observations by setup and stage. Unmatched ideas may include open trades or incomplete journal data.</p>
+    {error?"History unavailable":!rows?"Loading…":!rows.length?"No recorded ideas yet.":null}
+    {rows&&[...rows].reverse().filter(r=>{
+      const key=[r.tf,r.origin,r.stage,r.continuation?.top].join("/");
+      if(seen.has(key))return false;
+      seen.add(key);return true;
+    }).reverse().slice(0,30).map(r=>{
+      const at=r.observed??r.asOf;
+      const band=r.continuation??r;
+      const match=trades.find(t=>t.symbol===symbol&&t.entry>=band.bottom&&t.entry<=band.top&&
+        Date.parse(t.entryTimestamp??"")>=at&&Date.parse(t.entryTimestamp??"")<at+3600000);
+      return <div key={r.tf+"-"+r.asOf} style={{paddingBlock:8,borderTop:"1px solid #304956"}}>
+        <small>{clock(at)} · {r.tf}</small>
+        <div><b>{r.stage}</b> · {price(band.bottom)}–{price(band.top)}</div>
+        <div>{r.guide}</div>
+        <div>{match?"Journal entry in range within 1h at "+price(match.entry):"No matching closed trade within 1h"}</div>
+        {r.targets.map(t=><small key={t.origin}> {price(t.high)} {t.hit?"swept":"open at observation"} </small>)}
+      </div>;
+    })}
+  </details>;
+}

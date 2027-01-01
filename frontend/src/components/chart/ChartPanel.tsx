@@ -33,6 +33,7 @@ import { switchExecutionMode } from "../../trading/execution/router/ExecutionPro
 import { useActiveSymbol } from "./ActiveSymbolContext";
 import ChartToolbarV2 from "./ChartToolbarV2";
 import ChartViewport from "./ChartViewport";
+import type { NamedStory } from "./vela/DemandStory";
 import VelaViewport from "./vela/VelaViewport";
 import { VelaFeed, toVelaBar, type VelaStudyContext } from "./vela/VelaFeed";
 import { prepareSweeps } from "./vela/SignificantSweeps";
@@ -446,6 +447,8 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
 
   const { activeSymbol, setActiveSymbol } = useActiveSymbol();
   const symbol = activeSymbol;
+  const [story,setStory]=useState<NamedStory>();
+  const [showStory,setShowStory]=useState(true);
 
   const [timeframe, setTimeframe] = useState(
     () => localStorage.getItem(TIMEFRAME_STORAGE_KEY) || initialTimeframe,
@@ -2973,11 +2976,16 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
             <div aria-hidden={velaActive} style={{position:"absolute",inset:0,display:"flex",visibility:velaActive?"hidden":"visible",pointerEvents:velaActive?"none":"auto"}}>
               <ChartViewport ref={containerRef} liveStatus={liveStatus} />
             </div>
-            {velaActive&&<VelaViewport key={`${symbol}:${timeframe}:${velaRetry}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onAlertDraft={setChartAlertDraft} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);}}/>}
+            {velaActive&&<VelaViewport showStory={showStory} onStory={setStory} key={`${symbol}:${timeframe}:${velaRetry}`} symbol={symbol} timeframe={timeframe} visibility={studyVisibility} chartSettings={chartSettings} onChartSettingsChange={setChartSettings} feed={velaFeed} orders={velaOrders} onAlertDraft={setChartAlertDraft} onCrosshairInfo={setVelaCrosshairInfo} onFailure={(message)=>{setVelaFailure(message);}}/>}
           </div>
         </div>
 
         <RightInfoPanel
+          idea={velaActive && story?.symbol===symbol && story?.tf===timeframe ? story : undefined}
+          showStory={showStory}
+          toggleStory={()=>setShowStory(x=>!x)}
+          replay={marketDataMode==="replay"}
+          openIdea={(sym,tf)=>{handleSymbolChange(sym);setTimeframe(tf);setShowStory(true);}}
           symbol={symbol}
           chartState={chartState}
           collapsed={rightPanelCollapsed}

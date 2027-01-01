@@ -8,6 +8,8 @@ import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
 import { detectBattleZones } from "../studies/BattleZonesStudy";
 import { demandSweepMarkers, swingHighs, type SwingHigh } from "./InternalProtectedHigh";
+import { MarketNarrativeEngine } from "../../../trading/narrative/MarketNarrativeEngine";
+import type { Story } from "./DemandStory";
 import { chartDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
@@ -15,7 +17,7 @@ import { detectStructuralPatterns, patternBoundaryAt, detectReversalPatterns, re
 import { buildPocStdDevLines, shouldResetPocEachSession } from "../studies/PocStdDevStudy";
 import type { VelaStudyContext } from "./VelaFeed";
 export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; demandSweep?:boolean; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
-export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}, onSwings?:(highs:SwingHigh[])=>void):PaintItem[] {
+export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}, onSwings?:(highs:SwingHigh[])=>void,onStory?:(idea?:Story)=>void):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
   if(visibility.demandZones)onSwings?.(swingHighs(bars,snapshot.confirmedPoints,last,snapshot.breaks));
@@ -75,8 +77,10 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       // Historical hourly/structural lines are not part of the new-high-only display.
     });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
-  if(visibility.demandZones)safe("Demand zones",()=>{
+  if(visibility.demandZones || onStory)safe("Demand zones",()=>{
     const displayed = chartDemandZones(bars,snapshot,context.demandStartMs);
+    if(onStory)safe("Demand story",()=>onStory(MarketNarrativeEngine.reviewDemand(bars,timeframe,snapshot,displayed.map(d=>d.zone))));
+    if(!visibility.demandZones)return;
     for(const {zone:z,startIndex,endIndex,color,label,extend} of displayed){
       if(z.confirmationIndex>last)continue;
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);

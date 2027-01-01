@@ -1,3 +1,4 @@
+import { demandStory } from "../../components/chart/vela/DemandStory";
 // src/trading/intelligence/narrative/MarketNarrativeEngine.ts
 
 /**
@@ -539,6 +540,7 @@ function extractRuntimeInputs(runtime: IntelligenceRegistryRuntime): MarketNarra
 }
 
 export class MarketNarrativeEngine {
+  static readonly reviewDemand = demandStory;
   public readonly id = "market-narrative";
 
   private readonly now: () => number;
@@ -594,7 +596,7 @@ export class MarketNarrativeEngine {
     const shortSummary = input.decision.shouldWait
       ? `${titleCase(input.decision.direction)} thesis forming; wait for confirmation.`
       : input.decision.canTrade
-        ? `${titleCase(input.decision.direction)} thesis confirmed with ${Math.round(confidence * 100)}% narrative confidence.`
+        ? `${titleCase(input.decision.direction)} conditions met under the current rules.`
         : "Market quality is insufficient for a new trade.";
 
     const narrative: IntelligenceNarrative = {

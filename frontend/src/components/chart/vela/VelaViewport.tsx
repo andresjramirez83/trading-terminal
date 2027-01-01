@@ -26,7 +26,8 @@ import { velaAlertGeometry, velaAlertDraft, loadVelaAlertGeometries, saveVelaAle
 import VelaOrdersPanel, { registerVelaOrderDrawings } from "./VelaOrdersPanel";
 import type { VelaOrderPort } from "./VelaOrderPolicy";
 
-type Props={symbol:string;timeframe:string;visibility:StudyVisibility;chartSettings:ChartSettings;onChartSettingsChange:(settings:ChartSettings)=>void;feed:VelaFeed;orders:VelaOrderPort;onAlertDraft:(draft:ChartAlertDraft)=>void;onCrosshairInfo:(info:CrosshairInfo|null)=>void;onFailure:(message:string)=>void};
+import type {Story, NamedStory} from "./DemandStory";
+type Props={onStory:(s?:NamedStory)=>void;showStory:boolean;symbol:string;timeframe:string;visibility:StudyVisibility;chartSettings:ChartSettings;onChartSettingsChange:(settings:ChartSettings)=>void;feed:VelaFeed;orders:VelaOrderPort;onAlertDraft:(draft:ChartAlertDraft)=>void;onCrosshairInfo:(info:CrosshairInfo|null)=>void;onFailure:(message:string)=>void};
 const OVERLAY="adaline.studies.v1";
 // Pine uses canonical D/W and minute-count intervals; Adaline uses 1d/1w.
 function velaInterval(tf:string):string{
@@ -354,7 +355,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{majorLows:[],items:[],equalPairs:[],markersOnly:false,liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{storyMarks:[],majorLows:[],items:[],equalPairs:[],markersOnly:false,liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
    const events:Sweep[]=c.props.significantSweeps??[];
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
@@ -386,6 +387,22 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
+   // Offset compact callouts away from wicks and stack nearby labels.
+   const slots:{x:number;y:number;w:number}[]=[];
+   for(const m of (c.props.storyMarks??[]) as Story["marks"]){
+     const x=c.x(m.time),y=c.y(m.price);
+     if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>c.width)continue;
+     const w=m.label.length*6.5+12;
+     const cx=Math.max(w/2,Math.min(c.width-w/2,x)),side=m.above?-1:1;
+     let cy=y+side*33;
+     for(let i=0;i<5&&slots.some(s=>Math.abs(s.x-cx)<(w+s.w)/2+4&&Math.abs(s.y-cy)<19);i++)cy+=side*20;
+     if(cy<10||cy>c.height-10)continue;
+     slots.push({x:cx,y:cy,w});
+     const ink=m.label.startsWith("T")?"#ffdb74":m.above?"#f9b79a":"#7ae9ce";
+     out.push({kind:"line",from:[x,y],to:[cx,cy-side*8],stroke:{color:ink,width:1},hit:false,front:true});
+     out.push({kind:"rect",from:[cx-w/2,cy-8],to:[cx+w/2,cy+8],fill:"#101923ed",hit:false,front:true});
+     out.push({kind:"text",at:[cx,cy],text:m.label,color:ink,size:10,align:"center",baseline:"middle",hit:false,front:true});
+   }
    for(const z of c.props.majorLows??[]){
      const x=c.x(z.time), top=c.y(z.top), bottom=c.y(z.floor);
      if(![x,top,bottom].every(Number.isFinite)||x>=c.width)continue;
@@ -401,7 +418,8 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  }});
  registered=true;
 }
-export default function VelaViewport({symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onAlertDraft,onCrosshairInfo,onFailure}:Props){
+export default function VelaViewport({onStory,showStory,symbol,timeframe,visibility,chartSettings,onChartSettingsChange,feed,orders,onAlertDraft,onCrosshairInfo,onFailure}:Props){
+ const showStoryRef=useRef(showStory);
  const reversalStatus=useReversalProjection(feed,symbol,timeframe,!!visibility.reversalProjection);
  const host=useRef<HTMLDivElement>(null), visibilityRef=useRef(visibility), failureRef=useRef(onFailure), refreshRef=useRef<(()=>void)|null>(null);
  const [status,setStatus]=useState("Loading Vela…");
@@ -439,6 +457,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
  const autoPriceRef=useRef(true);
  const [autoPrice,setAutoPrice]=useState(true);
  const preservedRange=useRef<any>(null);
+ useEffect(()=>{showStoryRef.current=showStory;refreshRef.current?.();},[showStory]);
  useEffect(()=>{visibilityRef.current=visibility;refreshRef.current?.();},[visibility]);
  useEffect(()=>{if(!pineBusy)refreshRef.current?.();},[pineBusy]);
  useEffect(()=>{failureRef.current=onFailure;},[onFailure]);
@@ -680,6 +699,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
    let equalTail:number|undefined,equalPairs:ReturnType<typeof equalLiquidity>=[];
+   let story:Story|undefined;
    let swingPoints:SwingHigh[]=[];
    let protectionTail:number|undefined,protectionItems:PaintItem[]=[],highItems:PaintItem[]=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
@@ -740,7 +760,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          equalPairs=equalLiquidity(sessionBars.slice(0,-1));
          equalTail=tail;
        }
-       const overlayProps={majorLows,markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...(markersOnly?[]:highItems)]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const overlayProps={storyMarks:showStoryRef.current?story?.marks??[]:[],majorLows,markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...(markersOnly?[]:highItems)]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -840,7 +860,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      // The extra reference bars are only needed on the chart thread.
      const studyContext:VelaStudyContext={...context.data};
      delete studyContext.historicalSourceBars;
-     if(v.demandZones){
+     {
        syncProtectionItems(history);
        studyContext.demandStartMs=protectionItems.length?Math.min(...protectionItems.map(z=>z.t)):null;
      }
@@ -1029,7 +1049,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow || !!lastBar.volume!==traded)) paint();
        }run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
-       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];highs?:SwingHigh[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;swingPoints=e.data.highs??[];protectionTail=undefined;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
+       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];highs?:SwingHigh[];story?:Story;error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;story=e.data.story;onStory(story?{...story,symbol}:undefined);if(e.data.items){latest=e.data.items;swingPoints=e.data.highs??[];protectionTail=undefined;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
        report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(tapeMarks.length || sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)paint();run();
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}

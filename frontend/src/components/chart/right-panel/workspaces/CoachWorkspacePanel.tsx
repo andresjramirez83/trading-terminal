@@ -1,15 +1,15 @@
 import { lazy, Suspense, useState } from "react";
 import { useTradeHistoryStore } from "../../../../trading/hooks/useTradeHistoryStore";
 import type { JournalTradeState } from "./trading/TradingTypes";
-import PreTradeAIAnalysis from "./PreTradeAIAnalysis";
-import CollapsibleCard from "./CollapsibleCard";
+import { IdeaReview } from "../../DemandIdeas";
+
 import TradeJournalWidget from "./trading/TradeJournalWidget";
 import "./coach/coach-review.css";
 
 const CoachTradeReview=lazy(()=>import("./coach/CoachTradeReview"));
-type CoachWorkspacePanelProps={symbol:string};
+type CoachWorkspacePanelProps={symbol:string;replay:boolean};
 const money=(n:number)=>Number.isFinite(n)?n.toLocaleString("en-US",{style:"currency",currency:"USD"}):"—";
-export default function CoachWorkspacePanel({symbol}:CoachWorkspacePanelProps){
+export default function CoachWorkspacePanel({symbol,replay}:CoachWorkspacePanelProps){
   const store=useTradeHistoryStore(), summary=store.vwap3CoachPersonalSummary;
   const [selected,setSelected]=useState<JournalTradeState|null>(null);
   const [filter,setFilter]=useState("all"), [limit,setLimit]=useState(20);
@@ -22,7 +22,7 @@ export default function CoachWorkspacePanel({symbol}:CoachWorkspacePanelProps){
     <section className="cr-rail-journal"><div className="cr-rail-title"><h3>Closed trades</h3><select aria-label="Filter reviewed trades" value={filter} onChange={e=>{setFilter(e.target.value);setLimit(20);}}><option value="all">All symbols</option><option value="symbol">{safeSymbol} only</option></select></div><div className="cr-muted">{trades.length} trades · select to open full review</div>
     {!trades.length?<p className="cr-muted">No completed trades for this selection.</p>:<div className="cr-rail-list">{trades.slice(0,limit).map(t=>{const r=store.vwap3CoachReviews[t.id];return <button type="button" key={t.id} className="cr-trade-row" onClick={()=>setSelected(t)}><div><strong>{t.symbol} <small>{t.side.toUpperCase()}</small></strong><span>{t.date} · {t.time}</span><span className="cr-row-verdict">{r?.headline||"Coach review pending"}</span></div><div><strong className={t.netPnl>=0?"cr-positive":"cr-negative"}>{money(t.netPnl)}</strong><span>Review →</span></div></button>;})}</div>}
     {limit<trades.length&&<button type="button" className="cr-more" onClick={()=>setLimit(n=>n+20)}>Show more trades</button>}</section>
-    <CollapsibleCard workspace="coach" id="pretrade" title="Pre-trade analysis" defaultOpen={false}><PreTradeAIAnalysis symbol={safeSymbol}/></CollapsibleCard>
+    {!replay && <IdeaReview key={safeSymbol} symbol={safeSymbol} trades={trades}/>}
     <details className="cr-research"><summary>3-VWAP research &amp; coaching patterns</summary><TradeJournalWidget trades={[]} coachStudy={store.vwap3CoachStudy} personalSummary={summary} showCoach researchOnly/></details>
     {current&&<Suspense fallback={<div className="cr-muted" role="status">Opening trade review…</div>}><CoachTradeReview key={current.id} trade={current} review={store.vwap3CoachReviews[current.id]} onClose={()=>setSelected(null)}/></Suspense>}
   </div>;
