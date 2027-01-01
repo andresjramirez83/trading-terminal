@@ -1,5 +1,5 @@
 import { sessionStamp } from "./SessionStamp";
-import { activeSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
+import { visibleSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
 import { protectionBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
@@ -385,7 +385,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      const stroke={color:item.color,width:1,dash:item.dashed?"dashed":"solid"};
      if(item.kind==="box")out.push({kind:"rect",from:[x,y],to:[Math.max(x+1,x2),y2],fill:item.fill,stroke,hit:false});
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
-     if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH|Liquidity) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
+     if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH|Liquidity|Untapped) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
    // Offset compact callouts away from wicks and stack nearby labels.
    const slots:{x:number;y:number;w:number}[]=[];
@@ -760,11 +760,11 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
          equalPairs=equalLiquidity(sessionBars.slice(0,-1));
          equalTail=tail;
        }
-       const sellers=showPL&&!markersOnly?activeSellerZones(highItems,lastSessionBar):[];
+       const sellers=showPL&&!markersOnly?visibleSellerZones(highItems,timeframe,lastSessionBar):[];
        const storyMarks=showStoryRef.current?story?.marks.flatMap(m=>{
          if(!/^T[0-9]/.test(m.label))return [m];
-         const zone=sellers.find(z=>z.p2===m.price && z.origin===m.time);
-         return zone?[{...m,time:zone.tapAt}]:[];
+         const zone=sellers.find(z=>z.tapAt!==undefined && z.p2===m.price && z.origin===m.time);
+         return zone?.tapAt!==undefined?[{...m,time:zone.tapAt}]:[];
        })??[]:[];
        const overlayProps={storyMarks,majorLows,markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...sellers]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,

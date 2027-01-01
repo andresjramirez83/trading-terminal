@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {trackSellerZones,activeSellerZones,internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers,swingHighs} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {visibleSellerZones,trackSellerZones,activeSellerZones,internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers,swingHighs} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -463,6 +463,8 @@ test("4H sweep waits for the adjacent close and a separate tap, even before BOS"
  const [hidden,visible]=read(6);
  assert.equal(hidden.length,1);
  assert.deepEqual(visible,[]);
+ const [preview]=visibleSellerZones(hidden,"4h",bars[5]);
+ assert.deepEqual([preview.t,preview.dashed,preview.label],[bars[4].time,true,"4h Untapped 3.3200–4.7700"]);
  const [z]=read(7)[1];
  assert.deepEqual([z.origin,z.formedAt,z.tapAt,z.p,z.p2],[bars[3].time,bars[4].time,bars[6].time,3.32,4.77]);
  assert.equal(read(8)[1][0].tapAt,bars[6].time);
@@ -482,4 +484,17 @@ test("15m formation and earlier rebound cannot activate their own zone",()=>{
  assert.deepEqual(run(13),[]);
  assert.equal(run(14)[0].tapAt,sequence[13].time);
  assert.equal(run(sequence.length).length,1);
+});
+
+test("POAS displays only the newest untouched band alongside tapped highs",()=>{
+ const zone={kind:"box",extend:true,t:30,formedAt:40,p:1.95,p2:2.48,dashed:false,label:"4h Liquidity 2.4800"};
+ const older={...zone,t:10,formedAt:20,p:3.32,p2:4.77};
+ const held={...older,t:1,formedAt:2,tapAt:3,p:4.8,p2:5.6};
+ const show=high=>visibleSellerZones([zone,older,held],"4h",{time:50,high,low:1.3});
+ assert.deepEqual(show(1.94).map(z=>[z.p2,z.dashed]),[[5.6,false],[2.48,true]]);
+ for(const high of [1.95,1.99,2.48]){
+   assert.deepEqual(show(high).map(z=>[z.p2,z.tapAt,z.dashed]),[[2.48,50,false],[5.6,3,false]]);
+ }
+ assert.deepEqual(show(2.49).map(z=>z.p2),[5.6]);
+ assert.deepEqual(visibleSellerZones([older,{...zone,tapAt:50}],"4h").map(z=>z.p2),[2.48]);
 });

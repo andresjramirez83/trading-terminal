@@ -333,7 +333,7 @@ export function demandSweepMarkers(
 
 
 type SellerBox = Zone & {kind:"box"; extend:boolean; color:string; fill:string; label:string; dashed?:boolean};
-type TrackedHigh = SellerBox & {formedAt:number; tapAt?:number};
+type TrackedHigh = SellerBox & {origin?:number; formedAt:number; tapAt?:number};
 
 // Input ends with the forming bar. Cache closed history, then evaluate
 // the live wick separately so an intrabar sweep immediately removes a target.
@@ -363,4 +363,17 @@ export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
     const tapAt=z.tapAt??(live && live.time>z.formedAt && live.high>=z.p && live.low<=z.p2 ? live.time : undefined);
     return tapAt===undefined?[]:[{...z,tapAt,t:tapAt,origin:z.t}];
   });
+}
+
+// Only the most recent origin can be shown before a first tap.
+// Do not promote an older untouched zone when the newest one is tapped.
+export function visibleSellerZones(tracked:readonly TrackedHigh[],tf:string,live?:Bar):TrackedHigh[]{
+  const active=activeSellerZones(tracked,live);
+  let newest:TrackedHigh|undefined;
+  for(const z of tracked)if(!newest || z.t>newest.t)newest=z;
+  if(!newest || newest.tapAt!==undefined || (live && live.high>newest.p2))return active;
+  const current=newest;
+  if(active.some(z=>z.origin===current.t))return active;
+  return [...active,{...current,t:current.formedAt,dashed:true,fill:"#facc1514",
+    label:tf+" Untapped "+current.p.toFixed(4)+"–"+current.p2.toFixed(4)}];
 }
