@@ -85,10 +85,17 @@ class CompareTest(unittest.TestCase):
         from io import StringIO
         from contextlib import redirect_stdout
         h = {"15m":[(T,snapshot(ZONE))],"1m":[(T+70000,snapshot(None,change(60000)))]}
-        ticks = [(T,3.10),(T+1000,2.87),(T+3000,2.77),(T+71000,3.05)]
+        ticks = [(T,3.08),(T+1000,2.87),(T+3000,2.77),(T+71000,3.05)]
         out = StringIO()
         with redirect_stdout(out):
             comparison("XYZ",h,ticks,ticks,T,T+90000,lambda p:True,(1.95,2.8))
         self.assertIn("prior NEAR 0/15", out.getvalue())
         self.assertIn("prior NEAR 1/1 lead 2.0-2.0s", out.getvalue())
+        self.assertIn("prior NEAR 1/1 lead 3.0-3.0s", out.getvalue())
         self.assertIn("New [1, 1, 1] total 3",out.getvalue())
+
+    def test_ten_percent_boundary_and_no_repeated_warning(self):
+        history = {"15m":[(T,snapshot(ZONE))]}
+        ticks = [(T,3.0801),(T+1000,3.08),(T+2000,2.88),(T+3000,2.80)]
+        events = stream_simulation("XYZ",history,ticks,T,T+4000,lambda p:True)
+        self.assertEqual([(e[0],e[3]) for e in events],[(T+1000,"NEAR"),(T+3000,"INSIDE")])

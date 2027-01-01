@@ -704,7 +704,7 @@ chart_object_alert_phone_test_last_sent_monotonic = 0.0
 # symbols. The user explicitly wants every Manual Watchlist + Scanner Watchlist
 # symbol watched for automatic multi-timeframe demand alerts.
 DEMAND_ZONE_ALERT_ENABLED = os.getenv("DEMAND_ZONE_ALERT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-DEMAND_ZONE_ALERT_NEAR_PCT = max(0.05, float(os.getenv("DEMAND_ZONE_APPROACH_PCT", "3.0") or "3.0"))
+DEMAND_ZONE_ALERT_NEAR_PCT = max(0.05, float(os.getenv("DEMAND_ZONE_APPROACH_PCT", "10.0") or "10.0"))
 DEMAND_ZONE_ALERT_POLL_SECONDS = max(10, int(os.getenv("DEMAND_ZONE_ALERT_POLL_SECONDS", "15") or "15"))
 DEMAND_ZONE_ALERT_MAX_BARS = max(120, min(1499, int(os.getenv("DEMAND_ZONE_ALERT_MAX_BARS", "1499") or "1499")))
 DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS = max(300, int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS", "600") or "600"))

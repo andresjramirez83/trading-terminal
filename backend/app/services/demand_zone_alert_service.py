@@ -503,7 +503,7 @@ def classify_zone_location(price: float, zone: Dict[str, Any], near_pct: float =
 
     distance_pct = ((current - top) / top) * 100.0
     return {
-        "state": "near" if distance_pct <= threshold else "far",
+        "state": "near" if distance_pct <= threshold + 1e-10 else "far",
         "distance_pct": round(distance_pct, 3),
     }
 

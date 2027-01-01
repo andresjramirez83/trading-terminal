@@ -198,7 +198,7 @@ def visit_report(bounds, history, ticks, first, end, trace, stream=False):
 
 
 
-def stream_simulation(symbol, histories, ticks, first, end, allowed, near=3, cooldown=600):
+def stream_simulation(symbol, histories, ticks, first, end, allowed, near=10, cooldown=600):
     """Ideal eligible trade stream, no network or push latency, same bar refresh lag."""
     trace, states, lower = [], {}, {}
     zones = []
@@ -234,10 +234,13 @@ def comparison(symbol, histories, ticks, live_ticks, first, end, allowed, bounds
     old = []
     cooldown = max(300,int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS") or 600))
     simulate(symbol,"15m",legacy,ticks,first,end,allowed,1,cooldown,old)
-    new = stream_simulation(symbol,histories,live_ticks,first,end,allowed,3,cooldown)
+    previous = stream_simulation(symbol,histories,live_ticks,first,end,allowed,3,cooldown)
+    new = stream_simulation(symbol,histories,live_ticks,first,end,allowed,10,cooldown)
     print("OLD 1% polling, native 15m confirmation")
     visit_report(bounds,legacy,first=first,end=end,ticks=ticks,trace=old)
-    print("NEW 3% stream, 1m or 5m confirmation (ideal trade timing, no delivery lag)")
+    print("PREVIOUS 3% stream, 1m or 5m confirmation")
+    visit_report(bounds,legacy,first=first,end=end,ticks=live_ticks,trace=previous,stream=True)
+    print("NEW 10% stream, 1m or 5m confirmation (ideal trade timing, no delivery lag)")
     visit_report(bounds,legacy,first=first,end=end,ticks=live_ticks,trace=new,stream=True)
     def counts(trace,phase):
         return [sum(1 for _,p,z,label,_,ok in trace if p==phase and ok and
@@ -249,6 +252,7 @@ def comparison(symbol, histories, ticks, live_ticks, first, end, allowed, bounds
     print("Alert counts for selected 15m zone | NEAR, ENTERED, CONFIRMATION")
     print("Old per offset range",[(min(c),max(c)) for c in zip(*before)],
           "total",min(map(sum,before)),"to",max(map(sum,before)))
+    print("Previous 3%",counts(previous,0),"total",sum(counts(previous,0)))
     print("New",after,"total",sum(after))
 
 
@@ -304,11 +308,11 @@ async def main(symbol, date, zone15=None, compare=False):
                 for zone in zones:
                     seen.setdefault(zone["id"],(max(first,at),zone))
             for at, zone in seen.values():
-                threshold = zone["top"]*(1+max(.05,float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT") or 1))/100)
+                threshold = zone["top"]*(1+max(.05,float(os.getenv("DEMAND_ZONE_APPROACH_PCT") or 10))/100)
                 print(f"15m active from {clock(at)} range {zone['bottom']:.4f}-{zone['top']:.4f} near up to {threshold:.5f}")
         trace = [] if zone15 else None
         result = simulate(symbol,tf,history,ticks,first,end,lambda p: levels and in_range(p,*levels),
-                            max(.05,float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT") or 1)),
+                            max(.05,float(os.getenv("DEMAND_ZONE_APPROACH_PCT") or 10)),
                             max(300,int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS") or 600)), trace)
         if zone15:
             visit_report(zone15,history,ticks,first,end,trace)
