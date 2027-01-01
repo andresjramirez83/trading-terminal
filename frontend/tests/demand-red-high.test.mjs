@@ -219,7 +219,7 @@ test('demand becomes inactive on a closed breach but keeps its continuous box', 
   const rows = [pivot, green, breakout, [4.5,4.55,3.75,4.07], [4.07,4.15,3.78,3.90], live]
   const snapshot = {confirmedPoints:[], breaks:[high(0,2)], asOfIndex:3}
   const [held] = chartDemandZones(bars(rows),snapshot)
-  assert.equal(held.label,'DEMAND')
+  assert.equal(held.label,'DEMAND · 100% MITIGATED')
   assert.equal(held.extend,true)
   const [old] = chartDemandZones(bars(rows),{...snapshot,asOfIndex:4})
   assert.equal(old.label,'OLD DEMAND')
@@ -274,7 +274,9 @@ test('chart demand keeps green major zones and separate internal levels above th
     const data = bars(rows)
     assert.equal(detect(data,{structure:snapshot}).length,2)
     const shown = chartDemandZones(data,snapshot)
-    assert.deepEqual(shown.map(d=>d.label),visible?['DEMAND','INTERNAL DEMAND']:['DEMAND'])
+    const depth=Math.round((4.33-floor)/.41*100)
+    const original=visible?'DEMAND':depth<=5?'DEMAND · TAPPED':`DEMAND · ${depth}% MITIGATED`
+    assert.deepEqual(shown.map(d=>d.label),visible?[original,'INTERNAL DEMAND']:[original])
     assert.ok(shown.every(d=>d.color==='#22c55e'))
   }
 })
@@ -287,7 +289,7 @@ test('failed internal demand stays in analysis and ends at the first break even 
   const breaks = [high(0,2),high(3,4,4.60,'internal'),high(6,7,4.45)]
   const shown = chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex:8})
   assert.ok(shown.some(d=>d.zone.originIndex===6 && d.extend))
-  assert.ok(shown.every(d=>d.color===(d.zone.active?'#22c55e':'#16a34a')))
+  assert.deepEqual(shown.map(d=>d.color),['#609b79','#16a34a','#22c55e'])
   assert.deepEqual(shown.filter(d=>d.startIndex===3).map(d=>[d.endIndex,d.extend,d.label]),[[5,false,'']])
   const failed=detect(data,{structure:{confirmedPoints:[],breaks,asOfIndex:8}}).find(z=>z.originIndex===3)
   assert.equal(failed.invalidationIndex,5)
@@ -323,10 +325,10 @@ test('CYCU-style higher wick promotes original demand and a taller major retest 
   const display=asOfIndex=>chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex})
     .filter(d=>d.startIndex>=2).map(d=>[d.startIndex,d.zone.bottom,d.zone.top,d.label,d.extend])
   assert.deepEqual(display(3),[[2,1.56,1.70,'DEMAND',true]])
-  assert.deepEqual(display(5),display(3))
+  assert.deepEqual(display(5),[[2,1.56,1.70,'DEMAND · 29% MITIGATED',true]])
   data[3].high=1.89
   assert.equal(display(3)[0][3],'INTERNAL DEMAND')
-  assert.equal(display(5)[0][3],'DEMAND')
+  assert.equal(display(5)[0][3],'DEMAND · 29% MITIGATED')
 })
 
 const warmup = Array.from({length:20},()=>[1.44,1.49,1.42,1.47])
@@ -428,7 +430,7 @@ test('protected leg retains overnight wick across midnight and truncates only th
     assert.deepEqual([ended.endIndex,ended.extend,ended.label],[6,false,''])
   }
   assert.equal(display(8).find(d=>d.startIndex===7)?.label,'INTERNAL DEMAND')
-  assert.ok(display(8).some(d=>d.startIndex===0 && d.label==='DEMAND'))
+  assert.ok(display(8).some(d=>d.startIndex===0 && d.label==='DEMAND · 17% MITIGATED'))
 })
 
 
@@ -461,6 +463,9 @@ test('CPOP 5m second leg clears 3.90 and retains both overlapping bases in the s
   const first=[2.34,2.45,(cpop[4].time+300)*1000]
   const second=[2.44,2.80,(cpop[10].time+300)*1000]
   assert.deepEqual(run(cpop.slice(0,10)),[first])
+  for(const [wick,close] of [[3.89,3.85],[3.90,3.89],[4.19,3.90]]){
+    assert.deepEqual(run([...cpop.slice(0,10),{...cpop[10],high:wick,close}]),[first])
+  }
   assert.deepEqual(run(cpop.slice(0,11)),[first,second])
   assert.deepEqual(run(cpop.slice(0,17)),[first,second,[3.16,4.10,(cpop[15].time+300)*1000]])
 })
@@ -469,8 +474,10 @@ test('a partial overlap requires a close above the first push wick, not just a h
   const data=cpop.slice(0,12).map(b=>({...b}))
   const structure={confirmedPoints:[],breaks:[high(1,4,2.43),high(7,10,2.8,'internal')],asOfIndex:10}
   const shown=()=>bounds(chartDemandZones(data,structure).map(d=>d.zone))
-  data[10].close=3.90
-  assert.deepEqual(shown(),[[2,2.34,2.45]])
+  for(const [wick,close] of [[3.89,3.85],[3.90,3.89],[4.19,3.89],[4.19,3.90]]){
+    Object.assign(data[10],{high:wick,close})
+    assert.deepEqual(shown(),[[2,2.34,2.45]],'wick '+wick+' close '+close)
+  }
   data[10].close=4.07
   assert.deepEqual(shown(),[[2,2.34,2.45],[7,2.44,2.8]])
 })
@@ -487,4 +494,18 @@ test('CPOP server replay confirms both 5m zones at 08:30 PT',{skip:process.env.C
   console.log('CPOP 08:30 PT active 5m zones',zones.map(z=>[z.bottom,z.top]))
   assert.ok(zones.some(z=>z.bottom===2.34 && z.top===2.45))
   assert.ok(zones.some(z=>z.bottom===2.44 && z.top===2.8 && z.confirmed===cutoff))
+})
+
+test('CPOP keeps the original range and tracks each visit depth independently',()=>{
+  const data=[...cpop.slice(0,11),{...cpop[11],low:2.77,open:3.2,high:3.25,close:3.01}]
+  const breaks=[high(1,4,2.43),high(6,10,3.90)]
+  const show=asOfIndex=>chartDemandZones(data,{confirmedPoints:[],breaks,asOfIndex},data[0].time*1000)
+  assert.equal(show(6)[0].label,'DEMAND')
+  const pair=show(10)
+  assert.deepEqual(pair.map(d=>[d.zone.bottom,d.zone.top,d.label,d.color,d.extend]),[
+    [2.34,2.45,'DEMAND · 19% MITIGATED','#609b79',true],
+    [2.44,2.8,'DEMAND','#22c55e',true]
+  ])
+  assert.deepEqual(show(11).map(d=>d.label),['DEMAND · 19% MITIGATED','DEMAND · 8% MITIGATED'])
+  assert.ok(show(11).every(d=>d.zone.active && d.zone.touchCount===1))
 })

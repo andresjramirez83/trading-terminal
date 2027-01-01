@@ -388,12 +388,23 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
     }
     kept.push(zone);
   }
-  return kept.filter((zone,i) => zone.active || zone.layer === "internal" || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => ({
-    zone, startIndex: zone.originIndex, endIndex: zone.layer === "internal" ? (zone.invalidationIndex ?? structure.asOfIndex) : structure.asOfIndex,
-    extend: zone.layer !== "internal" || zone.invalidationIndex === undefined,
-    color: zone.active ? "#22c55e" : "#16a34a",
-    label: zone.layer === "internal" ? (zone.active ? "INTERNAL DEMAND" : "") : (zone.active ? "DEMAND" : "OLD DEMAND"),
-  }));
+  // Emphasize fresh demand and the newest active base. A tested base
+  // keeps its original coordinates, active state and alert eligibility.
+  const latest = kept.reduce<AutomaticDemandZone | undefined>((best, zone) =>
+    zone.active && (!best || zone.confirmationIndex >= best.confirmationIndex) ? zone : best, undefined);
+  return kept.filter((zone,i) => zone.active || zone.layer === "internal" || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => {
+    const tested = zone.active && zone.status !== "fresh";
+    const name = zone.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
+    const detail = zone.status === "partially-mitigated"
+      ? zone.mitigationPercent + "% MITIGATED" : "TAPPED";
+    return {
+      zone, startIndex: zone.originIndex, endIndex: zone.layer === "internal" ? (zone.invalidationIndex ?? structure.asOfIndex) : structure.asOfIndex,
+      extend: zone.layer !== "internal" || zone.invalidationIndex === undefined,
+      color: !zone.active ? "#16a34a" : tested && zone !== latest ? "#609b79" : "#22c55e",
+      label: !zone.active ? (zone.layer === "internal" ? "" : "OLD DEMAND")
+        : tested ? name + " · " + detail : name,
+    };
+  });
 }
 
 function normalizeSymbol(symbol?: string): string {
