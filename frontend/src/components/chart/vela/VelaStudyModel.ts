@@ -7,6 +7,7 @@ import { findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngin
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
 import { detectBattleZones } from "../studies/BattleZonesStudy";
+import { internalDemandSweeps } from "./InternalProtectedHigh";
 import { chartDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
@@ -74,9 +75,19 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
   if(visibility.demandZones)safe("Demand zones",()=>{
-    for(const {zone:z,startIndex,endIndex,color,label,extend} of chartDemandZones(bars,snapshot,context.demandStartMs)){
+    const displayed = chartDemandZones(bars,snapshot,context.demandStartMs);
+    for(const {zone:z,startIndex,endIndex,color,label,extend} of displayed){
       if(z.confirmationIndex>last)continue;
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);
+    }
+    if(context.demandStartMs != null){
+      const peaks = internalDemandSweeps(bars,last,displayed.map(d=>d.zone));
+      for(const i of peaks.slice(-24)){
+        const key = "buy-side:"+i;
+        if(sweepLabelKeys.has(key))continue;
+        sweepLabelKeys.add(key);
+        text(t(i),bars[i].high,"▼","#facc15");
+      }
     }
   });
   if(visibility.patterns!==false)safe("Patterns",()=>{for(const p of patterns.slice(-24)){const a=patternBoundaryAt(p,p.startIndex),b=patternBoundaryAt(p,p.endIndex);path([[t(p.startIndex),a.high],[t(p.endIndex),b.high],[t(p.endIndex),b.low],[t(p.startIndex),a.low]],"#eab308",p.kind,"#eab30818");}for(const p of detectReversalPatterns(bars).slice(-12)){path(p.points.map(x=>[t(x.index),x.price]),"#eab308",p.kind);path([[t(p.necklineStart),p.necklinePrice],[t(p.endIndex),reversalNecklineAt(p,p.endIndex)]],"#eab308");}for(const p of detectRoundedPatterns(bars).slice(-12))path(p.curve.map(x=>[t(x.index),x.price]),"#eab308",p.kind);});

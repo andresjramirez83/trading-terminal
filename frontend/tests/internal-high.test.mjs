@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {internalHighBoxes,protectedLegHighBoxes} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -137,4 +137,18 @@ test("one closing break through two pending lows confirms only the highest setup
  ].map(([high,low,close],i)=>({time:i*900000,open:close,high,low,close}));
  const zones=protectedLegHighBoxes(bars,"15m",[{t:0,baseTf:"15m",baseLayer:"IPL"}]);
  assert.deepEqual(zones.map(z=>[z.p,z.p2]),[[1.15,1.19]]);
+});
+
+test("two internal demands preserve two distinct confirmed impulse highs without waiting for bearish BOS",()=>{
+ const bars=[.95,1.08,1.10,1.04,1.06,1.27,1.14,1.12].map(high=>({high}));
+ const first={layer:"internal",confirmationIndex:1,previousHigh:1.05};
+ const second={layer:"internal",confirmationIndex:5,previousHigh:1.10};
+ const run=n=>internalDemandSweeps(bars.slice(0,n),n-1,[first,second]);
+ assert.deepEqual(run(4),[]);
+ assert.deepEqual(run(5),[2]);
+ assert.deepEqual(run(7),[2]);
+ assert.deepEqual(run(8),[2,5]);
+ assert.deepEqual(internalDemandSweeps(bars,6,[first,{...first,confirmationIndex:2}]),[2]);
+ assert.deepEqual(internalDemandSweeps(bars,6,[{...first,previousHigh:1.08},
+   {...second,layer:"major"},{...first,invalidationIndex:2}]),[]);
 });

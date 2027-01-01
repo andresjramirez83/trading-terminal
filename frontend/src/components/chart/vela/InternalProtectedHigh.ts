@@ -73,3 +73,25 @@ export function protectedLegHighBoxes(
   const baseTimes = new Set(native.map(b => b.t));
   return internalHighBoxes(bars, tf, t => t > start && !baseTimes.has(t));
 }
+
+type DemandImpulse = {
+  layer: string; confirmationIndex: number; previousHigh: number; invalidationIndex?: number;
+};
+
+// A demand impulse can take its structural high without ever confirming
+// a bearish IPH. Keep the first completed peak even if later swept.
+export function internalDemandSweeps(
+  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[],
+) {
+  const last = Math.min(asOf, bars.length - 2);
+  const peaks = new Set<number>();
+  for (const d of demands) {
+    if (d.layer !== "internal") continue;
+    let i = d.confirmationIndex;
+    if (i < 0 || i >= last || !(bars[i].high > d.previousHigh)) continue;
+    while (i < last && bars[i + 1].high >= bars[i].high) i++;
+    if (i >= last || (d.invalidationIndex !== undefined && i >= d.invalidationIndex)) continue;
+    peaks.add(i);
+  }
+  return [...peaks].sort((a, b) => a - b);
+}
