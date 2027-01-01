@@ -85,7 +85,10 @@ export async function main(path='/var/lib/adaline-sweeps/sweeps.sqlite',once=fal
   const save=db.prepare('INSERT OR REPLACE INTO books VALUES(?,?,?)');
   const saveHours=db.prepare('INSERT OR REPLACE INTO hours VALUES(?,?,?)');
   const hours=db.prepare('SELECT * FROM hours WHERE symbol=?');
-  for(const row of db.prepare('SELECT * FROM books WHERE at>=?').iterate(now()-3600))state.set(row.symbol,JSON.parse(row.state));
+  for(const row of db.prepare('SELECT * FROM books WHERE at>=?').iterate(now()-3600)){
+    const saved=JSON.parse(row.state);
+    if(saved.frames.every(f=>f.wicks))state.set(row.symbol,saved);
+  }
   let roster=first;
   const failed=new Map();
   let reported=false;

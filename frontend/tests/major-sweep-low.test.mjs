@@ -35,3 +35,16 @@ test("only actual swing lows bound the box, independent of hit order",()=>{
    assert.equal(run(rows,marks)[0].top,1.2356);
  }
 });
+
+test("POAS: box touches the earlier untouched low and sweep wick, not the 1H label",()=>{
+ const before=[bar(-5,1.15,1.24),bar(-4,1.31,1.35),bar(-3,1.2197,1.25),
+   bar(-2,1.33,1.35),bar(-1,1.27,1.32),bar(0,1.32,1.33)];
+ const [z]=run([...before,...rows]);
+ assert.deepEqual(z,{time:1,originTime:-3,floor:1.2,top:1.2197,reclaim:1.3,confirmedAt:2});
+});
+test("a previous breach consumes the origin, an equal retest keeps it",()=>{
+ const before=[bar(-5,1.31,1.32),bar(-4,1.22,1.3),bar(-3,1.34,1.35)];
+ const end=[bar(-1,1.32,1.33),...rows];
+ assert.equal(run([...before,bar(-2,1.22,1.32),...end])[0].originTime,-4);
+ assert.equal(run([...before,bar(-2,1.19,1.32),...end])[0].top,1.27);
+});

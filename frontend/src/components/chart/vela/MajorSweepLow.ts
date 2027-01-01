@@ -1,16 +1,39 @@
 type Bar = {time:number; low:number; high:number; close:number; volume:number};
 type Sweep = {time:number; hits:readonly {high:boolean;price:number;label:string}[]};
-type Low = {time:number; floor:number; top:number; reclaim:number; confirmedAt?:number};
+type Low = {time:number; floor:number; top:number; originTime?:number; reclaim:number; confirmedAt?:number};
 export const majorLabel = "MAJOR SWEEP · SWING LOW SWEEP · NEW PROTECTED LOW";
 
-export function advanceMajorLows(levels:Low[], b:Bar, marks:Sweep["hits"]) {
+type Wick = {time:number; low:number};
+type WickBook = {last?:Wick; falling?:boolean; pivots:Wick[]};
+
+// Track local troughs on this timeframe independently of the alert labels.
+// Equal retests leave the first wick intact. A gap consumes a pivot silently.
+function crossedLow(book:WickBook,b:Bar){
+  const {last,pivots}=book;
+  if(last && last.low<b.low && book.falling && pivots.at(-1)?.low!==last.low)pivots.push(last);
+  if(!last || last.low!==b.low){
+    book.falling=!!last && b.low<last.low;
+    book.last={time:b.time,low:b.low};
+  }
+  let swept:Wick|undefined;
+  while(pivots.length && pivots[pivots.length-1]!.low>b.low){
+    const wick=pivots.pop()!;
+    if(wick.low<=b.high)swept=wick;
+  }
+  return swept;
+}
+
+export function advanceMajorLows(levels:Low[], b:Bar, marks:Sweep["hits"], book:WickBook) {
+    const wick=crossedLow(book,b);
     const hits=marks.filter(h=>!h.high && h.price>b.low && h.price<=b.high);
     const swings=hits?.filter(h=>/swing L$/i.test(h.label));
     if(hits && swings?.length && new Set(hits.map(h=>h.price)).size>=2){
       const reclaim=Math.max(...hits.map(h=>h.price));
-      // Anchor to the deepest swept swing wick. Other hits affect reclaim only.
-      const top=Math.min(...swings.map(h=>h.price));
-      levels.push({time:b.time,floor:b.low,top,reclaim});
+      // A higher-timeframe swing can be outside the loaded chart history.
+      const swing=Math.min(...swings.map(h=>h.price));
+      const anchor=wick && wick.low<=swing ? wick : undefined;
+      levels.push({time:b.time,floor:b.low,top:anchor?.low??swing,reclaim,
+        ...(anchor?{originTime:anchor.time}:{})});
     }
     for(const z of levels)if(z.confirmedAt===undefined && b.close>z.reclaim)z.confirmedAt=b.time;
 }
@@ -20,13 +43,13 @@ export function advanceMajorLows(levels:Low[], b:Bar, marks:Sweep["hits"]) {
 export function majorSweepLows(bars:readonly Bar[], events:readonly Sweep[]) {
   const byTime=new Map(events.map(e=>[e.time,e.hits] as const));
   let levels:Low[]=[];
+  const book:WickBook={pivots:[]};
   for(let i=0;i<bars.length;i++){
     const b=bars[i];
     if(!(b.volume>0))continue;
     levels=levels.filter(z=>b.low>=z.floor);
     if(i===bars.length-1)break;
-    advanceMajorLows(levels,b,byTime.get(b.time)??[]);
-
+    advanceMajorLows(levels,b,byTime.get(b.time)??[],book);
   }
   return levels.filter(z=>z.confirmedAt!==undefined);
 }

@@ -387,11 +387,11 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
    for(const z of c.props.majorLows??[]){
-     const x=c.x(z.time), top=c.y(z.top), bottom=c.y(z.floor);
+     const x=c.x(z.originTime??z.time), top=c.y(z.top), bottom=c.y(z.floor);
      if(![x,top,bottom].every(Number.isFinite)||x>=c.width)continue;
      const start=Math.max(0,x),width=c.width-start;
      out.push({kind:"rect",from:[start,top],to:[c.width,bottom],fill:"#ffffff24",stroke:{color:"#ffffff",width:1.3},hit:false});
-     const size=Math.min(11,Math.floor((bottom-top)*.82),Math.floor(width/35));
+     const size=Math.min(11,Math.round(bottom-top),Math.floor(width/35));
      if(size>=8)out.push({kind:"text",at:[start+width/2,(top+bottom)/2],text:majorLabel,color:"#ffffff",size,align:"center",baseline:"middle",hit:false,front:true});
      else if(width>=60 && bottom-top>=8)out.push({kind:"text",at:[start+width/2,(top+bottom)/2],text:"MAJOR PL",color:"#ffffff",size:8,align:"center",baseline:"middle",hit:false,front:true});
    }

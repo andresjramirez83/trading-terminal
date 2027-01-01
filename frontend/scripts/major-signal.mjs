@@ -20,7 +20,7 @@ function context(hourly,end){
 
 // Prices and timestamps in this streaming book use dollars and Unix seconds.
 export function book(){
-  return {recent:[],levels:[],ranges:{},frames:[1,5,15].map(tf=>({tf,tail:[],rising:false,pending:[]}))};
+  return {recent:[],levels:[],ranges:{},frames:[1,5,15].map(tf=>({tf,tail:[],rising:false,pending:[],wicks:{pivots:[]}}))};
 }
 function add(s,label,price,at,until=null,tf=0){
   if(!(price>0))return;
@@ -86,7 +86,7 @@ function finish(s,f,events){
     }
   }
   f.pending=f.pending.filter(z=>z.floor<=b.low);
-  advanceMajorLows(f.pending,b,b.hits);
+  advanceMajorLows(f.pending,b,b.hits,f.wicks??={pivots:[]});
   for(const z of f.pending)if(z.confirmedAt!==undefined)
     events.push({tf:f.tf,major:true,...z,at:b.time+f.tf*60});
   f.pending=f.pending.filter(z=>z.confirmedAt===undefined);

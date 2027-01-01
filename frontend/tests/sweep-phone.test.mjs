@@ -57,3 +57,10 @@ test('major high priority separate from ordinary, reject provider errors',async(
  assert.deepEqual(priorities,['1','0']);
  await assert.rejects(phone('TEST','TEST',async()=>({status:0})));
 });
+test('phone uses original pivot even when a higher swing label qualified the alert',()=>{
+ const s=state();s.next=t-180;
+ const events=ingest(s,[row(t-180,1.33),row(t-120,1.22),row(t-60,1.33),row(t,1.2)],t+60);
+ const zone=events.find(e=>e.major);
+ assert.equal(zone.top,1.22);
+ assert.equal(zone.originTime,t-120);
+});
