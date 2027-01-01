@@ -4,7 +4,7 @@ type Zone = { t: number; p: number; p2: number; t2?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
 // when confirming a pivot with its right-hand neighbor.
-export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true) {
+export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void) {
   const zones: Zone[] = [];
   let pending: Setup[] = [];
   for (let i = 2; i < bars.length - 1; i++) {
@@ -43,6 +43,7 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
     });
     if (winner && winner.lowerHigh !== undefined) {
       const { t, lowerHigh: p, high: p2 } = winner;
+      onBreak?.(t, p2, bar.time);
       zones.push({ t, p, p2 });
       // Consume the rebound peaks used by this zone, preserving independent setups.
       pending = pending.filter(s => s.high < p || s.high > p2);
@@ -57,13 +58,30 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
 }
 
 type StructurePoint = {side:string; layer:string; index:number; confirmationIndex:number};
-export type SwingHigh = {time:number; confirmedAt:number; external:boolean};
+export type SwingHigh = {time:number; confirmedAt:number; external:boolean; bosAt?:number};
+type StructureBreak = {side:string;layer:string;index:number;referenceIndex:number;label:string;price:number};
 
 // Worker bars are seconds. Join to the longer native chart window by time.
-export function swingHighs(bars:readonly {time:unknown}[], points:readonly StructurePoint[], last:number):SwingHigh[] {
+export function swingHighs(
+  bars: readonly {time:unknown;high:number;close:number}[], points:readonly StructurePoint[],
+  last:number, breaks:readonly StructureBreak[] = [],
+):SwingHigh[] {
+  const ms = (i:number) => Number(bars[i].time)*1000;
+  const bos = new Map<number,number>();
+  for (const br of breaks) {
+    if (br.index > last || br.referenceIndex < 0 || br.referenceIndex >= br.index ||
+        br.side !== "low" || br.layer === "internal" || !br.label.endsWith("BOS") ||
+        bars[br.index].close >= br.price) continue;
+    // Only the highest wick on the leg from the broken low owns this BOS.
+    let peak = br.referenceIndex + 1;
+    for (let j = peak + 1; j <= br.index; j++) {
+      if (bars[j].high > bars[peak].high) peak = j;
+    }
+    if (peak < br.index) bos.set(peak, Math.min(bos.get(peak) ?? Infinity, ms(br.index)));
+  }
   return points.filter(p => p.side === "high" && p.index <= last && p.confirmationIndex <= last)
-    .map(p => ({time:Number(bars[p.index].time)*1000,
-      confirmedAt:Number(bars[p.confirmationIndex].time)*1000,external:p.layer !== "internal"}));
+    .map(p => ({time:ms(p.index), confirmedAt:ms(p.confirmationIndex),
+      external:p.layer !== "internal", bosAt:bos.get(p.index)}));
 }
 
 type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
@@ -82,19 +100,32 @@ export function protectedLegHighBoxes(
   // The base candle itself cannot also be a protected high.
   const baseTimes = new Set(native.map(b => b.t));
   const eligible = (t: number) => t > start && !baseTimes.has(t);
-  const confirmed = internalHighBoxes(bars, tf, eligible);
+  // External highs must never fall back to a dashed adjacent-wick box.
+  const last = bars.length - 2;
+  if (last < 2) return [];
+  const closed = swings?.filter(s => s.confirmedAt <= bars[last].time) ?? [];
+  const external = new Map(closed.filter(s => s.external).map(s => [s.time, s]));
+  const classified = new Set(closed.map(s => s.time));
+  // A range-setting external high cannot claim a nested internal break.
+  // Lower swings can still be protected internally inside that range.
+  const outerOrigins = new Set<number>();
+  let ceiling = -Infinity;
+  for (let i = 0; i <= last; i++) {
+    const b = bars[i];
+    if (b.time < start || b.high <= ceiling) continue;
+    ceiling = b.high;
+    if (external.has(b.time)) outerOrigins.add(b.time);
+  }
+  const breaks: {origin:number;high:number;at:number}[] = [];
+  const confirmed = internalHighBoxes(bars, tf, t => eligible(t) && !outerOrigins.has(t), (origin, high, at) => {
+    breaks.push({origin, high, at});
+  });
   if (!includeCandidates) return confirmed;
 
-  // Only local candidates use the adjacent wick. An external candidate
-  // needs a second confirmed swing of the same scale before it can draw.
-  const last = bars.length - 2;
-  if (last < 2) return confirmed;
-  const closed = swings?.filter(s => s.confirmedAt <= bars[last].time) ?? [];
-  const external = new Map(closed.filter(s => s.external).map(s => [s.time, s.confirmedAt]));
-  const classified = new Set(closed.map(s => s.time));
   let rangeHigh = -Infinity;
   const known = new Set(confirmed.map(z => z.t));
   const candidates: Zone[] = [];
+  const outer: Zone[] = [];
   for (let i = 2; i < bars.length - 1; i++) {
     const left = bars[i - 2], peak = bars[i - 1], right = bars[i];
     for (const z of candidates) {
@@ -107,36 +138,31 @@ export function protectedLegHighBoxes(
     if (candidates.some(z => z.t2 === undefined && z.p2 === peak.high) ||
         confirmed.some(z => z.t < peak.time && (z.t2 === undefined || z.t2 > peak.time) &&
           z.p2 === peak.high)) continue;
-    let floor = right.high;
-    if (external.has(peak.time)) {
-      let paired = false;
-      let highest = -Infinity;
-      for (let j = i; j <= last; j++) {
-        const next = bars[j];
-        highest = Math.max(highest, next.high);
-        if (highest > peak.high) break;
-        const at = external.get(next.time);
-        if (at === undefined || next.high >= peak.high) continue;
-        const detected = Math.max(at, external.get(peak.time)!);
-        let k = j + 1;
-        while (k <= last && bars[k].time <= detected) highest = Math.max(highest, bars[k++].high);
-        if (highest <= peak.high) {
-          floor = next.high;
-          paired = true;
-        }
-        break;
-      }
-      if (!paired) continue;
+    const swing = external.get(peak.time);
+    if (swing) {
+      const bosAt = swing.bosAt;
+      if (bosAt === undefined || bosAt > bars[last].time) continue;
+      // Freeze the first internal high that confirmed its own break.
+      const anchor = breaks.find(b => b.origin > peak.time && b.at <= bosAt && b.high < peak.high);
+      if (!anchor) continue;
+      const swept = bars.slice(i, last + 1).find(b => b.high > peak.high);
+      if (swept && swept.time <= Math.max(bosAt,swing.confirmedAt)) continue;
+      outer.push({t:peak.time, p:anchor.high, p2:peak.high, t2:swept?.time});
+      continue;
     } else if (swings && peak.high > rangeHigh && !classified.has(peak.time)) {
       // Don't flash a box on a new range extreme awaiting classification.
       continue;
     }
-    candidates.push({t: peak.time, p: floor, p2: peak.high});
+    candidates.push({t: peak.time, p: right.high, p2: peak.high});
     if (candidates.length > 24) candidates.shift();
   }
   return [...candidates.map(({t, p, p2, t2}) => ({
     kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
     color: "#facc15", fill: "#facc1514", dashed: true, label: ""
+  })), ...outer.slice(-24).map(({t,p,p2,t2}) => ({
+    kind:"box" as const, t,p,p2,t2, extend:t2 === undefined,
+    color:"#facc15", fill:"#facc152e", dashed:false,
+    label:t2 === undefined ? tf+" PH "+p.toFixed(4)+"–"+p2.toFixed(4) : ""
   })), ...confirmed];
 }
 

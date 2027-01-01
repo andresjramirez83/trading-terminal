@@ -18,7 +18,7 @@ export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; demandSwee
 export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}, onSwings?:(highs:SwingHigh[])=>void):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
-  if(visibility.demandZones)onSwings?.(swingHighs(bars,snapshot.confirmedPoints,last));
+  if(visibility.demandZones)onSwings?.(swingHighs(bars,snapshot.confirmedPoints,last,snapshot.breaks));
   const items:PaintItem[]=[];
   const sweepLabelKeys=new Set<string>();
   const t=(i:number)=>Number(bars[i]?.time)*1000;

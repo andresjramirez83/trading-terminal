@@ -179,21 +179,27 @@ test("confirmed protected high replaces its provisional pair with the actual reb
  assert.deepEqual(at(9),show(sequence));
 });
 
-test("external provisional ceiling waits for the next external lower wick, ignoring the adjacent and internal highs",()=>{
- const bars=[.8,1.63,.99,.82,.88,.80,1.19,1.1,1.02,1.27,1.03,1.70,1.1]
-   .map((high,i)=>({time:i*900000,high,low:.7,open:.73,close:.75}));
- const point=(index,layer,confirmationIndex=index+1)=>({index,layer,confirmationIndex,side:"high"});
- const points=[point(1,"major"),point(4,"internal"),point(6,"external",8),point(9,"external")];
- const run=(n,ps=points)=>{
-   const swings=swingHighs(bars.map(b=>({time:b.time/1000})),ps,n-2);
-   return protectedLegHighBoxes(bars.slice(0,n),"15m",[{t:0,baseTf:"15m",baseLayer:"PL"}],true,swings);
- };
- const top=n=>run(n).find(z=>z.p2===1.63);
- assert.equal(top(9),undefined);
- assert.equal(top(10).p,1.19);
- assert.equal(top(12).p,1.19);
- assert.equal(top(13).t2,bars[11].time);
- assert.equal(run(10).find(z=>z.p2===.88).p,.80);
- assert.equal(run(10,[]).some(z=>z.p2===1.63),false);
- assert.equal(run(13,[point(1,"external"),point(6,"external",11)]).some(z=>z.p2===1.63),false);
+test("VIVK external 1.63 waits for its own bearish BOS and keeps the first confirmed internal 1.19",()=>{
+ const bars=[{time:-900000,open:.8,high:.90,low:.675,close:.8},
+   {time:0,open:.8445,high:1.63,low:.6856,close:.77},
+   ...sequence.map(b=>({...b,time:b.time+900000})),
+   {time:20*900000,open:1,high:1.27,low:.95,close:1.06},
+   {time:21*900000,open:1,high:1.14,low:.89,close:1.09},
+   {time:22*900000,open:1,high:1.1,low:.64,close:.65},
+   {time:23*900000,open:.65,high:.85,low:.64,close:.79}];
+ const points=[1,5,21].map(index=>({index,confirmationIndex:index+1,layer:"external",side:"high"}));
+ const br={index:23,referenceIndex:0,price:.675,label:"BOS",side:"low",layer:"external"};
+ function run(events,n=bars.length){
+   const swings=swingHighs(bars.map(b=>({...b,time:b.time/1000})),points,n-2,events);
+   return protectedLegHighBoxes(bars.slice(0,n),"15m",[{t:-900000,baseTf:"15m",baseLayer:"PL"}],true,swings);
+ }
+ const outer=zones=>zones.find(z=>z.p2===1.63);
+ assert.ok(run([]).some(z=>z.p2===1.19 && z.p===1.15));
+ assert.equal(outer(run([])),undefined);
+ for(const change of [{layer:"internal"},{label:"CHoCH"},{side:"high"},{referenceIndex:18},{price:.65}]){
+   assert.equal(outer(run([{...br,...change}])),undefined);
+ }
+ assert.equal(outer(run([br],24)),undefined);
+ const zone=outer(run([br]));
+ assert.deepEqual([zone.p,zone.p2,zone.dashed],[1.19,1.63,false]);
 });
