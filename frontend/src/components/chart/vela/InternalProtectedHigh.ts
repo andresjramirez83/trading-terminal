@@ -26,13 +26,13 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, origins?: Re
     let winner: Setup | undefined;
     pending = pending.filter(s => {
       if (bar.high > s.high) return false;
-      // Lock the first rebound wick after the internal low. The break
-      // confirms these two existing anchors, even on the pivot confirmation bar.
+      // Track the highest confirmed rebound after the low until the close
+      // breaks it. An early flat retest can be overtaken before that close.
       if (s.low === undefined) {
         if (trough && pivot.time > s.t) s.low = pivot.low;
         return true;
       }
-      if (s.lowerHigh === undefined && failedHigh && pivot.high < s.high) {
+      if (failedHigh && pivot.high < s.high && pivot.high > (s.lowerHigh ?? -Infinity)) {
         s.lowerHigh = pivot.high;
       }
       if (bar.close >= s.low) return true;

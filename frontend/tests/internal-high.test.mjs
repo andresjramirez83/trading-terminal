@@ -99,3 +99,20 @@ test("a lower peak during the decline needs its own bullish base",()=>{
  const fresh={t:rows[1].time,baseTf:"15m",baseLayer:"IPL"};
  assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root,fresh]),show(rows));
 });
+
+test("5m rebound replaces the low candle's repeated high before the internal break",()=>{
+ // Synthetic VIVK-style bars. A shelf at 1.10 precedes the true rebound peak.
+ const bars=[
+   [1.05,.94,1.02],[1.19,1.06,1.12],[1.17,1.05,1.10],
+   [1.10,1,1.05],[1.10,1.01,1.06],[1.08,1.04,1.06],
+   [1.15,1.05,1.12],[1.13,1.06,1.08],[1.08,.98,.99],
+   [1.16,.99,1.12],[1.10,1.02,1.06],[1.07,1.03,1.04]
+ ].map(([high,low,close],i)=>({time:i*300000,open:close,high,low,close}));
+ const run=n=>protectedLegHighBoxes(bars.slice(0,n),"5m",[
+   {t:0,baseTf:"5m",baseLayer:"PL"}
+ ]);
+ assert.deepEqual(run(9),[]);
+ const [z]=run(10);
+ assert.deepEqual([z.t,z.p2,z.p],[bars[1].time,bars[1].high,bars[6].high]);
+ assert.deepEqual(run(12),[z]);
+});
