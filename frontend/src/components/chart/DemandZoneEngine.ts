@@ -355,6 +355,17 @@ export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStr
       if (parent.layer === "internal" && parent.invalidationIndex !== undefined &&
           original.originIndex >= parent.invalidationIndex) return false;
       if (original.bottom >= parent.bottom && original.bottom <= parent.top) {
+        // A later pullback can dip into the first base and still launch
+        // a distinct leg. Keep it only when most of the new band is above
+        // the parent and a closed bar clears the entire first push.
+        if (original.originIndex > parent.confirmationIndex &&
+            original.top - parent.top > (original.top - original.bottom) / 2 + 1e-9) {
+          let peak = parent.higherHighPrice;
+          for (let i = parent.confirmationIndex + 1; i < original.originIndex; i++) {
+            peak = Math.max(peak, completed[i].high);
+          }
+          if (peak > parent.top && completed[original.confirmationIndex].close > peak + 1e-9) return false;
+        }
         if (original.layer === "major") parent.layer = "major";
         return true;
       }
