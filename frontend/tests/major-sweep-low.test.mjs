@@ -1,0 +1,29 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {majorSweepLows,newMajorSweep} from "../src/components/chart/vela/MajorSweepLow.ts";
+const bar=(time,low,close)=>({time,low,close,high:1.40,volume:100});
+const hits=[["PML",1.27],["1H swing L",1.27],["RTHL",1.28],["4H L",1.30]].map(([label,price])=>({label,price,high:false}));
+const run=(bars,marks=hits)=>majorSweepLows(bars,[{time:1,hits:marks}]);
+const rows=[bar(1,1.20,1.24),bar(2,1.22,1.31),bar(3,1.24,1.32)];
+test("POAS-style reclaim confirms without BOS, using the session edge",()=>{
+ assert.deepEqual(run(rows.slice(0,2)),[]);
+ assert.deepEqual(run(rows),[{time:1,floor:1.2,top:1.28,reclaim:1.3,confirmedAt:2}]);
+ assert.deepEqual(run([rows[0],bar(2,1.22,1.3),rows[2]]),[]);
+ assert.equal(run([bar(1,1.2,1.32),rows[1]])[0].confirmedAt,1);
+});
+test("two labels at one price, no swing, or only a touch do not qualify",()=>{
+ assert.deepEqual(run(rows,hits.slice(0,2)),[]);
+ assert.deepEqual(run(rows,hits.slice(2)),[]);
+ assert.deepEqual(run([bar(1,1.27,1.31),rows[2]]),[]);
+});
+test("equal wick holds, live lower trade immediately retires, no revival",()=>{
+ assert.equal(run([...rows,bar(4,1.20,1.31)]).length,1);
+ const lower=bar(4,1.1999,1.33);
+ assert.deepEqual(run([...rows,lower]),[]);
+ assert.deepEqual(run([...rows,lower,bar(5,1.31,1.32)]),[]);
+ assert.deepEqual(run([rows[0],bar(2,1.19,1.31),rows[2]]),[]);
+});
+test("no sound on load, repaint or history backfill",()=>{
+ for(const prev of [undefined,1,3])assert.equal(newMajorSweep(prev,rows,run(rows)),false);
+ assert.equal(newMajorSweep(2,rows,run(rows)),true);
+});

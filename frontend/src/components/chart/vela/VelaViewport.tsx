@@ -15,6 +15,7 @@ const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Mone
 import { createTapeHistoryLoader, readMarks, tapeOverlay, tapeShapes, watchMarks } from "./TapeVolume";
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
 import { rangeReclaims } from "./RangeReclaims";
+import { majorLabel, majorSweepLows, newMajorSweep, soundMajorSweep } from "./MajorSweepLow";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
 import { lineAngleLayer, lineLabelEvents, readLineLabels, setLineLabels, type LineLabelMode } from "./VelaLineAngles";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
@@ -186,6 +187,7 @@ type SessionSettings = ChartSettings["sessionBands"] & {
   levels?: boolean;
   sweeps?: boolean;
   significantSweeps?: boolean;
+  majorSweepSound?: boolean;
   closed?: boolean;
   asia?: boolean;
   london?: boolean;
@@ -376,7 +378,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
  if(registered)return;
  registerAdalineTools(defineDrawing);
  registerVelaOrderDrawings(defineDrawing);
- defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{items:[],equalPairs:[],markersOnly:false,liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
+ defineDrawing({type:OVERLAY,label:"Adaline study overlay",group:"annotations",toolbar:false,anchors:1,timeExtent:()=>"all",style:{lineColor:"#64748b",lineWidth:1},props:{majorLows:[],items:[],equalPairs:[],markersOnly:false,liveWick:null,sessionBands:null,significantSweeps:[],tapePins:[],tapeBars:[]},shapes:(c:any)=>{
    const events:Sweep[]=c.props.significantSweeps??[];
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
@@ -407,6 +409,15 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      if(item.kind==="box")out.push({kind:"rect",from:[x,y],to:[Math.max(x+1,x2),y2],fill:item.fill,stroke,hit:false});
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
+   }
+   for(const z of c.props.majorLows??[]){
+     const x=c.x(z.time), top=c.y(z.top), bottom=c.y(z.floor);
+     if(![x,top,bottom].every(Number.isFinite)||x>=c.width)continue;
+     const start=Math.max(0,x),width=c.width-start;
+     out.push({kind:"rect",from:[start,top],to:[c.width,bottom],fill:"#ffffff24",stroke:{color:"#ffffff",width:1.3},hit:false});
+     const size=Math.min(11,Math.floor((bottom-top)*.82),Math.floor(width/35));
+     if(size>=8)out.push({kind:"text",at:[start+width/2,(top+bottom)/2],text:majorLabel,color:"#ffffff",size,align:"center",baseline:"middle",hit:false,front:true});
+     else if(width>=60 && bottom-top>=8)out.push({kind:"text",at:[start+width/2,(top+bottom)/2],text:"MAJOR PL",color:"#ffffff",size:8,align:"center",baseline:"middle",hit:false,front:true});
    }
    if(c.props.equalPairs)out.push(...liquidityShapes(c,c.props.equalPairs,c.props.liveWick,c.props.markersOnly));
    out.push(...tapeShapes(c,c.props.tapePins??[],c.props.tapeHeightPct,c.props.tapeBars));
@@ -491,6 +502,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let sessionPaint:SessionPaint|null=null,sessionTail:number|undefined,sessionFirst:number|undefined,sessionCount=-1,sessionConfig:SessionSettings|undefined;
    let sessionHigh:number|undefined,sessionLow:number|undefined;
    let readSweeps:ReturnType<typeof prepareSweeps>|undefined, sweepVersion=-1;
+   let majorLows:ReturnType<typeof majorSweepLows>=[];
    let significantSweeps:Sweep[]=[], chartReclaims:Sweep[]=[], traded=false;
    setSweepRows([]);
    setToolReady(false);setActiveTool(null);setSelectedCount(0);
@@ -722,12 +734,15 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
              readSweeps=prepareSweeps(sessionBars,Number(velaInterval(timeframe)),context.data,sessionStamp);
            }
            const next=readSweeps(lastSessionBar);
+           majorLows=majorSweepLows(sessionBars,next);
+           if(config.majorSweepSound && newMajorSweep(sessionTail,sessionBars,majorLows) &&
+              Math.abs(Date.now()-lastSessionBar.time)<90000) soundMajorSweep();
            if(reset || sessionConfig!==config || sweepVersion!==context.version) {
              chartReclaims=rangeReclaims(sessionBars,next);
            }
            if(next!==significantSweeps) {significantSweeps=next;setSweepRows(next);}
          } else if(readSweeps) {
-           readSweeps=undefined; significantSweeps=[]; chartReclaims=[]; setSweepRows([]);
+           readSweeps=undefined; majorLows=[]; significantSweeps=[]; chartReclaims=[]; setSweepRows([]);
          }
          traded=!!lastSessionBar?.volume;
          sweepVersion=context.version;
@@ -745,7 +760,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          equalPairs=equalLiquidity(sessionBars.slice(0,-1));
          equalTail=tail;
        }
-       const overlayProps={markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...(markersOnly?[]:highItems)]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const overlayProps={majorLows,markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...(markersOnly?[]:highItems)]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -1057,7 +1072,11 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
        </div>
        <label style={{display:"flex",alignItems:"center",gap:6}}>
          <input type="checkbox" checked={sessionOptions.significantSweeps!==false} onChange={e=>updateSessionSettings({significantSweeps:e.target.checked})}/>
-         Day/week reclaims and full sweep list
+         Day/week reclaims, major swing lows and sweep list
+       </label>
+       <label style={{display:"flex",alignItems:"center",gap:6}}>
+         <input type="checkbox" disabled={sessionOptions.significantSweeps===false} checked={!!sessionOptions.majorSweepSound} onChange={e=>updateSessionSettings({majorSweepSound:e.target.checked})}/>
+         Major sweep sound
        </label>
        <label style={{display:"flex",alignItems:"center",gap:6}}>
          <input type="checkbox" checked={sessionOptions.enabled} onChange={e=>updateSessionSettings({enabled:e.target.checked})}/>
