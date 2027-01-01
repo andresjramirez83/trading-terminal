@@ -3,7 +3,7 @@ import json
 import time
 from urllib.request import urlopen
 
-deadline = time.monotonic() + 120
+deadline = time.monotonic() + 240
 reason = "No demand worker responded"
 while time.monotonic() < deadline:
     try:
@@ -15,13 +15,18 @@ while time.monotonic() < deadline:
         watch = health.get("demand_zone_watch") or {}
         if watch.get("background_worker_lock_held"):
             reason = watch.get("last_error") or "Waiting for the first scan"
-            if watch.get("last_check") and not watch.get("last_error"):
+            frames = watch.get("frames", {})
+            ready = [tf for tf, info in frames.items() if info.get("last_refresh")
+                     and not info.get("last_error") and info.get("symbols") == watch.get("watched_count")]
+            if set(ready) != {"1m", "5m", "15m", "1h"}:
+                reason = f"Waiting for all four demand intervals. {frames}"
+            elif watch.get("last_check") and not watch.get("last_error"):
                 watch.pop("watched_symbols", None)
                 print(json.dumps(watch, indent=2))
-                if (watch.get("engine") == "vela-5m" and watch.get("enabled") and
+                if (watch.get("engine") == "vela-multi" and watch.get("enabled") and
                         watch.get("running") and watch.get("notify_phone") and
                         health.get("pushover_configured") and watch.get("watched_count")):
-                    print("Demand worker ready. Pushover configured.")
+                    print("All four demand intervals refreshed. Pushover configured.")
                     break
                 raise SystemExit("Check worker, watchlists and phone settings")
     time.sleep(2)

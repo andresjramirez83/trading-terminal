@@ -28,3 +28,29 @@ test('batch engine yields active Vela zones with stable origins',()=>{
   assert.ok(zones.every(z=>z.active && z.top>z.bottom && z.confirmed<=rows.at(-1).time+300000));
   assert.equal(new Set(zones.map(z=>z.id)).size,zones.length);
 });
+
+test('native bars determine zone identity and close time on each interval',()=>{
+  const ids=new Set();
+  for(const [tf,seconds] of Object.entries({'1m':60,'5m':300,'15m':900,'1h':3600})){
+    const bar={time:1800000000,close:11};
+    const snap={asOfIndex:1,lines:[],breaks:[{index:1,side:'high',referenceIndex:0,label:'CHoCH',price:10}]};
+    assert.equal(bullishChange([{},bar],snap,tf).at,(bar.time+seconds)*1000);
+    let seed=2,price=2;
+    const rand=()=>((seed=seed*16807%2147483647)/2147483647);
+    const rows=Array.from({length:1000},(_,i)=>{
+      const open=price;
+      price+=rand()*.1-.048;
+      return {open,close:price,high:Math.max(open,price)+rand()*.03,low:Math.min(open,price)-rand()*.03,
+        time:1800000000000+i*seconds*1000,volume:4000};
+    });
+    const zones=demandWatch(rows,tf);
+    assert.ok(zones.length,tf);
+    for(const z of zones){
+      assert.equal(z.tf,tf);
+      assert.ok(z.id.startsWith('vela'+seconds/60+':'));
+      assert.ok(!ids.has(z.id));
+      ids.add(z.id);
+      assert.ok(rows.some(r=>r.time+seconds*1000===z.confirmed));
+    }
+  }
+});

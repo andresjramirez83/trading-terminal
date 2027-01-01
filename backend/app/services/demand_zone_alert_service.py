@@ -24,8 +24,8 @@ def _timestamp_ms(value: Any) -> int:
     return 0
 
 
-def normalize_bars(raw_bars: Iterable[Dict[str, Any]], *, now_ms: Optional[int] = None) -> List[Dict[str, float]]:
-    """Normalize completed 5-minute bars for automatic demand-zone detection."""
+def normalize_bars(raw_bars: Iterable[Dict[str, Any]], *, now_ms: Optional[int] = None, period_ms: int = 300_000) -> List[Dict[str, float]]:
+    """Normalize completed native bars for automatic demand-zone detection."""
     current_ms = int(now_ms or datetime.now(timezone.utc).timestamp() * 1000)
     rows: Dict[int, Dict[str, float]] = {}
 
@@ -36,9 +36,9 @@ def normalize_bars(raw_bars: Iterable[Dict[str, Any]], *, now_ms: Optional[int] 
         if ts <= 0:
             continue
 
-        # Native 5-minute bars are stamped at the beginning of their bucket.
-        # A zone must never be confirmed from a still-forming 5-minute candle.
-        if ts + 5 * 60_000 > current_ms:
+        # Native bars are stamped at the beginning of their bucket.
+        # A zone must never be confirmed from a still-forming candle.
+        if ts + period_ms > current_ms:
             continue
 
         open_price = _safe_float(raw.get("open", raw.get("o")))

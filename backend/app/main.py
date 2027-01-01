@@ -52,10 +52,9 @@ from app.services.moomoo_level2_service import moomoo_level2_service
 from app.services.alpaca_ws import alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
-from app.services.demand_zone_alert_service import (
-    nearest_relevant_zone,
+from app.services.demand_watch import (
+    FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
 )
-from app.services.demand_watch import build_watch, visit as demand_visit, sent as demand_sent
 from app.services.signal_engine import (
     SignalEngineConfig,
     evaluate_symbol_signal,
@@ -702,17 +701,17 @@ chart_object_alert_phone_test_last_sent_monotonic = 0.0
 # === DEMAND-ZONE WATCHLIST PUSH ALERTS ===
 # This path is intentionally independent from the manually armed generic alert
 # symbols. The user explicitly wants every Manual Watchlist + Scanner Watchlist
-# symbol watched for automatic 5-minute demand-zone proximity.
+# symbol watched for automatic multi-timeframe demand alerts.
 DEMAND_ZONE_ALERT_ENABLED = os.getenv("DEMAND_ZONE_ALERT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
 DEMAND_ZONE_ALERT_NEAR_PCT = max(0.05, float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT", "1.0") or "1.0"))
 DEMAND_ZONE_ALERT_POLL_SECONDS = max(10, int(os.getenv("DEMAND_ZONE_ALERT_POLL_SECONDS", "15") or "15"))
-DEMAND_ZONE_ALERT_ZONE_REFRESH_SECONDS = max(60, int(os.getenv("DEMAND_ZONE_ALERT_ZONE_REFRESH_SECONDS", "300") or "300"))
 DEMAND_ZONE_ALERT_MAX_BARS = max(120, min(1499, int(os.getenv("DEMAND_ZONE_ALERT_MAX_BARS", "1499") or "1499")))
 DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS = max(300, int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS", "600") or "600"))
 DEMAND_ZONE_ALERT_STATE_FILE = APP_STATE_DIR / "demand_zone_alert_state.json"
 
 demand_zone_alert_task: Optional[asyncio.Task] = None
-demand_zone_alert_zone_cache: Dict[str, List[Dict[str, Any]]] = {}
+demand_frames = {tf: {"zones": {}, "refresh": None, "symbols": (), "error": None}
+                 for tf in DEMAND_FRAMES}
 demand_zone_alert_runtime_state: Dict[str, Dict[str, Any]] = {}
 demand_zone_alert_last_check: Optional[datetime] = None
 demand_zone_alert_last_zone_refresh: Optional[datetime] = None
@@ -721,7 +720,7 @@ demand_zone_alert_last_error: Optional[str] = None
 demand_zone_alert_last_alert: Optional[Dict[str, Any]] = None
 demand_zone_alert_last_symbols: List[str] = []
 demand_zone_alert_last_sources: Dict[str, List[str]] = {}
-demand_zone_alert_last_refresh_signature: str = ""
+
 
 def _chart_object_alert_phone_configured() -> bool:
     return bool(
@@ -3545,25 +3544,18 @@ def _merge_bulk_bar_maps(*maps: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Li
     }
 
 
-async def _refresh_demand_zone_cache(symbols: List[str]) -> None:
-    global demand_zone_alert_zone_cache, demand_zone_alert_last_zone_refresh
-
-    if not symbols:
-        demand_zone_alert_zone_cache = {}
-        demand_zone_alert_last_zone_refresh = datetime.now(timezone.utc)
-        return
-
+async def _refresh_demand_zone_cache(symbols, tf):
+    native, seconds, days, _ = DEMAND_FRAMES[tf]
     market = get_alpaca_market_service()
     now = datetime.now(timezone.utc)
-    start = now - timedelta(days=14)
-
+    start = now - timedelta(days=days)
     sip_rows = await market.get_bulk_bars(
         symbols,
-        timeframe="5Min",
+        timeframe=native,
         start=start,
         end=now,
         feed=market.feed,
-        chunk_size=200,
+        chunk_size=25,
         concurrency=3,
     )
 
@@ -3572,37 +3564,54 @@ async def _refresh_demand_zone_cache(symbols: List[str]) -> None:
         try:
             overnight_rows = await market.get_bulk_bars(
                 symbols,
-                timeframe="5Min",
+                timeframe=native,
                 start=start,
                 end=now,
                 feed=market.overnight_feed,
-                chunk_size=200,
+                chunk_size=25,
                 concurrency=3,
             )
         except Exception as exc:
             print(f"[demand-zone-alert] BOATS zone history unavailable: {exc}", flush=True)
 
     merged = _merge_bulk_bar_maps(overnight_rows, sip_rows)
-    demand_zone_alert_zone_cache = await asyncio.to_thread(
-        build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000)
+    zones = await asyncio.to_thread(
+        build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000), tf
     )
-    demand_zone_alert_last_zone_refresh = now
-    active = {_demand_zone_state_key(symbol, z) for symbol, zones in demand_zone_alert_zone_cache.items() for z in zones}
-    retired = [key for key in demand_zone_alert_runtime_state if "::vela5:" in key
-               and key.split("::")[0] in merged and key not in active]
-    for key in retired:
-        del demand_zone_alert_runtime_state[key]
-    if retired:
-        _save_demand_zone_alert_state()
-    print(
-        f"[demand-zone-alert] zones refreshed symbols={len(symbols)} "
-        f"active_zones={sum(len(rows) for rows in demand_zone_alert_zone_cache.values())}",
-        flush=True,
-    )
+    # Publish the entire interval together. A failed calculation cannot erase another frame.
+    demand_frames[tf].update(zones=zones, refresh=now, symbols=tuple(symbols), error=None)
+    print(f"[demand-zone-alert] {tf} refreshed symbols={len(symbols)} "
+          f"active_zones={sum(map(len, zones.values()))}", flush=True)
 
 
-def _demand_zone_state_key(symbol: str, zone: Dict[str, Any]) -> str:
-    return f"{symbol.upper()}::{zone.get('id') or ''}"
+async def _demand_refresh_loop(tf, slot):
+    global demand_zone_alert_last_zone_refresh
+    frame = demand_frames[tf]
+    seconds = DEMAND_FRAMES[tf][1]
+    while True:
+        try:
+            symbols = tuple(demand_zone_alert_last_symbols)
+            now = time.time()
+            last = frame["refresh"]
+            due = not last or int(now - 10) // seconds > int(last.timestamp()) // seconds
+            if DEMAND_ZONE_ALERT_ENABLED and symbols and (due or frame["symbols"] != symbols or frame["error"]):
+                async with slot:
+                    await _refresh_demand_zone_cache(list(symbols), tf)
+                    demand_zone_alert_last_zone_refresh = frame["refresh"]
+        except Exception as exc:
+            frame["error"] = str(exc) or type(exc).__name__
+            print(f"[demand-zone-alert] {tf} refresh failed: {exc}", flush=True)
+            await asyncio.sleep(15)
+        await asyncio.sleep(2)
+
+
+def _demand_frame_health():
+    return {tf: {"active_zones": sum(map(len, frame["zones"].values())),
+                 "symbols": len(frame["symbols"]),
+                 "last_refresh": frame["refresh"].isoformat() if frame["refresh"] else None,
+                 "last_error": frame["error"],
+                 "refresh_seconds": DEMAND_FRAMES[tf][1]}
+            for tf, frame in demand_frames.items()}
 
 
 def _parse_iso_utc(value: Any) -> Optional[datetime]:
@@ -3634,27 +3643,26 @@ async def _send_demand_zone_push(
     source_label = " + ".join(sources) if sources else "Watchlist"
     bottom = float(zone.get("bottom") or 0.0)
     top = float(zone.get("top") or 0.0)
+    interval = DEMAND_FRAMES[zone["tf"]][3]
+    title = phone_title(zone["tf"], symbol, event, zone.get("change"))
     if event == "break":
         change = zone["change"]
-        title = f"Demand Zone · Bullish {change['label']} · {symbol}"
         message = (
-            f"{symbol} entered 5m demand {_format_demand_zone_price(bottom)}-"
+            f"{symbol} entered {interval} demand {_format_demand_zone_price(bottom)}-"
             f"{_format_demand_zone_price(top)} then closed at {change['close']:.4f} "
             f"above {change['price']:.4f} | {source_label} Watchlist"
         )
         priority = 1
     elif event == "inside":
-        title = f"Demand Zone ENTERED · {symbol}"
         message = (
-            f"{symbol} entered 5m demand {_format_demand_zone_price(bottom)}-"
+            f"{symbol} entered {interval} demand {_format_demand_zone_price(bottom)}-"
             f"{_format_demand_zone_price(top)} | price {_format_demand_zone_price(price)} "
             f"| {source_label} Watchlist"
         )
         priority = 1
     else:
-        title = f"Demand Zone NEAR · {symbol}"
         message = (
-            f"{symbol} is {distance_pct:.2f}% above 5m demand "
+            f"{symbol} is {distance_pct:.2f}% above {interval} demand "
             f"{_format_demand_zone_price(bottom)}-{_format_demand_zone_price(top)} "
             f"| price {_format_demand_zone_price(price)} | {source_label} Watchlist"
         )
@@ -3666,10 +3674,22 @@ async def _send_demand_zone_push(
 
 
 async def run_demand_zone_alert_loop() -> None:
+    # Serialize history jobs to bound server memory while live trade polling continues.
+    slot = asyncio.Semaphore(1)
+    jobs = [asyncio.create_task(_demand_refresh_loop(tf, slot)) for tf in DEMAND_FRAMES]
+    try:
+        await _poll_demand_zones()
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def _poll_demand_zones() -> None:
     global demand_zone_alert_runtime_state
     global demand_zone_alert_last_check, demand_zone_alert_last_error
     global demand_zone_alert_last_alert, demand_zone_alert_last_symbols
-    global demand_zone_alert_last_sources, demand_zone_alert_last_refresh_signature
+    global demand_zone_alert_last_sources
 
     print("[demand-zone-alert] started", flush=True)
     demand_zone_alert_runtime_state = _load_demand_zone_alert_state()
@@ -3683,20 +3703,6 @@ async def run_demand_zone_alert_loop() -> None:
             symbols, source_map = get_demand_zone_watch_symbols()
             demand_zone_alert_last_symbols = list(symbols)
             demand_zone_alert_last_sources = dict(source_map)
-            signature = "|".join(symbols)
-            now = datetime.now(timezone.utc)
-
-            refresh_due = (
-                signature != demand_zone_alert_last_refresh_signature
-                or (demand_zone_alert_last_zone_refresh is not None and
-                    int(now.timestamp() - 10) // 300 > int(demand_zone_alert_last_zone_refresh.timestamp()) // 300)
-                or demand_zone_alert_last_zone_refresh is None
-                or (now - demand_zone_alert_last_zone_refresh).total_seconds() >= DEMAND_ZONE_ALERT_ZONE_REFRESH_SECONDS
-            )
-            if refresh_due:
-                await _refresh_demand_zone_cache(symbols)
-                demand_zone_alert_last_refresh_signature = signature
-
             if not symbols:
                 demand_zone_alert_last_check = datetime.now(timezone.utc)
                 demand_zone_alert_last_error = None
@@ -3713,60 +3719,51 @@ async def run_demand_zone_alert_loop() -> None:
                 trade_ms = int(trade.get("time") or 0)
                 if price <= 0 or not 0 <= now_ms - trade_ms <= MAX_TRADE_AGE * 1000:
                     continue
-                zones = demand_zone_alert_zone_cache.get(symbol, [])
-                nearest = nearest_relevant_zone(zones, price)
                 candidates = []
-                for zone in zones:
-                    key = _demand_zone_state_key(symbol, zone)
-                    entry = demand_zone_alert_runtime_state.setdefault(key, {})
-                    previous = entry.copy()
-                    events = demand_visit(entry, zone, price, trade_ms, now_ms,
-                                          DEMAND_ZONE_ALERT_NEAR_PCT, DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS)
-                    if entry != previous:
-                        entry.update(symbol=symbol, zone_id=zone["id"], updated_at=datetime.now(timezone.utc).isoformat())
-                        state_changed = True
-                    for event, distance in events:
-                        # A breakout can be far above its original zone.
-                        if event == "break" or (nearest and nearest["id"] == zone["id"]):
-                            candidates.append((event, distance, zone, entry))
+                for tf, frame in demand_frames.items():
+                    refreshed = frame["refresh"]
+                    if frame["error"] or not refreshed:
+                        continue
+                    if now_ms / 1000 - refreshed.timestamp() > DEMAND_FRAMES[tf][1] + 60:
+                        continue
+                    items, changed = candidates_for_frame(
+                        frame["zones"].get(symbol, []), price, trade_ms, now_ms,
+                        DEMAND_ZONE_ALERT_NEAR_PCT, DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS,
+                        demand_zone_alert_runtime_state, symbol,
+                    )
+                    candidates.extend(items)
+                    state_changed |= changed
                 if not candidates or not backend_alert_config.notify_phone:
                     continue
                 if not await allow_market_alert(symbol, signal_price=price):
                     demand_zone_alert_gate_counts["blocked"] += 1
                     continue
                 demand_zone_alert_gate_counts["allowed"] += 1
-                # One structural close can confirm several overlapping bands.
-                breaks = [c for c in candidates if c[0] == "break"]
-                if breaks:
-                    candidates = [c for c in candidates if c[0] != "break"]
-                    candidates.append(max(breaks, key=lambda c: (c[3]["entered"], c[2]["top"])))
-                for event, distance, zone, entry in candidates:
+                for event, distance, zone, entry, matches in candidates:
                     await _send_demand_zone_push(symbol, zone, price, event, distance, source_map.get(symbol, []))
-                    demand_sent(entry, event)
-                    if event == "break":
-                        for item in breaks:
-                            demand_sent(item[3], event)
+                    for match in matches:
+                        demand_sent(match, event)
                     sent_at = datetime.now(timezone.utc).isoformat()
                     entry["updated_at"] = sent_at
                     demand_zone_alert_last_alert = {
-                        "symbol": symbol, "event": event, "price": price,
+                        "symbol": symbol, "timeframe": zone["tf"], "event": event, "price": price,
                         "zone_bottom": zone["bottom"], "zone_top": zone["top"],
                         "distance_pct": distance, "sources": source_map.get(symbol, []),
                         "sent_at": sent_at, "change": zone.get("change") if event == "break" else None,
                     }
                     _save_demand_zone_alert_state()
-                    print(f"[demand-zone-alert] sent symbol={symbol} event={event} price={price:.4f}", flush=True)
+                    print(f"[demand-zone-alert] sent symbol={symbol} tf={zone['tf']} event={event} price={price:.4f}", flush=True)
 
-            # Bound persisted state to currently cached zones plus recently used
-            # records, preventing this file from growing indefinitely.
-            if len(demand_zone_alert_runtime_state) > 1000:
-                ordered = sorted(
-                    demand_zone_alert_runtime_state.items(),
-                    key=lambda item: str((item[1] or {}).get("updated_at") or ""),
-                    reverse=True,
-                )[:600]
-                demand_zone_alert_runtime_state = dict(ordered)
-                state_changed = True
+            # Retire state only after the corresponding frame has refreshed.
+            for tf, frame in demand_frames.items():
+                if not frame["refresh"] or frame["error"]:
+                    continue
+                prefix = "::vela" + str(DEMAND_FRAMES[tf][1] // 60) + ":"
+                active = {symbol + "::" + z["id"] for symbol, rows in frame["zones"].items() for z in rows}
+                for key in list(demand_zone_alert_runtime_state):
+                    if prefix in key and key not in active:
+                        del demand_zone_alert_runtime_state[key]
+                        state_changed = True
 
             if state_changed:
                 _save_demand_zone_alert_state()
@@ -4717,17 +4714,17 @@ def health():
             "background_worker_lock_held": BACKGROUND_LOCK_HELD,
             "enabled": DEMAND_ZONE_ALERT_ENABLED,
             "running": bool(demand_zone_alert_task and not demand_zone_alert_task.done()),
-            "timeframe": "5m",
+            "timeframes": list(DEMAND_FRAMES),
+            "frames": _demand_frame_health(),
             "near_pct": DEMAND_ZONE_ALERT_NEAR_PCT,
             "poll_seconds": DEMAND_ZONE_ALERT_POLL_SECONDS,
-            "zone_refresh_seconds": DEMAND_ZONE_ALERT_ZONE_REFRESH_SECONDS,
             "watch_sources": ["manual", "scanner"],
             "csma_checks_since_start": dict(demand_zone_alert_gate_counts),
-            "engine": "vela-5m", "events": ["near", "inside", "bullish BOS or CHoCH"],
+            "engine": "vela-multi", "events": ["near", "inside", "bullish BOS or CHoCH"],
             "notify_phone": backend_alert_config.notify_phone,
             "watched_count": len(demand_zone_alert_last_symbols),
             "watched_symbols": demand_zone_alert_last_symbols,
-            "active_zone_count": sum(len(rows) for rows in demand_zone_alert_zone_cache.values()),
+            "active_zone_count": sum(len(rows) for f in demand_frames.values() for rows in f["zones"].values()),
             "last_check": demand_zone_alert_last_check.isoformat() if demand_zone_alert_last_check else None,
             "last_zone_refresh": demand_zone_alert_last_zone_refresh.isoformat() if demand_zone_alert_last_zone_refresh else None,
             "last_error": demand_zone_alert_last_error,

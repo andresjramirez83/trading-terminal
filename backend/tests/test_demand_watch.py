@@ -1,6 +1,7 @@
 import json
 import unittest
-from app.services.demand_watch import build_watch, visit, sent
+from app.services.demand_watch import build_watch, visit, sent, candidates_for_frame, phone_title, FRAMES
+from app.services.demand_zone_alert_service import normalize_bars
 
 T = 1800000000000
 
@@ -53,5 +54,32 @@ class DemandWatchTest(unittest.TestCase):
         sent(self.entry, "break")
         self.assertEqual(self.poll(12, 320000), [])
 
+    def test_independent_alerts_and_phone_titles(self):
+        states = {}
+        for tf, (_, seconds, _, label) in FRAMES.items():
+            zone = dict(self.zone, tf=tf, id=f"vela{seconds//60}:same")
+            def poll(price, at):
+                return candidates_for_frame([zone], price, at, at, 1, 600, states, "XYZ")[0]
+            for price, dt, kind in [(10.02, 0, "near"), (9.8, 1000, "inside"), (12, seconds*1000, "break")]:
+                at = T + dt
+                if kind == "break":
+                    zone["change"] = {"at": at, "label": "BOS"}
+                items = poll(price, at)
+                self.assertEqual([x[0] for x in items], [kind])
+                self.assertTrue(phone_title(tf, "XYZ", kind, zone.get("change")).startswith(label + " Demand Zone"))
+                for entry in items[0][4]:
+                    sent(entry, kind)
+                self.assertFalse(poll(price, at))
+        self.assertEqual(len(states), 4)
+        self.assertEqual(phone_title("1h", "XYZ", "inside"), "1 hr Demand Zone · ENTERED · XYZ")
+
+    def test_native_close_cutoff(self):
+        bar = dict(time=T, open=1, close=1, high=2, low=1)
+        for _, seconds, _, _ in FRAMES.values():
+            ms = seconds*1000
+            self.assertFalse(normalize_bars([bar], now_ms=T+ms-1, period_ms=ms))
+            self.assertEqual(len(normalize_bars([bar], now_ms=T+ms, period_ms=ms)), 1)
+
     def test_bridge(self):
-        self.assertEqual(build_watch({}, ["EMPTY"], 1499, T), {"EMPTY": []})
+        for tf in FRAMES:
+            self.assertEqual(build_watch({}, ["EMPTY"], 1499, T, tf), {"EMPTY": []})
