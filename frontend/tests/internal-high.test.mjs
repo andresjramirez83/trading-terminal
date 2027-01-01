@@ -298,3 +298,27 @@ test("POAS-style 15m: a later 1.41 rebound cannot widen the box below the next 1
  bars[2].high=1.5687;
  assert.equal(run(8).p,1.5687);
 });
+
+test("POAS-style 1H high can follow an earlier white low with no native PL or IPL",()=>{
+ const bars=[
+   [1.05,1.11,.98,1.08],[1.08,1.52,1.06,1.40],[1.40,1.45,1.31,1.38],
+   [1.38,1.63,1.34,1.40],[1.40,1.44,1.30,1.35],[1.35,1.48,1.32,1.43],
+   [1.43,1.46,1.29,1.31],[1.31,1.34,1.20,1.24],[1.24,1.32,1.23,1.31]
+ ].map(([open,high,low,close],i)=>({time:i*3600000,open,high,low,close}));
+ const base={time:0,confirmedAt:900000};
+ const run=(lows,rows=bars,bases=[])=>protectedLegHighBoxes(rows,"1h",bases,true,[],new Set(),lows);
+ assert.deepEqual(run([]),[]);
+ assert.deepEqual(run([{time:0}]),[]);
+ assert.deepEqual(run([{time:bars[7].time,confirmedAt:bars[7].time}]),[]);
+ assert.deepEqual(run([base],bars.slice(0,-1)),[]);
+ const [zone]=run([base]);
+ assert.deepEqual([zone.t,zone.p,zone.p2,zone.label],[bars[3].time,1.48,1.63,"1h IPH 1.4800–1.6300"]);
+ assert.deepEqual(run([base],bars,[{t:bars[6].time,baseTf:"1h",baseLayer:"PL"}]),[]);
+ bars[3].low=1.24;
+ assert.deepEqual(run([base]),[]);
+ bars[3].low=1.34;
+ bars[1].high=1.63;
+ assert.deepEqual(run([base]),[]);
+ bars[1].high=1.67;
+ assert.deepEqual(run([base]),[]);
+});

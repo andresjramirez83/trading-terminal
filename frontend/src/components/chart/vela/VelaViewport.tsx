@@ -683,13 +683,16 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let swingPoints:SwingHigh[]=[];
    let protectionTail:number|undefined,protectionItems:PaintItem[]=[],highItems:PaintItem[]=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
+   let protectionLowKey="";
    const syncProtectionItems=(bars:readonly VelaBar[])=>{
      const tail=bars.at(-1)?.time;
-     if(tail===undefined || protectionTail===tail)return;
+     const lowKey=majorLows.map(z=>[z.time,z.confirmedAt].join(":")).join("|");
+     if(tail===undefined || (protectionTail===tail && protectionLowKey===lowKey))return;
+     protectionLowKey=lowKey;
      const bases=protectionBoxes(bars,timeframe);
      protectionItems=bases;
      const demandSweeps=new Set(latest.filter(item=>item.demandSweep).map(item=>item.t));
-     highItems=protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints,demandSweeps);
+     highItems=protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints,demandSweeps,majorLows);
      protectionTail=tail;
    };
    const paint=()=>{

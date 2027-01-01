@@ -1,10 +1,10 @@
 type Bar = { time: number; open: number; high: number; low: number; close: number };
-type Setup = { t: number; high: number; nextHigh: number; bodyTop: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
+type Setup = { t: number; high: number; nextHigh: number; bodyTop: number; wickLow: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
 type Zone = { t: number; p: number; p2: number; t2?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
 // when confirming a pivot with its right-hand neighbor.
-export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void, demandSweeps?: ReadonlySet<number>) {
+export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (time: number) => boolean = () => true, onBreak?: (origin:number, high:number, at:number) => void, demandSweeps?: ReadonlySet<number>, requireSweepCloseBefore = -Infinity) {
   const zones: Zone[] = [];
   let pending: Setup[] = [];
   for (let i = 2; i < bars.length - 1; i++) {
@@ -23,7 +23,7 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
     if (peak && eligible(pivot.time) &&
         !zones.some(z => z.t2 === undefined && pivot.high === z.p2)) {
       pending.push({ t: pivot.time, high: pivot.high, nextHigh: bar.high,
-        bodyTop: Math.max(pivot.open, pivot.close),
+        bodyTop: Math.max(pivot.open, pivot.close), wickLow: pivot.low,
         sweepLow: demandSweeps?.has(pivot.time) ? pivot.low : undefined });
     }
     let winner: Setup | undefined;
@@ -42,6 +42,7 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
         s.lowerHigh = pivot.high;
       }
       if (bar.close >= s.low && !(s.brokeBeforeRebound && s.lowerHigh !== undefined)) return true;
+      if (s.t < requireSweepCloseBefore && !s.brokeBeforeRebound && bar.close >= s.wickLow) return true;
       if (s.lowerHigh === undefined) return false;
       if (!winner || s.high > winner.high) winner = s;
       return false;
@@ -124,12 +125,17 @@ type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
 export function protectedLegHighBoxes(
   bars: readonly Bar[], tf: string, bases: readonly BullishBase[], includeCandidates = false, swings?: readonly SwingHigh[],
   demandSweeps?: ReadonlySet<number>,
+  majorLows: readonly {time:number;confirmedAt?:number}[] = [],
 ) {
   const native = bases.filter(b => b.baseTf === tf)
     .sort((a, b) => a.t - b.t);
-  if (!native.length) return [];
   const major = native.filter(b => b.baseLayer === "PL").at(-1);
-  const start = major?.t ?? native[0].t;
+  const nativeStart=major?.t ?? native[0]?.t ?? Infinity;
+  // A confirmed white low can start a leg before the first IPL. Preserve
+  // the latest native PL reset and never let a later low qualify older highs.
+  const white=majorLows.filter(z=>z.confirmedAt!==undefined && z.time>=(major?.t??-Infinity));
+  const start=Math.min(nativeStart,...white.map(z=>Math.max(z.time,z.confirmedAt!)));
+  if(!Number.isFinite(start))return [];
   // A local swing can qualify below an earlier peak in the same leg.
   // The base candle itself cannot also be a protected high.
   const baseTimes = new Set(native.map(b => b.t));
@@ -144,7 +150,17 @@ export function protectedLegHighBoxes(
     return !s.external && index!==undefined && confirmationIndex!==undefined
       ? [{index,confirmationIndex,higherHigh:s.higherHigh}] : [];
   }));
-  const eligible = (t:number) => t>start && !baseTimes.has(t) && !blocked.has(indices.get(t) ?? -1);
+  // White-low-only legs need a strict take of the preceding local high.
+  // Compare completed peaks rather than consecutive bars on the same rise.
+  const swept=new Set<number>();
+  let priorPeak:number|undefined;
+  for(let i=2;i<=last;i++){
+    const left=bars[i-2],prev=bars[i-1],b=bars[i];
+    if(prev.high>=left.high && prev.high>b.high)priorPeak=prev.high;
+    if(priorPeak!==undefined && b.high>priorPeak)swept.add(b.time);
+  }
+  const eligible = (t:number) => t>start && !baseTimes.has(t) &&
+    (t>nativeStart || swept.has(t)) && !blocked.has(indices.get(t) ?? -1);
   const external = new Map(closed.filter(s => s.external).map(s => [s.time, s]));
   const internal = new Set(closed.filter(s => !s.external).map(s => s.time));
   const classified = new Set(closed.map(s => s.time));
@@ -161,7 +177,7 @@ export function protectedLegHighBoxes(
   const breaks: {origin:number;high:number;at:number}[] = [];
   const confirmed = internalHighBoxes(bars, tf, t => eligible(t) && !outerOrigins.has(t), (origin, high, at) => {
     breaks.push({origin, high, at});
-  }, demandSweeps);
+  }, demandSweeps, nativeStart);
   if (!includeCandidates) return confirmed;
 
   let rangeHigh = -Infinity;
@@ -209,6 +225,8 @@ export function protectedLegHighBoxes(
       // Don't flash a box on a new range extreme awaiting classification.
       continue;
     }
+    // Do not turn a white low alone into provisional yellow boxes.
+    if(peak.time<=nativeStart)continue;
     candidates.push({t: peak.time, p: right.high, p2: peak.high});
     if (candidates.length > 24) candidates.shift();
   }
