@@ -1,6 +1,6 @@
 type Bar = { time: number; open: number; high: number; low: number; close: number };
 type Setup = { t: number; high: number; nextHigh: number; bodyTop: number; wickLow: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
-type Zone = { t: number; p: number; p2: number; t2?: number };
+type Zone = { t: number; p: number; p2: number; t2?: number; confirmedAt?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
 // when confirming a pivot with its right-hand neighbor.
@@ -55,14 +55,14 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
       const p = tf.toLowerCase() === "4h" || (lowerHigh < bodyTop && nextHigh >= bodyTop)
         ? nextHigh : lowerHigh;
       onBreak?.(t, p2, bar.time);
-      zones.push({ t, p, p2 });
+      zones.push({ t, p, p2, confirmedAt:bar.time });
       // Consume the rebound peaks used by this zone, preserving independent setups.
       pending = pending.filter(s => s.high < lowerHigh || s.high > p2);
       if (zones.length > 24) zones.shift();
     }
   }
-  return zones.map(({ t, p, p2, t2 }) => ({
-    kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
+  return zones.map(({ t, p, p2, t2, confirmedAt }) => ({
+    kind: "box" as const, t, p, p2, t2, confirmedAt, extend: t2 === undefined,
     color: "#facc15", fill: "#facc152e",
     label: t2 === undefined ? tf + " IPH " + p.toFixed(4) + "–" + p2.toFixed(4) : ""
   }));
@@ -152,7 +152,7 @@ function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:S
     if(trough!==undefined && bar.close<trough)trough=undefined;
     if(pending && bar.close<pending.floor){
       const k=pending.peak;
-      zones.push({t:bars[k].time,p:bars[k+1].high,p2:bars[k].high});
+      zones.push({t:bars[k].time,p:bars[k+1].high,p2:bars[k].high,confirmedAt:bar.time});
       if(zones.length>24)zones.shift();
       pending=undefined;
     }
@@ -168,6 +168,7 @@ export function protectedLegHighBoxes(
   bars: readonly Bar[], tf: string, bases: readonly BullishBase[], includeCandidates = false, swings?: readonly SwingHigh[],
   demandSweeps?: ReadonlySet<number>,
   majorLows: readonly {time:number;confirmedAt?:number}[] = [],
+  includeSweepSetups = false,
 ) {
   const native = bases.filter(b => b.baseTf === tf)
     .sort((a, b) => a.t - b.t);
@@ -221,9 +222,9 @@ export function protectedLegHighBoxes(
     breaks.push({origin, high, at});
   }, demandSweeps, nativeStart);
   const continuation = bearishContinuationHighs(bars,start,new Set([...baseTimes,...outerOrigins]));
-  for(const {t,p,p2,t2} of continuation){
+  for(const {t,p,p2,t2,confirmedAt} of continuation){
     const existing=confirmed.findIndex(z=>z.t===t);
-    const box={kind:"box" as const,t,p,p2,t2,extend:t2===undefined,
+    const box={kind:"box" as const,t,p,p2,t2,confirmedAt,extend:t2===undefined,
       color:"#facc15",fill:"#facc152e",
       label:t2===undefined ? tf+" IPH "+p.toFixed(4)+"–"+p2.toFixed(4) : ""};
     if(existing<0)confirmed.push(box);
@@ -248,6 +249,12 @@ export function protectedLegHighBoxes(
     if (candidates.some(z => z.t2 === undefined && z.p2 === peak.high) ||
         confirmed.some(z => z.t < peak.time && (z.t2 === undefined || z.t2 > peak.time) &&
           z.p2 === peak.high)) continue;
+    // For seller tracking only, a 4H sweep is formed at the next close.
+    // Keep structural BOS confirmation independent of this earlier setup.
+    if(includeSweepSetups && tf.toLowerCase()==="4h" && swept.has(peak.time)){
+      candidates.push({t:peak.time,p:right.high,p2:peak.high,confirmedAt:right.time});
+      continue;
+    }
     const swing = external.get(peak.time);
     // A nested internal peak can also carry an external tag. Until an
     // external break, keep its internal candidate visible exactly once.
@@ -271,7 +278,7 @@ export function protectedLegHighBoxes(
         if (bar.time >= bosAt && bar.close < peak.low) closeAt ??= bar.time;
       }
       if (closeAt === undefined || (sweptAt !== undefined && sweptAt <= swing.confirmedAt)) continue;
-      outer.push({t:peak.time, p:tf.toLowerCase()==="4h" ? right.high : anchor.high, p2:peak.high, t2:sweptAt});
+      outer.push({t:peak.time, p:tf.toLowerCase()==="4h" ? right.high : anchor.high, p2:peak.high, t2:sweptAt,confirmedAt:Math.max(closeAt,swing.confirmedAt)});
       continue;
     } else if (swings && peak.high > rangeHigh && !classified.has(peak.time)) {
       // Don't flash a box on a new range extreme awaiting classification.
@@ -282,11 +289,11 @@ export function protectedLegHighBoxes(
     candidates.push({t: peak.time, p: right.high, p2: peak.high});
     if (candidates.length > 24) candidates.shift();
   }
-  return [...candidates.map(({t, p, p2, t2}) => ({
+  return [...candidates.map(({t, p, p2, t2, confirmedAt}) => ({
     kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
-    color: "#facc15", fill: "#facc1514", dashed: true, label: ""
-  })), ...outer.slice(-24).map(({t,p,p2,t2}) => ({
-    kind:"box" as const, t,p,p2,t2, extend:t2 === undefined,
+    color: "#facc15", fill: "#facc1514", confirmedAt, dashed: true, label: ""
+  })), ...outer.slice(-24).map(({t,p,p2,t2,confirmedAt}) => ({
+    kind:"box" as const, t,p,p2,t2, confirmedAt, extend:t2 === undefined,
     color:"#facc15", fill:"#facc152e", dashed:false,
     label:t2 === undefined ? tf+" PH "+p.toFixed(4)+"–"+p2.toFixed(4) : ""
   })), ...confirmed];
@@ -322,4 +329,38 @@ export function demandSweepMarkers(
   return internalDemandSweeps(bars, asOf, demands, points).slice(-24).map(index => ({
     index, price: bars[index].high, label: "SWEEP",
   }));
+}
+
+
+type SellerBox = Zone & {kind:"box"; extend:boolean; color:string; fill:string; label:string; dashed?:boolean};
+type TrackedHigh = SellerBox & {formedAt:number; tapAt?:number};
+
+// Input ends with the forming bar. Cache closed history, then evaluate
+// the live wick separately so an intrabar sweep immediately removes a target.
+export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly SellerBox[]):TrackedHigh[]{
+  const result:TrackedHigh[]=[];
+  const indices=new Map(bars.map((b,i)=>[b.time,i]));
+  for(const box of boxes){
+    if(!box.extend || box.t2!==undefined || box.confirmedAt===undefined)continue;
+    const origin=indices.get(box.t);
+    if(origin===undefined || origin+2>=bars.length)continue;
+    const formedAt=tf.toLowerCase()==="4h"?bars[origin+1].time:box.confirmedAt;
+    let tapAt:number|undefined, taken=false;
+    for(let i=origin+2;i<bars.length-1;i++){
+      const b=bars[i];
+      if(b.high>box.p2){taken=true;break;}
+      if(b.time>formedAt && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;
+    }
+    if(!taken)result.push({...box,formedAt,tapAt,dashed:false,fill:"#facc152e",
+      label:tf+" Liquidity "+box.p2.toFixed(4)});
+  }
+  return result;
+}
+
+export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
+  return tracked.flatMap(z=>{
+    if(live && live.high>z.p2)return [];
+    const tapAt=z.tapAt??(live && live.time>z.formedAt && live.high>=z.p && live.low<=z.p2 ? live.time : undefined);
+    return tapAt===undefined?[]:[{...z,tapAt,t:tapAt,origin:z.t}];
+  });
 }

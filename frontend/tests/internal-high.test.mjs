@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers,swingHighs} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {trackSellerZones,activeSellerZones,internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers,swingHighs} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -448,4 +448,38 @@ test("POAS 4H server replay checks the November 3.83 peak against its next wick"
  }
  assert.ok(boxes.some(z=>z.p2===3.83&&z.t>=Date.parse("2026-11-01")&&z.t<Date.parse("2026-12-02")),
    "Missing November POAS 3.83 peak. Check 4H history coverage and session alignment.");
+});
+
+test("4H sweep waits for the adjacent close and a separate tap, even before BOS",()=>{
+ const bars=[2,3,2.5,4.77,3.32,3.1,3.32,4.77,4.78,3.6].map((high,i)=>
+   ({time:i*14400000,open:1.8,high,low:1.7,close:1.9}));
+ const read=n=>{
+   const rows=bars.slice(0,n);
+   const raw=protectedLegHighBoxes(rows,"4h",[{t:0,baseTf:"4h",baseLayer:"PL"}],true,[],undefined,[],true);
+   const tracked=trackSellerZones(rows,"4h",raw);
+   return [tracked,activeSellerZones(tracked,rows.at(-1))];
+ };
+ assert.deepEqual(read(5),[[],[]]);
+ const [hidden,visible]=read(6);
+ assert.equal(hidden.length,1);
+ assert.deepEqual(visible,[]);
+ const [z]=read(7)[1];
+ assert.deepEqual([z.origin,z.formedAt,z.tapAt,z.p,z.p2],[bars[3].time,bars[4].time,bars[6].time,3.32,4.77]);
+ assert.equal(read(8)[1][0].tapAt,bars[6].time);
+ assert.deepEqual(read(9)[1],[]);
+ assert.deepEqual(read(10)[1],[]);
+ bars[6].high=3.85;
+ bars[6].close=3.7;
+ assert.equal(read(8)[1][0].tapAt,bars[6].time);
+ bars[6].high=4.8;
+ assert.deepEqual(read(7)[1],[]);
+});
+test("15m formation and earlier rebound cannot activate their own zone",()=>{
+ const run=n=>{
+   const rows=sequence.slice(0,n);
+   return activeSellerZones(trackSellerZones(rows,"15m",show(rows)),rows.at(-1));
+ };
+ assert.deepEqual(run(13),[]);
+ assert.equal(run(14)[0].tapAt,sequence[13].time);
+ assert.equal(run(sequence.length).length,1);
 });
