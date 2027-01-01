@@ -20,21 +20,21 @@ def clock(ms):
     return datetime.fromtimestamp(ms / 1000, PT).strftime("%H:%M:%S")
 
 
-def snapshots(rows, tf, first, end):
+def snapshots(rows, tf, first, end, signals=False):
     """Use completed prefixes only, starting with the latest pre-open snapshot."""
     _, seconds, days, _ = FRAMES[tf]
     step = seconds * 1000
     start = (first - 10000) // step * step
     js = """
       import {readFileSync} from 'node:fs';
-      const {demandWatch}=await import(process.argv[1]);
+      const {demandSnapshot}=await import(process.argv[1]);
       const {rows,tf,step,start,end,days,limit}=JSON.parse(readFileSync(0,'utf8'));
       const result=[];
       let i=0,j=0;
       for(let t=start;t<end;t+=step){
         while(j<rows.length && rows[j].time+step<=t)j++;
         while(i<j && rows[i].time<t+10000-days*86400000)i++;
-        result.push([t+10000,demandWatch(rows.slice(Math.max(i,j-limit),j),tf)]);
+        result.push([t+10000,demandSnapshot(rows.slice(Math.max(i,j-limit),j),tf)]);
       }
       process.stdout.write(JSON.stringify(result));
     """
@@ -46,10 +46,12 @@ def snapshots(rows, tf, first, end):
                           timeout=300, env={"PATH": os.environ["PATH"], "TZ": "UTC"})
     if proc.returncode:
         raise RuntimeError(proc.stderr[-750:])
-    return json.loads(proc.stdout)
+    result = json.loads(proc.stdout)
+    return result if signals else [[t,d["zones"]] for t,d in result]
 
 
-async def tape(market, symbol, start, end):
+async def tape(market, symbol, start, end, live_ticks=None):
+    from app.services.trade_flags import minute_trade_update_flags
     # Approximate the latest-trade feed, keeping eligible prints for touch timing.
     params = dict(start=start.isoformat(), end=end.isoformat(), feed="sip", limit=10000, sort="asc")
     ticks = []
@@ -60,6 +62,8 @@ async def tape(market, symbol, start, end):
                 continue
             stamp = datetime.fromisoformat(row["t"].replace("Z", "+00:00"))
             ticks.append((int(stamp.timestamp()*1000), float(row["p"])))
+            if live_ticks is not None and minute_trade_update_flags(row)[0]:
+                live_ticks.append(ticks[-1])
         token = data.get("next_page_token")
         if not token:
             break
@@ -141,7 +145,7 @@ def report(tf, results, blocked, touches):
         print(f"15m first observed touch {'-'.join(zid.split(':')[-2:])} {clock(when)} price {price:.4f}")
 
 
-def visit_report(bounds, history, ticks, first, end, trace):
+def visit_report(bounds, history, ticks, first, end, trace, stream=False):
     """Report actual touch clusters separately from the simulated notification clock."""
     zones = {z["id"]:z for _, rows in history for z in rows
              if (z["bottom"], z["top"]) == tuple(bounds)}
@@ -149,7 +153,7 @@ def visit_report(bounds, history, ticks, first, end, trace):
         print("No active 15m zone matched those bounds")
     times = [t for t,_ in ticks]
     for zid,z in zones.items():
-        print("15m",zid,"PT | all alerts, grouped by trigger time | offsets out of 15")
+        print("15m",zid,"PT | stream" if stream else "PT | all alerts, grouped by trigger time | offsets out of 15")
         visits = []
         for i,(at,rows) in enumerate(history):
             if not any(r["id"] == zid for r in rows):
@@ -167,7 +171,7 @@ def visit_report(bounds, history, ticks, first, end, trace):
         for t,last,low in visits:
             leads = [(t-r[0])/1000 for r in alerts if r[5] and r[3]=="NEAR" and previous<r[0]<t]
             offsets = {r[1] for r in alerts if r[5] and r[3]=="NEAR" and previous<r[0]<t}
-            print(f"TOUCH {clock(t)} through {clock(last)} low {low:.4f} prior NEAR {len(offsets)}/15",
+            print(f"TOUCH {clock(t)} through {clock(last)} low {low:.4f} prior NEAR {len(offsets)}/{1 if stream else 15}",
                   f"lead {min(leads):.1f}-{max(leads):.1f}s" if leads else "")
             previous = last
         if not visits:
@@ -175,7 +179,7 @@ def visit_report(bounds, history, ticks, first, end, trace):
         groups = defaultdict(list)
         for at,phase,zone,label,price,ok in alerts:
             bucket = groups[(label,ok)]
-            if not bucket or at-bucket[-1][1]>30000:
+            if stream or not bucket or at-bucket[-1][1]>30000:
                 bucket.append([at,at,set(),price,zone.get("change")])
             bucket[-1][1] = at
             bucket[-1][2].add(phase)
@@ -185,7 +189,7 @@ def visit_report(bounds, history, ticks, first, end, trace):
                 detail = ""
                 if label not in ("NEAR","INSIDE"):
                     detail = f" closed {clock(ch['at'])} {ch['close']:.4f} > {ch['price']:.4f}"
-                lines.append((at,f"{clock(at)}..{clock(last)} {label} {len(phases)}/15 first {price:.4f}"
+                lines.append((at,f"{clock(at)}..{clock(last)} {label} {len(phases)}/{1 if stream else 15} first {price:.4f}"
                               + detail + ("" if ok else " BLOCKED 50/200")))
         for _,line in sorted(lines):
             print(line)
@@ -193,7 +197,62 @@ def visit_report(bounds, history, ticks, first, end, trace):
             print("No alert candidates")
 
 
-async def main(symbol, date, zone15=None):
+
+def stream_simulation(symbol, histories, ticks, first, end, allowed, near=3, cooldown=600):
+    """Ideal eligible trade stream, no network or push latency, same bar refresh lag."""
+    trace, states, lower = [], {}, {}
+    zones = []
+    updates = sorted((at,tf,data) for tf, rows in histories.items() for at,data in rows)
+    idx = 0
+    for stamp,price in ticks:
+        if not first <= stamp < end:
+            continue
+        while idx < len(updates) and updates[idx][0] <= stamp:
+            _,tf,data = updates[idx]
+            idx += 1
+            if tf == "15m":
+                zones = data["zones"]
+                active = {symbol+"::"+z["id"] for z in zones}
+                for key in set(states)-active:
+                    del states[key]
+            else:
+                lower[tf] = data["change"]
+        items,_ = candidates_for_frame(zones,price,stamp,stamp,near,cooldown,states,symbol,lower)
+        for kind,_,zone,entry,matches in items:
+            if not allowed(price):
+                continue
+            for match in matches:
+                sent(match,kind)
+            ch = zone["change"] if kind == "break" else None
+            label = ch["tf"]+" "+ch["label"] if ch else kind.upper()
+            trace.append((stamp,0,zone,label,price,True))
+    return trace
+
+
+def comparison(symbol, histories, ticks, live_ticks, first, end, allowed, bounds):
+    legacy = [(at,d["zones"]) for at,d in histories["15m"]]
+    old = []
+    cooldown = max(300,int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS") or 600))
+    simulate(symbol,"15m",legacy,ticks,first,end,allowed,1,cooldown,old)
+    new = stream_simulation(symbol,histories,live_ticks,first,end,allowed,3,cooldown)
+    print("OLD 1% polling, native 15m confirmation")
+    visit_report(bounds,legacy,first=first,end=end,ticks=ticks,trace=old)
+    print("NEW 3% stream, 1m or 5m confirmation (ideal trade timing, no delivery lag)")
+    visit_report(bounds,legacy,first=first,end=end,ticks=live_ticks,trace=new,stream=True)
+    def counts(trace,phase):
+        return [sum(1 for _,p,z,label,_,ok in trace if p==phase and ok and
+                    (z["bottom"],z["top"]) == tuple(bounds) and
+                    (label if label in ("NEAR","INSIDE") else "BREAK")==kind)
+                for kind in ("NEAR","INSIDE","BREAK")]
+    before = [counts(old,i) for i in range(15)]
+    after = counts(new,0)
+    print("Alert counts for selected 15m zone | NEAR, ENTERED, CONFIRMATION")
+    print("Old per offset range",[(min(c),max(c)) for c in zip(*before)],
+          "total",min(map(sum,before)),"to",max(map(sum,before)))
+    print("New",after,"total",sum(after))
+
+
+async def main(symbol, date, zone15=None, compare=False):
     from app.services.alpaca_market_service import AlpacaMarketService
     from app.services.csma_alert_gate import calculate_levels, in_range
     market = AlpacaMarketService()
@@ -215,7 +274,20 @@ async def main(symbol, date, zone15=None):
     levels = calculate_levels(daily,start)
     print(symbol, date.date(), "06:30–17:00 PT | simulated, continuous watch, 15s polling, 10s refresh lag")
     print("50/200", levels or "UNAVAILABLE - gate blocks alerts")
-    ticks = await tape(market,symbol,start-timedelta(minutes=4),stop)
+    live_ticks = []
+    ticks = await tape(market,symbol,start-timedelta(minutes=4),stop,live_ticks if compare else None)
+    if compare:
+        live_ticks.sort(key=lambda r:r[0])
+        histories = {}
+        for tf in ("15m","1m","5m"):
+            native,_,days,_ = FRAMES[tf]
+            rows = await bars(native,days)
+            if not rows:
+                raise RuntimeError("Missing "+tf+" history")
+            print("Replaying",tf,len(rows),"bars")
+            histories[tf] = snapshots(rows,tf,first,end,True)
+        return comparison(symbol,histories,ticks,live_ticks,first,end,
+                          lambda p: levels and in_range(p,*levels),zone15)
     print(len(ticks), "SIP prints excluding odd lots. Times estimate trigger, not delivery.")
     for tf in ("15m","1m","5m","1h"):
         if zone15 and tf != "15m":
@@ -249,7 +321,10 @@ if __name__ == "__main__":
     parser.add_argument("symbol",type=str.upper)
     parser.add_argument("date",type=datetime.fromisoformat)
     parser.add_argument("--zone15",type=float,nargs=2,metavar=("BOTTOM","TOP"))
+    parser.add_argument("--compare",action="store_true")
     args = parser.parse_args()
+    if args.compare and not args.zone15:
+        parser.error("--compare requires --zone15 BOTTOM TOP")
     if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}",args.symbol):
         parser.error("Invalid symbol")
-    asyncio.run(main(args.symbol,args.date,args.zone15))
+    asyncio.run(main(args.symbol,args.date,args.zone15,args.compare))

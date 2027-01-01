@@ -16,6 +16,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from app.services.live_bar_aggregator import live_bar_aggregator
 from app.services.tape_warnings import TapeStream
+from app.services.trade_flags import minute_trade_update_flags as _minute_trade_update_flags
 from app.services.live_bar_timeframes import normalize_live_timeframe, register_timeframe
 
 
@@ -53,43 +54,6 @@ def _client_key(symbol: str, timeframe: str) -> str:
 
 
 
-
-def _minute_trade_update_flags(message: Dict[str, Any]) -> tuple[bool, bool]:
-    """Return (updates_ohlc, updates_volume) using Alpaca/SIP minute-bar rules.
-
-    The raw trade channel includes prints such as odd lots, average-price
-    trades, prior-reference prices, and out-of-sequence trades. Those can be
-    valid trades but must not change a minute bar's OHLC. Alpaca's historical
-    bars apply these condition rules, so the live chart must do the same.
-    """
-    tape = str(message.get("z") or "").upper().strip()
-    raw_conditions = message.get("c") or []
-    if isinstance(raw_conditions, str):
-        conditions = {raw_conditions.strip()}
-    else:
-        conditions = {str(item).strip() for item in raw_conditions}
-
-    update_price = True
-    update_volume = True
-
-    # Conditions that do not update minute-bar OHLC on the SIP tapes.
-    blocked_price = {"C", "H", "I", "M", "N", "P", "Q", "R", "U", "V", "Z", "4", "7", "9"}
-    if conditions & blocked_price:
-        update_price = False
-
-    # Same letter can mean a different condition depending on tape.
-    if "B" in conditions and tape in {"A", "B"}:
-        update_price = False  # Average Price Trade
-    if "G" in conditions and tape == "C":
-        update_price = False  # Bunched Sold Trade
-    if "W" in conditions and tape in {"C", "O"}:
-        update_price = False  # Average Price Trade
-
-    # These conditions do not update minute-bar volume either.
-    if conditions & {"M", "Q", "9"}:
-        update_volume = False
-
-    return update_price, update_volume
 
 def _timestamp_ms(value: Any) -> int:
     """Convert Alpaca RFC-3339 or epoch timestamps to Unix milliseconds."""
@@ -181,6 +145,9 @@ class AlpacaWSManager:
         self._subscriptions: Set[str] = set()
         self._tapes: dict[str, TapeStream] = {}
         self._desired_symbols: Set[str] = set()
+        self._watch = set()
+        self._watch_callback = None
+        self.watch_ack = set()
 
         self._clients_by_key: DefaultDict[str, Set[WebSocket]] = defaultdict(set)
         self._keys_by_client: DefaultDict[WebSocket, Set[str]] = defaultdict(set)
@@ -256,6 +223,12 @@ class AlpacaWSManager:
         if desired:
             await self._send_subscribe(desired)
 
+        if self._watch - self._desired_symbols:
+            try:
+                await self._watch_send("subscribe", self._watch - self._desired_symbols)
+            except Exception:
+                await self._close_socket_only()
+                raise
         self._listen_task = asyncio.create_task(
             self._listen_loop(ws),
             name="alpaca-market-data-listener",
@@ -391,6 +364,23 @@ class AlpacaWSManager:
         if no_clients_left:
             _debug("[alpaca_ws] no frontend clients remain")
 
+    async def _watch_send(self, action, symbols):
+        if symbols and self._ws and self._authenticated:
+            await self._ws.send(json.dumps({"action": action, "trades": sorted(symbols)}))
+
+    async def watch_trades(self, symbols, callback):
+        """Trade-only observer. Chart clients retain their own quotes and tape."""
+        before = self._watch
+        self._watch = set(symbols)
+        self._watch_callback = callback
+        if self._authenticated:
+            await self._watch_send("unsubscribe", before - self._watch - self._desired_symbols)
+            await self._watch_send("subscribe", self._watch - before - self._desired_symbols)
+        elif self._watch:
+            await self.ensure_connected()
+        if not self._watch and not self._desired_symbols and before:
+            await self._close_socket_only()
+
     async def _subscribe_symbols(self, symbols: Set[str]) -> None:
         clean = sorted(
             symbol
@@ -446,7 +436,7 @@ class AlpacaWSManager:
                     json.dumps(
                         {
                             "action": "unsubscribe",
-                            "trades": clean,
+                            "trades": [s for s in clean if s not in self._watch],
                             **({"quotes": clean} if self.feed == "sip" else {}),
                         }
                     )
@@ -499,6 +489,8 @@ class AlpacaWSManager:
                     message_type = str(message.get("T") or "")
 
                     if message_type == "subscription":
+                        if ws is self._ws:
+                            self.watch_ack = set(message.get("trades") or [])
                         if self.feed == "sip" and ws is self._ws:
                             active = self._desired_symbols.intersection(
                                 message.get("trades") or [], message.get("quotes") or [])
@@ -541,6 +533,11 @@ class AlpacaWSManager:
 
                     update_price, update_volume = _minute_trade_update_flags(message)
 
+                    if symbol in self._watch and ws is self._ws:
+                        if update_price and self._watch_callback:
+                            self._watch_callback(symbol, price, timestamp)
+                        if symbol not in self._desired_symbols:
+                            continue
                     updated_bars = live_bar_aggregator.update_trade(
                         symbol=symbol,
                         price=price,
@@ -616,6 +613,7 @@ class AlpacaWSManager:
             self._connected = False
             self._authenticated = False
             self._subscriptions.clear()
+            self.watch_ack.clear()
             self._tapes.clear()
             self._ws = None
             self._listen_task = None
@@ -674,6 +672,7 @@ class AlpacaWSManager:
         self._connected = False
         self._authenticated = False
         self._subscriptions.clear()
+        self.watch_ack.clear()
         self._tapes.clear()
 
         if ws is not None:

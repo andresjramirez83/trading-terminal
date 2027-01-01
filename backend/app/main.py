@@ -49,9 +49,10 @@ from app.services.alpaca_service import AlpacaService
 from app.services.alpaca_market_service import AlpacaMarketService
 from app.services.market_data_provider import get_market_data_provider
 from app.services.moomoo_level2_service import moomoo_level2_service
-from app.services.alpaca_ws import alpaca_ws_manager
+from app.services.alpaca_ws import AlpacaWSManager, alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
+from app.services.demand_relay import DemandRelay
 from app.services.demand_watch import (
     FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
 )
@@ -703,14 +704,15 @@ chart_object_alert_phone_test_last_sent_monotonic = 0.0
 # symbols. The user explicitly wants every Manual Watchlist + Scanner Watchlist
 # symbol watched for automatic multi-timeframe demand alerts.
 DEMAND_ZONE_ALERT_ENABLED = os.getenv("DEMAND_ZONE_ALERT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-DEMAND_ZONE_ALERT_NEAR_PCT = max(0.05, float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT", "1.0") or "1.0"))
+DEMAND_ZONE_ALERT_NEAR_PCT = max(0.05, float(os.getenv("DEMAND_ZONE_APPROACH_PCT", "3.0") or "3.0"))
 DEMAND_ZONE_ALERT_POLL_SECONDS = max(10, int(os.getenv("DEMAND_ZONE_ALERT_POLL_SECONDS", "15") or "15"))
 DEMAND_ZONE_ALERT_MAX_BARS = max(120, min(1499, int(os.getenv("DEMAND_ZONE_ALERT_MAX_BARS", "1499") or "1499")))
 DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS = max(300, int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS", "600") or "600"))
 DEMAND_ZONE_ALERT_STATE_FILE = APP_STATE_DIR / "demand_zone_alert_state.json"
 
 demand_zone_alert_task: Optional[asyncio.Task] = None
-demand_frames = {tf: {"zones": {}, "refresh": None, "symbols": (), "error": None}
+demand_stream = {"feed": None, "subscribed": 0, "last_trade_ms": None, "dropped": 0, "error": None}
+demand_frames = {tf: {"zones": {}, "changes": {}, "refresh": None, "symbols": (), "error": None}
                  for tf in DEMAND_FRAMES}
 demand_zone_alert_runtime_state: Dict[str, Dict[str, Any]] = {}
 demand_zone_alert_last_check: Optional[datetime] = None
@@ -3575,11 +3577,13 @@ async def _refresh_demand_zone_cache(symbols, tf):
             print(f"[demand-zone-alert] BOATS zone history unavailable: {exc}", flush=True)
 
     merged = _merge_bulk_bar_maps(overnight_rows, sip_rows)
-    zones = await asyncio.to_thread(
-        build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000), tf
+    data = await asyncio.to_thread(
+        build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000), tf, True
     )
+    zones = {symbol: snapshot["zones"] for symbol, snapshot in data.items()}
+    changes = {symbol: snapshot["change"] for symbol, snapshot in data.items() if snapshot["change"]}
     # Publish the entire interval together. A failed calculation cannot erase another frame.
-    demand_frames[tf].update(zones=zones, refresh=now, symbols=tuple(symbols), error=None)
+    demand_frames[tf].update(zones=zones, changes=changes, refresh=now, symbols=tuple(symbols), error=None)
     print(f"[demand-zone-alert] {tf} refreshed symbols={len(symbols)} "
           f"active_zones={sum(map(len, zones.values()))}", flush=True)
 
@@ -3673,19 +3677,74 @@ async def _send_demand_zone_push(
         raise RuntimeError("Demand notification rejected by Pushover")
 
 
+demand_relay = DemandRelay(APP_STATE_DIR / "demand.sock")
+
+
+async def _stream_demand_trades(queue):
+    overnight = None
+    current = None
+    def on_trade(symbol, price, stamp):
+        if queue.full():
+            demand_stream["dropped"] += 1
+            return
+        queue.put_nowait((symbol, price, stamp))
+        demand_stream["last_trade_ms"] = stamp
+
+    try:
+        try:
+            await demand_relay.listen(on_trade)
+        except OSError as exc:
+            print(f"[demand-zone-alert] relay unavailable: {exc}", flush=True)
+        while True:
+            try:
+                feed = get_alpaca_market_service()._latest_stock_feed()
+                if feed == "boats" and overnight is None:
+                    overnight = AlpacaWSManager()
+                    overnight.feed = "boats"
+                    overnight.ws_url = "wss://stream.data.alpaca.markets/v1beta1/boats"
+                manager = overnight if feed == "boats" else alpaca_ws_manager
+                if feed != manager.feed or (feed == "sip" and demand_relay.peers and not manager._desired_symbols):
+                    manager = None
+                if current is not manager and current:
+                    await current.watch_trades([], None)
+                current = manager
+                symbols = set(demand_zone_alert_last_symbols)
+                if manager and symbols:
+                    await manager.watch_trades(symbols, on_trade)
+                elif manager:
+                    await manager.watch_trades([], None)
+                relayed = demand_relay.publish(symbols if feed == "sip" and manager is None else set())
+                count = len(manager.watch_ack & symbols) if manager else relayed
+                demand_stream.update(feed=feed, subscribed=count, relayed=bool(relayed),
+                                     error=None if count == len(symbols) else "Partial stream coverage, polling enabled")
+                await asyncio.sleep(.25)
+            except Exception as exc:
+                demand_stream.update(subscribed=0, error=type(exc).__name__)
+                await asyncio.sleep(5)
+    finally:
+        await demand_relay.stop()
+        if current:
+            await current.watch_trades([], None)
+        if overnight:
+            await overnight.close()
+
+
 async def run_demand_zone_alert_loop() -> None:
     # Serialize history jobs to bound server memory while live trade polling continues.
     slot = asyncio.Semaphore(1)
     jobs = [asyncio.create_task(_demand_refresh_loop(tf, slot)) for tf in DEMAND_FRAMES]
+    queue = asyncio.Queue(maxsize=25000)
+    if DEMAND_ZONE_ALERT_ENABLED:
+        jobs.append(asyncio.create_task(_stream_demand_trades(queue)))
     try:
-        await _poll_demand_zones()
+        await _poll_demand_zones(queue)
     finally:
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
-async def _poll_demand_zones() -> None:
+async def _poll_demand_zones(queue) -> None:
     global demand_zone_alert_runtime_state
     global demand_zone_alert_last_check, demand_zone_alert_last_error
     global demand_zone_alert_last_alert, demand_zone_alert_last_symbols
@@ -3694,31 +3753,50 @@ async def _poll_demand_zones() -> None:
     print("[demand-zone-alert] started", flush=True)
     demand_zone_alert_runtime_state = _load_demand_zone_alert_state()
 
+    next_poll = 0.0
+    last_stamp = {}
+    last_gate = {}
+    state_changed = False
     while True:
         try:
             if not DEMAND_ZONE_ALERT_ENABLED:
                 await asyncio.sleep(DEMAND_ZONE_ALERT_POLL_SECONDS)
                 continue
-
-            symbols, source_map = get_demand_zone_watch_symbols()
-            demand_zone_alert_last_symbols = list(symbols)
-            demand_zone_alert_last_sources = dict(source_map)
-            if not symbols:
-                demand_zone_alert_last_check = datetime.now(timezone.utc)
-                demand_zone_alert_last_error = None
-                await asyncio.sleep(DEMAND_ZONE_ALERT_POLL_SECONDS)
-                continue
-
-            latest_trades = await get_alpaca_market_service().get_bulk_latest_trades(symbols)
-            state_changed = False
+            poll = time.monotonic() >= next_poll
+            if poll:
+                next_poll = time.monotonic() + DEMAND_ZONE_ALERT_POLL_SECONDS
+                symbols, source_map = get_demand_zone_watch_symbols()
+                demand_zone_alert_last_symbols = list(symbols)
+                demand_zone_alert_last_sources = dict(source_map)
+                # Polling covers quiet periods, disconnected feeds and delayed confirmations.
+                try:
+                    latest = await get_alpaca_market_service().get_bulk_latest_trades(symbols) if symbols else {}
+                    demand_stream["poll_error"] = None
+                except Exception as exc:
+                    demand_stream["poll_error"] = type(exc).__name__
+                    latest = {}
+                batch = [(sym, float(row.get("price") or 0), int(row.get("time") or 0))
+                         for sym, row in latest.items() if row]
+                while not queue.empty():
+                    batch.append(queue.get_nowait())
+                batch.sort(key=lambda x:x[2])
+            else:
+                try:
+                    batch = [await asyncio.wait_for(queue.get(), max(.001,next_poll-time.monotonic()))]
+                except asyncio.TimeoutError:
+                    continue
+                while not queue.empty() and len(batch) < 300:
+                    batch.append(queue.get_nowait())
             now_ms = int(time.time() * 1000)
             from app.services.csma_alert_gate import allow_market_alert, MAX_TRADE_AGE
-            for symbol in symbols:
-                trade = latest_trades.get(symbol) or {}
-                price = float(trade.get("price") or 0.0)
-                trade_ms = int(trade.get("time") or 0)
+            for symbol, price, trade_ms in batch:
+                if symbol not in source_map or trade_ms < last_stamp.get(symbol, 0):
+                    continue
                 if price <= 0 or not 0 <= now_ms - trade_ms <= MAX_TRADE_AGE * 1000:
                     continue
+                last_stamp[symbol] = trade_ms
+                lower = {tf: demand_frames[tf]["changes"].get(symbol) for tf in ("1m","5m")
+                         if not demand_frames[tf]["error"]}
                 candidates = []
                 for tf, frame in demand_frames.items():
                     refreshed = frame["refresh"]
@@ -3729,13 +3807,17 @@ async def _poll_demand_zones() -> None:
                     items, changed = candidates_for_frame(
                         frame["zones"].get(symbol, []), price, trade_ms, now_ms,
                         DEMAND_ZONE_ALERT_NEAR_PCT, DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS,
-                        demand_zone_alert_runtime_state, symbol,
+                        demand_zone_alert_runtime_state, symbol, lower,
                     )
                     candidates.extend(items)
                     state_changed |= changed
                 if not candidates or not backend_alert_config.notify_phone:
                     continue
+                gate_key = (symbol, tuple((c[0], c[2]["id"]) for c in candidates))
+                if time.monotonic() < last_gate.get(gate_key, 0):
+                    continue
                 if not await allow_market_alert(symbol, signal_price=price):
+                    last_gate[gate_key] = time.monotonic() + 2
                     demand_zone_alert_gate_counts["blocked"] += 1
                     continue
                 demand_zone_alert_gate_counts["allowed"] += 1
@@ -3754,6 +3836,10 @@ async def _poll_demand_zones() -> None:
                     _save_demand_zone_alert_state()
                     print(f"[demand-zone-alert] sent symbol={symbol} tf={zone['tf']} event={event} price={price:.4f}", flush=True)
 
+            if not poll:
+                await asyncio.sleep(0)
+                continue
+            last_gate = {k:v for k,v in last_gate.items() if v > time.monotonic()}
             # Retire state only after the corresponding frame has refreshed.
             for tf, frame in demand_frames.items():
                 if not frame["refresh"] or frame["error"]:
@@ -3767,6 +3853,7 @@ async def _poll_demand_zones() -> None:
 
             if state_changed:
                 _save_demand_zone_alert_state()
+                state_changed = False
 
             demand_zone_alert_last_check = datetime.now(timezone.utc)
             demand_zone_alert_last_error = None
@@ -3777,8 +3864,7 @@ async def _poll_demand_zones() -> None:
             demand_zone_alert_last_error = str(exc)
             print(f"[demand-zone-alert] error: {exc}", flush=True)
             traceback.print_exc()
-
-        await asyncio.sleep(DEMAND_ZONE_ALERT_POLL_SECONDS)
+            await asyncio.sleep(1)
 
 
 def start_demand_zone_alert_task_if_needed() -> None:
@@ -4720,6 +4806,8 @@ def health():
             "poll_seconds": DEMAND_ZONE_ALERT_POLL_SECONDS,
             "watch_sources": ["manual", "scanner"],
             "csma_checks_since_start": dict(demand_zone_alert_gate_counts),
+            "stream": dict(demand_stream),
+            "confirm_15m": ["1m", "5m"],
             "engine": "vela-multi", "events": ["near", "inside", "bullish BOS or CHoCH"],
             "notify_phone": backend_alert_config.notify_phone,
             "watched_count": len(demand_zone_alert_last_symbols),
@@ -5405,7 +5493,10 @@ async def market_ws(
     await websocket.accept()
     print(f"[market_ws/alpaca] accepted for {symbol} {timeframe}", flush=True)
 
+    relay = bool(fcntl and not BACKGROUND_LOCK_HELD and DEMAND_ZONE_ALERT_ENABLED)
     try:
+        if relay:
+            await demand_relay.join(alpaca_ws_manager)
         await alpaca_ws_manager.subscribe_client(websocket, symbol, timeframe)
 
         while True:
@@ -5441,6 +5532,9 @@ async def market_ws(
             await alpaca_ws_manager.unsubscribe_client(websocket)
         except Exception:
             pass
+        finally:
+            if relay:
+                await demand_relay.leave()
         try:
             await websocket.close()
         except Exception:

@@ -27,6 +27,12 @@ while time.monotonic() < deadline:
                         watch.get("running") and watch.get("notify_phone") and
                         health.get("pushover_configured") and watch.get("watched_count")):
                     print("All four demand intervals refreshed. Pushover configured.")
+                    if watch.get("near_pct") != 3 or watch.get("confirm_15m") != ["1m","5m"]:
+                        raise SystemExit("Unexpected warning range or 15m confirmation settings")
+                    stream = watch.get("stream") or {}
+                    if stream.get("error") or stream.get("subscribed",0) < watch["watched_count"]:
+                        raise SystemExit("Incomplete trade stream. Check stream status above. Polling remains enabled.")
+                    print("Trade subscriptions acknowledged. Live push delivery still needs verification.")
                     break
                 raise SystemExit("Check worker, watchlists and phone settings")
     time.sleep(2)
