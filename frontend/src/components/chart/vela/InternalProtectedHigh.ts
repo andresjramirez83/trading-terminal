@@ -61,8 +61,8 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
   }));
 }
 
-type StructurePoint = {side:string; layer:string; index:number; confirmationIndex:number};
-export type SwingHigh = {time:number; confirmedAt:number; external:boolean; bosAt?:number};
+type StructurePoint = {label?:string; side:string; layer:string; index:number; confirmationIndex:number};
+export type SwingHigh = {time:number; confirmedAt:number; external:boolean; higherHigh?:boolean; bosAt?:number};
 type StructureBreak = {side:string;layer:string;index:number;referenceIndex:number;label:string;price:number};
 
 // Worker bars are seconds. Join to the longer native chart window by time.
@@ -85,7 +85,32 @@ export function swingHighs(
   }
   return points.filter(p => p.side === "high" && p.index <= last && p.confirmationIndex <= last)
     .map(p => ({time:ms(p.index), confirmedAt:ms(p.confirmationIndex),
-      external:p.layer !== "internal", bosAt:bos.get(p.index)}));
+      external:p.layer !== "internal", higherHigh:p.label?.endsWith("HH"), bosAt:bos.get(p.index)}));
+}
+
+type HighReference = {index:number; confirmationIndex:number; higherHigh?:boolean};
+
+// Compare against structure known before the candidate candle. A lower
+// rebound may define a box edge without qualifying as a fresh sweep.
+function failedSweeps(bars:readonly {high:number}[], last:number, refs:HighReference[]) {
+  const blocked = new Set<number>();
+  refs.sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
+  const untouched:number[]=[];
+  let next=0, prior:HighReference|undefined;
+  for(let i=1;i<=last;i++){
+    while(next<refs.length && refs[next].confirmationIndex<i){
+      const ref=refs[next++];
+      if(!prior || ref.index>prior.index)prior=ref;
+    }
+    const h=bars[i].high;
+    // A smaller intervening pivot does not consume an equal-high level.
+    if(i>=2 && bars[i-1].high>=bars[i-2].high && bars[i-1].high>h)
+      untouched.push(bars[i-1].high);
+    while(untouched.length && h>untouched[untouched.length-1]) untouched.pop();
+    if(h===untouched.at(-1) || (prior && (h===bars[prior.index].high ||
+        (prior.higherHigh && h<bars[prior.index].high)))) blocked.add(i);
+  }
+  return blocked;
 }
 
 type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
@@ -104,11 +129,18 @@ export function protectedLegHighBoxes(
   // A local swing can qualify below an earlier peak in the same leg.
   // The base candle itself cannot also be a protected high.
   const baseTimes = new Set(native.map(b => b.t));
-  const eligible = (t: number) => t > start && !baseTimes.has(t);
+
   // Range-setting external highs must wait for external confirmation.
   const last = bars.length - 2;
   if (last < 2) return [];
   const closed = swings?.filter(s => s.confirmedAt <= bars[last].time) ?? [];
+  const indices = new Map(bars.map((b,i)=>[b.time,i] as const));
+  const blocked = failedSweeps(bars,last,closed.flatMap(s=>{
+    const index=indices.get(s.time), confirmationIndex=indices.get(s.confirmedAt);
+    return !s.external && index!==undefined && confirmationIndex!==undefined
+      ? [{index,confirmationIndex,higherHigh:s.higherHigh}] : [];
+  }));
+  const eligible = (t:number) => t>start && !baseTimes.has(t) && !blocked.has(indices.get(t) ?? -1);
   const external = new Map(closed.filter(s => s.external).map(s => [s.time, s]));
   const internal = new Set(closed.filter(s => !s.external).map(s => s.time));
   const classified = new Set(closed.map(s => s.time));
@@ -193,9 +225,11 @@ type DemandImpulse = {
 // A demand impulse can take its structural high without ever confirming
 // a bearish IPH. Keep the first completed peak even if later swept.
 export function internalDemandSweeps(
-  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[],
+  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[], points: readonly StructurePoint[] = [],
 ) {
   const last = Math.min(asOf, bars.length - 2);
+  const blocked = failedSweeps(bars,last,points.filter(p=>p.side==="high" && p.layer==="internal")
+    .map(p=>({index:p.index,confirmationIndex:p.confirmationIndex,higherHigh:p.label?.endsWith("HH")})));
   const peaks = new Set<number>();
   for (const d of demands) {
     if (d.layer !== "internal") continue;
@@ -203,15 +237,15 @@ export function internalDemandSweeps(
     if (i < 0 || i >= last || !(bars[i].high > d.previousHigh)) continue;
     while (i < last && bars[i + 1].high >= bars[i].high) i++;
     if (i >= last || (d.invalidationIndex !== undefined && i >= d.invalidationIndex)) continue;
-    peaks.add(i);
+    if (!blocked.has(i)) peaks.add(i);
   }
   return [...peaks].sort((a, b) => a - b);
 }
 
 export function demandSweepMarkers(
-  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[],
+  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[], points: readonly StructurePoint[] = [],
 ) {
-  return internalDemandSweeps(bars, asOf, demands).slice(-24).map(index => ({
+  return internalDemandSweeps(bars, asOf, demands, points).slice(-24).map(index => ({
     index, price: bars[index].high, label: "SWEEP",
   }));
 }

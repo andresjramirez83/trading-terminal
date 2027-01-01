@@ -262,3 +262,21 @@ test("VIVK 11:00 PT nested internal candidate survives a second external classif
  assert.deepEqual(boxes([points[1]]),[]);
  assert.deepEqual(boxes(points,1),[]);
 });
+
+test("POAS 15m: a local peak must clear the prior internal HH before it can create a sweep or box",()=>{
+ // Representative bars around the repeated 1.90 level and subsequent break.
+ const run=(price,withHH=true)=>{
+  const bars=[1.7,1.96,1.82,1.9,1.75,1.69,price,1.45,1.52,1.43,1.42]
+   .map((high,i)=>({time:i*900000,open:1.41,high,low:i===7?1.33:i===9?1.28:1.36,close:i===9?1.30:1.40}));
+  bars[2].low=1.20; bars[4].low=1.21;
+  const points=withHH?[{side:"high",index:3,confirmationIndex:4,label:"iHH",layer:"internal"}]:[];
+  const swings=swingHighs(bars.map(b=>({...b,time:b.time/1000})),points,9);
+  const zones=protectedLegHighBoxes(bars,"15m",[{t:0,baseTf:"15m",baseLayer:"PL"}],true,swings);
+  const markers=demandSweepMarkers(bars,9,[{layer:"internal",confirmationIndex:6,previousHigh:1.69}],points);
+  return [zones.filter(z=>z.t===bars[6].time).map(z=>z.p2),markers.map(m=>m.price)];
+ };
+ assert.deepEqual(run(1.90),[[],[]]);
+ assert.deepEqual(run(1.89),[[],[]]);
+ assert.deepEqual(run(1.90,false),[[],[]]);
+ assert.deepEqual(run(1.91),[[1.91],[1.91]]);
+});

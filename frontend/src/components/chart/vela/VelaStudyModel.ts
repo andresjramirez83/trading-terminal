@@ -83,7 +83,7 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     }
     if(context.demandStartMs != null){
       // A liquidity block and an internal demand sweep can share a wick.
-      for(const marker of demandSweepMarkers(bars,last,displayed.map(d=>d.zone))){
+      for(const marker of demandSweepMarkers(bars,last,displayed.map(d=>d.zone),snapshot.confirmedPoints)){
         sweepLabelKeys.add("buy-side:"+marker.index);
         items.push({kind:"text",t:t(marker.index),p:marker.price,label:marker.label,color:"#facc15",demandSweep:true});
       }
