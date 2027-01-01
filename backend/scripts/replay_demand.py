@@ -70,7 +70,7 @@ async def tape(market, symbol, start, end):
     return ticks
 
 
-def simulate(symbol, tf, history, ticks, first, end, allowed, near=1.0, cooldown=600):
+def simulate(symbol, tf, history, ticks, first, end, allowed, near=1.0, cooldown=600, trace=None):
     states = [{} for _ in range(15)]
     results = defaultdict(dict)
     blocked = {}
@@ -105,7 +105,10 @@ def simulate(symbol, tf, history, ticks, first, end, allowed, near=1.0, cooldown
             change = zone["change"] if kind == "break" else None
             label = change["label"] if change else kind.upper()
             key = (zone["id"], label)
-            if not allowed(price):
+            eligible = allowed(price)
+            if trace is not None:
+                trace.append((now,phase,zone,label,price,bool(eligible)))
+            if not eligible:
                 blocked.setdefault(key, (now,price,zone))
                 continue
             for match in matches:
@@ -138,7 +141,59 @@ def report(tf, results, blocked, touches):
         print(f"15m first observed touch {'-'.join(zid.split(':')[-2:])} {clock(when)} price {price:.4f}")
 
 
-async def main(symbol, date):
+def visit_report(bounds, history, ticks, first, end, trace):
+    """Report actual touch clusters separately from the simulated notification clock."""
+    zones = {z["id"]:z for _, rows in history for z in rows
+             if (z["bottom"], z["top"]) == tuple(bounds)}
+    if not zones:
+        print("No active 15m zone matched those bounds")
+    times = [t for t,_ in ticks]
+    for zid,z in zones.items():
+        print("15m",zid,"PT | all alerts, grouped by trigger time | offsets out of 15")
+        visits = []
+        for i,(at,rows) in enumerate(history):
+            if not any(r["id"] == zid for r in rows):
+                continue
+            stop = history[i+1][0] if i+1<len(history) else end
+            for j in range(bisect.bisect_left(times,max(first,at)),bisect.bisect_left(times,stop)):
+                t,p = ticks[j]
+                if z["bottom"] <= p <= z["top"]:
+                    if not visits or t-visits[-1][1] >= 600000:
+                        visits.append([t,t,p])
+                    visits[-1][1] = t
+                    visits[-1][2] = min(p,visits[-1][2])
+        alerts = [r for r in trace if r[2]["id"] == zid]
+        previous = first-1
+        for t,last,low in visits:
+            leads = [(t-r[0])/1000 for r in alerts if r[5] and r[3]=="NEAR" and previous<r[0]<t]
+            offsets = {r[1] for r in alerts if r[5] and r[3]=="NEAR" and previous<r[0]<t}
+            print(f"TOUCH {clock(t)} through {clock(last)} low {low:.4f} prior NEAR {len(offsets)}/15",
+                  f"lead {min(leads):.1f}-{max(leads):.1f}s" if leads else "")
+            previous = last
+        if not visits:
+            print("No eligible in-zone prints")
+        groups = defaultdict(list)
+        for at,phase,zone,label,price,ok in alerts:
+            bucket = groups[(label,ok)]
+            if not bucket or at-bucket[-1][1]>30000:
+                bucket.append([at,at,set(),price,zone.get("change")])
+            bucket[-1][1] = at
+            bucket[-1][2].add(phase)
+        lines = []
+        for (label,ok),batch in groups.items():
+            for at,last,phases,price,ch in batch:
+                detail = ""
+                if label not in ("NEAR","INSIDE"):
+                    detail = f" closed {clock(ch['at'])} {ch['close']:.4f} > {ch['price']:.4f}"
+                lines.append((at,f"{clock(at)}..{clock(last)} {label} {len(phases)}/15 first {price:.4f}"
+                              + detail + ("" if ok else " BLOCKED 50/200")))
+        for _,line in sorted(lines):
+            print(line)
+        if not lines:
+            print("No alert candidates")
+
+
+async def main(symbol, date, zone15=None):
     from app.services.alpaca_market_service import AlpacaMarketService
     from app.services.csma_alert_gate import calculate_levels, in_range
     market = AlpacaMarketService()
@@ -163,6 +218,8 @@ async def main(symbol, date):
     ticks = await tape(market,symbol,start-timedelta(minutes=4),stop)
     print(len(ticks), "SIP prints excluding odd lots. Times estimate trigger, not delivery.")
     for tf in ("15m","1m","5m","1h"):
+        if zone15 and tf != "15m":
+            continue
         native, _, days, _ = FRAMES[tf]
         rows = await bars(native,days)
         if not rows:
@@ -177,16 +234,22 @@ async def main(symbol, date):
             for at, zone in seen.values():
                 threshold = zone["top"]*(1+max(.05,float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT") or 1))/100)
                 print(f"15m active from {clock(at)} range {zone['bottom']:.4f}-{zone['top']:.4f} near up to {threshold:.5f}")
-        report(tf,*simulate(symbol,tf,history,ticks,first,end,lambda p: levels and in_range(p,*levels),
+        trace = [] if zone15 else None
+        result = simulate(symbol,tf,history,ticks,first,end,lambda p: levels and in_range(p,*levels),
                             max(.05,float(os.getenv("DEMAND_ZONE_ALERT_NEAR_PCT") or 1)),
-                            max(300,int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS") or 600))))
+                            max(300,int(os.getenv("DEMAND_ZONE_ALERT_INSIDE_COOLDOWN_SECONDS") or 600)), trace)
+        if zone15:
+            visit_report(zone15,history,ticks,first,end,trace)
+        else:
+            report(tf,*result)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("symbol",type=str.upper)
     parser.add_argument("date",type=datetime.fromisoformat)
+    parser.add_argument("--zone15",type=float,nargs=2,metavar=("BOTTOM","TOP"))
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}",args.symbol):
         parser.error("Invalid symbol")
-    asyncio.run(main(args.symbol,args.date))
+    asyncio.run(main(args.symbol,args.date,args.zone15))
