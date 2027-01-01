@@ -88,16 +88,20 @@ test("only native bullish legs qualify, starting at the most recent major PL",()
  assert.deepEqual(run(),[]);
  assert.deepEqual(run(base(0,"PL","1m")),[]);
  assert.deepEqual(run(base(0,"PL"),base(9,"PL")),[]);
- assert.deepEqual(run(base(0,"PL"),base(9,"IPL")),show(sequence));
+ const both=run(base(0,"PL"),base(9,"IPL"));
+ assert.deepEqual(both.slice(0,1),show(sequence));
+ assert.deepEqual(both.slice(1).map(z=>[z.p,z.p2,z.t2]),[[1.13,1.15,sequence[13].time]]);
  assert.deepEqual(run(base(3,"PL")),[]);
 });
 test("a lower peak with its own break can use the same bullish base",()=>{
  const rows=structuredClone(sequence);
  rows[0].high=1.27;
  const root={t:rows[0].time,baseTf:"15m",baseLayer:"PL"};
- assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root]),show(rows));
+ const both=protectedLegHighBoxes(rows,"15m",[root]);
+ assert.deepEqual(both.slice(0,1),show(rows));
+ assert.deepEqual(both.map(z=>z.p2),[1.19,1.15]);
  const fresh={t:rows[1].time,baseTf:"15m",baseLayer:"IPL"};
- assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root,fresh]),show(rows));
+ assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root,fresh]),both);
 });
 
 test("5m rebound replaces the low candle's repeated high before the internal break",()=>{
@@ -114,10 +118,12 @@ test("5m rebound replaces the low candle's repeated high before the internal bre
  assert.deepEqual(run(9),[]);
  const [z]=run(10);
  assert.deepEqual([z.t,z.p2,z.p],[bars[1].time,bars[1].high,bars[6].high]);
- assert.deepEqual(run(12),[z]);
+ const [original,lower]=run(12);
+ assert.deepEqual(original,z);
+ assert.deepEqual([lower.p,lower.p2,lower.t2],[1.13,1.15,bars[9].time]);
 });
 
-test("two separate breaks from one protected low, then only the lower zone is swept",()=>{
+test("two separate breaks from one protected low, then only the lower pair is swept",()=>{
  const bars=[
    [.92,.85,.89],[1.19,1.05,1.09],[1.09,1,1.02],[1.15,1.03,1.10],
    [1.09,.97,.98],[1.10,.96,1.07],[1.05,.94,1],[1.08,.96,1.04],
@@ -126,17 +132,17 @@ test("two separate breaks from one protected low, then only the lower zone is sw
  const run=n=>protectedLegHighBoxes(bars.slice(0,n),"15m",[
    {t:0,baseTf:"15m",baseLayer:"PL"}
  ]);
- assert.equal(run(9).length,1);
- assert.deepEqual(run(10).map(z=>[z.p,z.p2,z.extend]),[[1.15,1.19,true],[1.08,1.10,true]]);
- assert.deepEqual(run(11).map(z=>z.t2),[undefined,bars[9].time]);
+ assert.deepEqual(run(9).map(z=>z.p2),[1.19,1.15]);
+ assert.deepEqual(run(10).map(z=>[z.p,z.p2,z.extend]),[[1.15,1.19,true],[1.09,1.15,true],[1.08,1.10,true],[1.04,1.08,true]]);
+ assert.deepEqual(run(11).map(z=>z.t2),[undefined,undefined,bars[9].time,bars[9].time]);
 });
-test("one closing break through two pending lows confirms only the highest setup",()=>{
+test("one closing break retains the highest setup and its distinct bearish lower high",()=>{
  const bars=[
    [.92,.85,.89],[1.19,1.05,1.09],[1.09,.96,1.02],[1.15,1.03,1.10],
    [1.09,.99,1.01],[1.12,1.01,1.07],[1.08,.90,.94],[1,.93,.96]
  ].map(([high,low,close],i)=>({time:i*900000,open:close,high,low,close}));
  const zones=protectedLegHighBoxes(bars,"15m",[{t:0,baseTf:"15m",baseLayer:"IPL"}]);
- assert.deepEqual(zones.map(z=>[z.p,z.p2]),[[1.15,1.19]]);
+ assert.deepEqual(zones.map(z=>[z.p,z.p2]),[[1.15,1.19],[1.09,1.15]]);
 });
 
 test("two internal demands preserve two distinct confirmed impulse highs without waiting for bearish BOS",()=>{
@@ -315,10 +321,47 @@ test("POAS-style 1H high can follow an earlier white low with no native PL or IP
  assert.deepEqual([zone.t,zone.p,zone.p2,zone.label],[bars[3].time,1.48,1.63,"1h IPH 1.4800–1.6300"]);
  assert.deepEqual(run([base],bars,[{t:bars[6].time,baseTf:"1h",baseLayer:"PL"}]),[]);
  bars[3].low=1.24;
- assert.deepEqual(run([base]),[]);
+ assert.deepEqual(run([base]).map(z=>z.p2),[]);
  bars[3].low=1.34;
  bars[1].high=1.63;
- assert.deepEqual(run([base]),[]);
+ assert.deepEqual(run([base]).map(z=>z.p2),[1.48]);
  bars[1].high=1.67;
- assert.deepEqual(run([base]),[]);
+ assert.deepEqual(run([base]).map(z=>z.p2),[1.48]);
+});
+
+test("CPOP-style decline confirms lower highs independently of sweeps and retires each on its own wick",()=>{
+ // Representative bars, with a final forming slot. No future rebound needed.
+ const bars=[
+  [4.40,4.10,4.30],[4.93,4.30,4.40],[4.15,3.90,4.00],
+  [4.20,3.95,4.10],[4.05,3.85,3.90],[3.98,3.40,3.50],
+  [3.55,3.20,3.32],[3.65,3.30,3.50],[3.58,3.05,3.12],
+  [3.24,2.77,2.90],[3.65,2.90,3.55],[3.77,3.32,3.50],
+  [4.26,3.50,4.10],[4.15,3.80,3.90]
+ ].map(([high,low,close],i)=>({time:i*300000,open:close,high,low,close}));
+ for(const tf of ["1m","5m","15m","1h"]){
+  const run=n=>protectedLegHighBoxes(bars.slice(0,n),tf,[{t:0,baseTf:tf,baseLayer:"PL"}],true,
+    [{time:bars[1].time,confirmedAt:bars[2].time,external:false,higherHigh:true}])
+    .filter(z=>[bars[3].time,bars[7].time].includes(z.t) && !z.dashed);
+  assert.deepEqual(run(6),[]); // equal close and wick break, next bar still forming
+  assert.deepEqual(run(7).map(z=>[z.p,z.p2]),[[4.05,4.20]]);
+  assert.deepEqual(run(10).map(z=>[z.p,z.p2]),[[4.05,4.20],[3.58,3.65]]);
+  assert.ok(run(12).every(z=>z.extend && z.label.startsWith(tf+" IPH ")));
+  assert.deepEqual(run(13).map(z=>z.t2),[undefined,bars[11].time]);
+  assert.deepEqual(run(14).map(z=>[z.t2,z.label]),[[bars[12].time,""],[bars[11].time,""]]);
+ }
+});
+
+test("CPOP 5m server replay lists protected highs before the afternoon rebound",{skip:process.env.CPOP_REPLAY!=="1"},async()=>{
+ const {protectionBoxes}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
+ const response=await fetch("http://127.0.0.1:8000/bars?symbol=CPOP&timeframe=5m&date=2026-12-31&limit=5000");
+ assert.ok(response.ok);
+ const at=hm=>Date.parse("2026-12-31T"+hm+":00-08:00");
+ const bars=(await response.json()).bars.map(b=>({...b,time:b.time>1e11?b.time:b.time*1000}))
+   .filter(b=>b.time<=at("12:20")).sort((a,b)=>a.time-b.time).slice(-1500);
+ assert.equal(bars.at(-1)?.time,at("12:20"),"Missing 12:20 PT forming slot");
+ const zones=protectedLegHighBoxes(bars,"5m",protectionBoxes(bars,"5m"),true)
+   .filter(z=>z.extend && !z.dashed && z.t>=at("09:00"));
+ console.log("CPOP 12:20 PT native protected highs",zones.map(z=>[new Date(z.t).toLocaleTimeString("en-US",{timeZone:"America/Los_Angeles"}),z.p,z.p2]));
+ for(const [min,max] of [[3.60,3.70],[4.15,4.25]])
+   assert.ok(zones.some(z=>z.p2>=min && z.p2<=max),"Check circled high in "+min+"–"+max);
 });

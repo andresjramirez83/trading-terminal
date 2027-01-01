@@ -118,6 +118,40 @@ function failedSweeps(bars:readonly {high:number}[], last:number, refs:HighRefer
   return blocked;
 }
 
+// A bearish continuation does not require a buy-side sweep. Track the
+// trough between two peaks, then require a closed break below that wick.
+function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:Set<number>) {
+  const zones: Zone[] = [];
+  let prior: number | undefined;
+  let trough: number | undefined;
+  let pending: {peak:number; floor:number} | undefined;
+  for(let i=2;i<bars.length-1;i++){
+    const left=bars[i-2], pivot=bars[i-1], bar=bars[i];
+    if(pivot.time<=start)continue;
+    for(const z of zones)if(z.t2===undefined && bar.high>z.p2)z.t2=bar.time;
+    if(pending && bar.high>bars[pending.peak].high)pending=undefined;
+    if(pivot.high>left.high && pivot.high>bar.high){
+      if(prior!==undefined && trough!==undefined && pivot.high<prior &&
+          !excluded.has(pivot.time) &&
+          !zones.some(z=>z.t2===undefined && z.p2===pivot.high)){
+        if(!pending)pending={peak:i-1,floor:trough};
+      }
+      prior=pivot.high;
+      trough=undefined;
+    } else if(prior!==undefined && pivot.low<=left.low && pivot.low<bar.low){
+      trough=Math.min(trough??Infinity,pivot.low);
+    }
+    if(trough!==undefined && bar.close<trough)trough=undefined;
+    if(pending && bar.close<pending.floor){
+      const k=pending.peak;
+      zones.push({t:bars[k].time,p:bars[k+1].high,p2:bars[k].high});
+      if(zones.length>24)zones.shift();
+      pending=undefined;
+    }
+  }
+  return zones;
+}
+
 type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
 
 // Use the displayed bullish structure as a visibility filter. A new IPL
@@ -178,6 +212,16 @@ export function protectedLegHighBoxes(
   const confirmed = internalHighBoxes(bars, tf, t => eligible(t) && !outerOrigins.has(t), (origin, high, at) => {
     breaks.push({origin, high, at});
   }, demandSweeps, nativeStart);
+  const continuation = bearishContinuationHighs(bars,start,new Set([...baseTimes,...outerOrigins]));
+  for(const {t,p,p2,t2} of continuation){
+    const existing=confirmed.findIndex(z=>z.t===t);
+    const box={kind:"box" as const,t,p,p2,t2,extend:t2===undefined,
+      color:"#facc15",fill:"#facc152e",
+      label:t2===undefined ? tf+" IPH "+p.toFixed(4)+"–"+p2.toFixed(4) : ""};
+    if(existing<0)confirmed.push(box);
+    else confirmed[existing]=box;
+  }
+  confirmed.sort((a,b)=>a.t-b.t);
   if (!includeCandidates) return confirmed;
 
   let rangeHigh = -Infinity;
