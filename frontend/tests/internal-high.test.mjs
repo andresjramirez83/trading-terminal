@@ -91,11 +91,11 @@ test("only native bullish legs qualify, starting at the most recent major PL",()
  assert.deepEqual(run(base(0,"PL"),base(9,"IPL")),show(sequence));
  assert.deepEqual(run(base(3,"PL")),[]);
 });
-test("a lower peak during the decline needs its own bullish base",()=>{
+test("a lower peak with its own break can use the same bullish base",()=>{
  const rows=structuredClone(sequence);
  rows[0].high=1.27;
  const root={t:rows[0].time,baseTf:"15m",baseLayer:"PL"};
- assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root]),[]);
+ assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root]),show(rows));
  const fresh={t:rows[1].time,baseTf:"15m",baseLayer:"IPL"};
  assert.deepEqual(protectedLegHighBoxes(rows,"15m",[root,fresh]),show(rows));
 });
@@ -115,4 +115,26 @@ test("5m rebound replaces the low candle's repeated high before the internal bre
  const [z]=run(10);
  assert.deepEqual([z.t,z.p2,z.p],[bars[1].time,bars[1].high,bars[6].high]);
  assert.deepEqual(run(12),[z]);
+});
+
+test("two separate breaks from one protected low, then only the lower zone is swept",()=>{
+ const bars=[
+   [.92,.85,.89],[1.19,1.05,1.09],[1.09,1,1.02],[1.15,1.03,1.10],
+   [1.09,.97,.98],[1.10,.96,1.07],[1.05,.94,1],[1.08,.96,1.04],
+   [1.04,.92,.93],[1.12,.95,1.09],[1.08,1,1.02]
+ ].map(([high,low,close],i)=>({time:i*900000,open:close,high,low,close}));
+ const run=n=>protectedLegHighBoxes(bars.slice(0,n),"15m",[
+   {t:0,baseTf:"15m",baseLayer:"PL"}
+ ]);
+ assert.equal(run(9).length,1);
+ assert.deepEqual(run(10).map(z=>[z.p,z.p2,z.extend]),[[1.15,1.19,true],[1.08,1.10,true]]);
+ assert.deepEqual(run(11).map(z=>z.t2),[undefined,bars[9].time]);
+});
+test("one closing break through two pending lows confirms only the highest setup",()=>{
+ const bars=[
+   [.92,.85,.89],[1.19,1.05,1.09],[1.09,.96,1.02],[1.15,1.03,1.10],
+   [1.09,.99,1.01],[1.12,1.01,1.07],[1.08,.90,.94],[1,.93,.96]
+ ].map(([high,low,close],i)=>({time:i*900000,open:close,high,low,close}));
+ const zones=protectedLegHighBoxes(bars,"15m",[{t:0,baseTf:"15m",baseLayer:"IPL"}]);
+ assert.deepEqual(zones.map(z=>[z.p,z.p2]),[[1.15,1.19]]);
 });
