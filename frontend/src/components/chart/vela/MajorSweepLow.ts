@@ -3,6 +3,18 @@ type Sweep = {time:number; hits:readonly {high:boolean;price:number;label:string
 type Low = {time:number; floor:number; top:number; reclaim:number; confirmedAt?:number};
 export const majorLabel = "MAJOR SWEEP · SWING LOW SWEEP · NEW PROTECTED LOW";
 
+export function advanceMajorLows(levels:Low[], b:Bar, marks:Sweep["hits"]) {
+    const hits=marks.filter(h=>!h.high && h.price>b.low && h.price<=b.high);
+    const swings=hits?.filter(h=>/swing L$/i.test(h.label));
+    if(hits && swings?.length && new Set(hits.map(h=>h.price)).size>=2){
+      const reclaim=Math.max(...hits.map(h=>h.price));
+      // Anchor to the deepest swept swing wick. Other hits affect reclaim only.
+      const top=Math.min(...swings.map(h=>h.price));
+      levels.push({time:b.time,floor:b.low,top,reclaim});
+    }
+    for(const z of levels)if(z.confirmedAt===undefined && b.close>z.reclaim)z.confirmedAt=b.time;
+}
+
 // Sweep events already contain only first crossings of known levels.
 // Keep the first wick fixed. A lower trade retires even a pending reclaim.
 export function majorSweepLows(bars:readonly Bar[], events:readonly Sweep[]) {
@@ -13,15 +25,8 @@ export function majorSweepLows(bars:readonly Bar[], events:readonly Sweep[]) {
     if(!(b.volume>0))continue;
     levels=levels.filter(z=>b.low>=z.floor);
     if(i===bars.length-1)break;
-    const hits=byTime.get(b.time)?.filter(h=>!h.high && h.price>b.low && h.price<=b.high);
-    const swings=hits?.filter(h=>/swing L$/i.test(h.label));
-    if(hits && swings?.length && new Set(hits.map(h=>h.price)).size>=2){
-      const reclaim=Math.max(...hits.map(h=>h.price));
-      // Anchor to the deepest swept swing wick. Other hits affect reclaim only.
-      const top=Math.min(...swings.map(h=>h.price));
-      levels.push({time:b.time,floor:b.low,top,reclaim});
-    }
-    for(const z of levels)if(z.confirmedAt===undefined && b.close>z.reclaim)z.confirmedAt=b.time;
+    advanceMajorLows(levels,b,byTime.get(b.time)??[]);
+
   }
   return levels.filter(z=>z.confirmedAt!==undefined);
 }
