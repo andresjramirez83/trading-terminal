@@ -95,3 +95,11 @@ export function internalDemandSweeps(
   }
   return [...peaks].sort((a, b) => a - b);
 }
+
+export function demandSweepMarkers(
+  bars: readonly { high: number }[], asOf: number, demands: readonly DemandImpulse[],
+) {
+  return internalDemandSweeps(bars, asOf, demands).slice(-24).map(index => ({
+    index, price: bars[index].high, label: "SWEEP",
+  }));
+}

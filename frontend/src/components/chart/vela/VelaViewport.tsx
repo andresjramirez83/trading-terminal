@@ -384,6 +384,12 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
    for(const item of items??[]){
      if(item.kind==="path"){const pts=(item.points??[]).map(([t,p])=>[c.x(t),c.y(p)]).filter(p=>p.every(Number.isFinite));if(pts.length<2)continue;out.push({kind:"path",points:pts,closed:!!item.fill,fill:item.fill,stroke:{color:item.color,width:1},hit:false});if(item.label)out.push({kind:"text",at:pts[0],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});continue;}
      const x=c.x(item.t),y=c.y(item.p);if(!Number.isFinite(x)||!Number.isFinite(y))continue;
+     if(item.demandSweep){
+       // Place the label above session levels and IPH labels at the wick.
+       out.push({kind:"line",from:[x,y-2],to:[x,y-19],stroke:{color:item.color,width:1},hit:false,front:true});
+       out.push({kind:"text",at:[x,y-20],text:item.label,color:item.color,size:11,align:"center",baseline:"bottom",hit:false,front:true});
+       continue;
+     }
      if(item.kind==="highlight"){
        const endX=c.x(item.t2??item.t),endY=c.y(item.p2??item.p);
        if(!Number.isFinite(endX)||!Number.isFinite(endY))continue;

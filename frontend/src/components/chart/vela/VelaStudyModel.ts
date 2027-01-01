@@ -7,14 +7,14 @@ import { findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngin
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
 import { detectBattleZones } from "../studies/BattleZonesStudy";
-import { internalDemandSweeps } from "./InternalProtectedHigh";
+import { demandSweepMarkers } from "./InternalProtectedHigh";
 import { chartDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
 import { detectStructuralPatterns, patternBoundaryAt, detectReversalPatterns, reversalNecklineAt, detectRoundedPatterns } from "../studies/ConsolidationStudy";
 import { buildPocStdDevLines, shouldResetPocEachSession } from "../studies/PocStdDevStudy";
 import type { VelaStudyContext } from "./VelaFeed";
-export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
+export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; demandSweep?:boolean; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
 export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
@@ -81,12 +81,10 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);
     }
     if(context.demandStartMs != null){
-      const peaks = internalDemandSweeps(bars,last,displayed.map(d=>d.zone));
-      for(const i of peaks.slice(-24)){
-        const key = "buy-side:"+i;
-        if(sweepLabelKeys.has(key))continue;
-        sweepLabelKeys.add(key);
-        text(t(i),bars[i].high,"▼","#facc15");
+      // A liquidity block and an internal demand sweep can share a wick.
+      for(const marker of demandSweepMarkers(bars,last,displayed.map(d=>d.zone))){
+        sweepLabelKeys.add("buy-side:"+marker.index);
+        items.push({kind:"text",t:t(marker.index),p:marker.price,label:marker.label,color:"#facc15",demandSweep:true});
       }
     }
   });

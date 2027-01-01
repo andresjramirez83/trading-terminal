@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -148,6 +148,9 @@ test("two internal demands preserve two distinct confirmed impulse highs without
  assert.deepEqual(run(5),[2]);
  assert.deepEqual(run(7),[2]);
  assert.deepEqual(run(8),[2,5]);
+ assert.deepEqual(demandSweepMarkers(bars,6,[first,second]),[
+   {index:2,price:1.10,label:"SWEEP"},{index:5,price:1.27,label:"SWEEP"}
+ ]);
  assert.deepEqual(internalDemandSweeps(bars,6,[first,{...first,confirmationIndex:2}]),[2]);
  assert.deepEqual(internalDemandSweeps(bars,6,[{...first,previousHigh:1.08},
    {...second,layer:"major"},{...first,invalidationIndex:2}]),[]);
