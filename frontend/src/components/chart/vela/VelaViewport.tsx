@@ -1,4 +1,4 @@
-import { protectedLegHighBoxes } from "./InternalProtectedHigh";
+import { protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
 import { protectionBoxes } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
@@ -692,6 +692,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
    let tapeMarks=readMarks(symbol);
    let volumeInPrice=true;
    let equalTail:number|undefined,equalPairs:ReturnType<typeof equalLiquidity>=[];
+   let swingPoints:SwingHigh[]=[];
    let protectionTail:number|undefined,protectionItems:PaintItem[]=[],highItems:PaintItem[]=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
    const syncProtectionItems=(bars:readonly VelaBar[])=>{
@@ -699,7 +700,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      if(tail===undefined || protectionTail===tail)return;
      const bases=protectionBoxes(bars,timeframe);
      protectionItems=bases;
-     highItems=protectedLegHighBoxes(bars,timeframe,bases,true);
+     highItems=protectedLegHighBoxes(bars,timeframe,bases,true,swingPoints);
      protectionTail=tail;
    };
    const paint=()=>{
@@ -1032,7 +1033,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
          if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow || !!lastBar.volume!==traded)) paint();
        }run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
-       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
+       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];highs?:SwingHigh[];error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;if(e.data.items){latest=e.data.items;swingPoints=e.data.highs??[];protectionTail=undefined;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
        report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(tapeMarks.length || sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)paint();run();
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}

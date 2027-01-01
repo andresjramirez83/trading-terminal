@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers} from "../src/components/chart/vela/InternalProtectedHigh.ts";
+import {internalHighBoxes,protectedLegHighBoxes,internalDemandSweeps,demandSweepMarkers,swingHighs} from "../src/components/chart/vela/InternalProtectedHigh.ts";
 
 const sequence=[
  [ .855,1.02,.8332,.98 ],[ .9717,1,.896,.9634 ],
@@ -177,4 +177,23 @@ test("confirmed protected high replaces its provisional pair with the actual reb
  ],true).filter(z=>z.t===sequence[3].time);
  assert.equal(at(6)[0].dashed,true);
  assert.deepEqual(at(9),show(sequence));
+});
+
+test("external provisional ceiling waits for the next external lower wick, ignoring the adjacent and internal highs",()=>{
+ const bars=[.8,1.63,.99,.82,.88,.80,1.19,1.1,1.02,1.27,1.03,1.70,1.1]
+   .map((high,i)=>({time:i*900000,high,low:.7,open:.73,close:.75}));
+ const point=(index,layer,confirmationIndex=index+1)=>({index,layer,confirmationIndex,side:"high"});
+ const points=[point(1,"major"),point(4,"internal"),point(6,"external",8),point(9,"external")];
+ const run=(n,ps=points)=>{
+   const swings=swingHighs(bars.map(b=>({time:b.time/1000})),ps,n-2);
+   return protectedLegHighBoxes(bars.slice(0,n),"15m",[{t:0,baseTf:"15m",baseLayer:"PL"}],true,swings);
+ };
+ const top=n=>run(n).find(z=>z.p2===1.63);
+ assert.equal(top(9),undefined);
+ assert.equal(top(10).p,1.19);
+ assert.equal(top(12).p,1.19);
+ assert.equal(top(13).t2,bars[11].time);
+ assert.equal(run(10).find(z=>z.p2===.88).p,.80);
+ assert.equal(run(10,[]).some(z=>z.p2===1.63),false);
+ assert.equal(run(13,[point(1,"external"),point(6,"external",11)]).some(z=>z.p2===1.63),false);
 });

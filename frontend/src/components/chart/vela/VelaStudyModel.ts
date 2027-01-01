@@ -7,7 +7,7 @@ import { findChartLiquidityCampaignStart } from "../analysis/LiquiditySweepEngin
 import { detectBattleOwnershipFlags } from "../studies/BattleFlagsStudy";
 import { detectFlankDefenses } from "../studies/FlankDefenseStudy";
 import { detectBattleZones } from "../studies/BattleZonesStudy";
-import { demandSweepMarkers } from "./InternalProtectedHigh";
+import { demandSweepMarkers, swingHighs, type SwingHigh } from "./InternalProtectedHigh";
 import { chartDemandZones } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
@@ -15,9 +15,10 @@ import { detectStructuralPatterns, patternBoundaryAt, detectReversalPatterns, re
 import { buildPocStdDevLines, shouldResetPocEachSession } from "../studies/PocStdDevStudy";
 import type { VelaStudyContext } from "./VelaFeed";
 export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; demandSweep?:boolean; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
-export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}):PaintItem[] {
+export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}, onSwings?:(highs:SwingHigh[])=>void):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
+  if(visibility.demandZones)onSwings?.(swingHighs(bars,snapshot.confirmedPoints,last));
   const items:PaintItem[]=[];
   const sweepLabelKeys=new Set<string>();
   const t=(i:number)=>Number(bars[i]?.time)*1000;

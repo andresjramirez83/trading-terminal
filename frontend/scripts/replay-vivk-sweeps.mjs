@@ -10,7 +10,7 @@ const chart=file=>import(pathToFileURL(resolve("src/components/chart",file+".ts"
 const {buildCanonicalStructureSnapshot}=await chart("studies/StructureStudy");
 const {chartDemandZones}=await chart("DemandZoneEngine");
 const {protectionBoxes}=await chart("vela/OriginalProtectedLow");
-const {demandSweepMarkers,protectedLegHighBoxes}=await chart("vela/InternalProtectedHigh");
+const {demandSweepMarkers,protectedLegHighBoxes,swingHighs}=await chart("vela/InternalProtectedHigh");
 const {liquiditySweepZones}=await chart("vela/LiquiditySweepZones");
 hooks.deregister();
 const response=await fetch("http://127.0.0.1:8000/bars?symbol=VIVK&timeframe=15m&limit=5000");
@@ -27,8 +27,10 @@ const time=i=>pt(bars[i].time*1000);
 console.log("VIVK 15m PT",bars.length,"bars",bases.length,"bases");
 for(const z of zones.slice(-8))console.log(z.layer,time(z.originIndex),time(z.confirmationIndex),"prior high",z.previousHigh);
 for(const m of demandSweepMarkers(bars,snapshot.asOfIndex,zones))console.log(m.label,time(m.index),m.price);
-const inView=t=>t>="12-30T18:45" && t<="12-31T11:30";
-for(const z of protectedLegHighBoxes(history,"15m",bases,true)){
+const inView=t=>t>="12-30T17:45" && t<="12-31T11:30";
+const swings=swingHighs(bars,snapshot.confirmedPoints,snapshot.asOfIndex);
+for(const s of swings)if(inView(pt(s.time)))console.log(s.external?"EXTERNAL":"INTERNAL",pt(s.time),history.find(b=>b.time===s.time)?.high);
+for(const z of protectedLegHighBoxes(history,"15m",bases,true,swings)){
   if(inView(pt(z.t)))console.log(z.dashed?"CANDIDATE":"IPH",pt(z.t),z.p,z.p2,z.t2?pt(z.t2):"open");
 }
 for(const z of liquiditySweepZones(bars,snapshot)){
