@@ -280,3 +280,21 @@ test("POAS 15m: a local peak must clear the prior internal HH before it can crea
  assert.deepEqual(run(1.90,false),[[],[]]);
  assert.deepEqual(run(1.91),[[1.91],[1.91]]);
 });
+
+test("POAS-style 15m: a later 1.41 rebound cannot widen the box below the next 1.57 wick",()=>{
+ const bars=[
+   [1.40,1.45,1.38,1.42],[1.42,1.63,1.40,1.53],
+   [1.53,1.57,1.37,1.40],[1.40,1.42,1.32,1.35],
+   [1.35,1.39,1.34,1.38],[1.38,1.41,1.35,1.36],
+   [1.36,1.38,1.29,1.30],[1.30,1.35,1.28,1.32]
+ ].map(([open,high,low,close],i)=>({time:i*900000,open,high,low,close}));
+ const run=n=>protectedLegHighBoxes(bars.slice(0,n),"15m",[
+   {t:0,baseTf:"15m",baseLayer:"PL"}
+ ],true).find(z=>z.t===bars[1].time);
+ assert.equal(run(7).dashed,true);
+ assert.equal(run(7).p,bars[2].high);
+ const z=run(8);
+ assert.deepEqual([z.p,z.p2,z.label],[1.57,1.63,"15m IPH 1.5700–1.6300"]);
+ bars[2].high=1.5687;
+ assert.equal(run(8).p,1.5687);
+});

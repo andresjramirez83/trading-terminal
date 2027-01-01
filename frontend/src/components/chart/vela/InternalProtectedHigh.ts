@@ -1,5 +1,5 @@
 type Bar = { time: number; open: number; high: number; low: number; close: number };
-type Setup = { t: number; high: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
+type Setup = { t: number; high: number; nextHigh: number; bodyTop: number; low?: number; lowerHigh?: number; sweepLow?: number; brokeBeforeRebound?: boolean };
 type Zone = { t: number; p: number; p2: number; t2?: number };
 
 // Native bars are in milliseconds. Ignore the forming candle, including
@@ -22,7 +22,8 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
     // Keep the first pullback low fixed through subsequent inside swings.
     if (peak && eligible(pivot.time) &&
         !zones.some(z => z.t2 === undefined && pivot.high === z.p2)) {
-      pending.push({ t: pivot.time, high: pivot.high,
+      pending.push({ t: pivot.time, high: pivot.high, nextHigh: bar.high,
+        bodyTop: Math.max(pivot.open, pivot.close),
         sweepLow: demandSweeps?.has(pivot.time) ? pivot.low : undefined });
     }
     let winner: Setup | undefined;
@@ -46,11 +47,14 @@ export function internalHighBoxes(bars: readonly Bar[], tf: string, eligible: (t
       return false;
     });
     if (winner && winner.lowerHigh !== undefined) {
-      const { t, lowerHigh: p, high: p2 } = winner;
+      const { t, lowerHigh, nextHigh, bodyTop, high: p2 } = winner;
+      // If only the adjacent wick reached the top of the sweep body,
+      // keep it instead of widening the box to a much lower rebound.
+      const p = lowerHigh < bodyTop && nextHigh >= bodyTop ? nextHigh : lowerHigh;
       onBreak?.(t, p2, bar.time);
       zones.push({ t, p, p2 });
       // Consume the rebound peaks used by this zone, preserving independent setups.
-      pending = pending.filter(s => s.high < p || s.high > p2);
+      pending = pending.filter(s => s.high < lowerHigh || s.high > p2);
       if (zones.length > 24) zones.shift();
     }
   }
