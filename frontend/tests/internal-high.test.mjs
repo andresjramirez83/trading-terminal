@@ -351,17 +351,53 @@ test("CPOP-style decline confirms lower highs independently of sweeps and retire
  }
 });
 
-test("CPOP 5m server replay lists protected highs before the afternoon rebound",{skip:process.env.CPOP_REPLAY!=="1"},async()=>{
+test("CPOP 5m server replay keeps both exact wick boxes through the afternoon sweep",{skip:process.env.CPOP_REPLAY!=="1"},async()=>{
  const {protectionBoxes}=await import("../src/components/chart/vela/OriginalProtectedLow.ts");
  const response=await fetch("http://127.0.0.1:8000/bars?symbol=CPOP&timeframe=5m&date=2026-12-31&limit=5000");
  assert.ok(response.ok);
  const at=hm=>Date.parse("2026-12-31T"+hm+":00-08:00");
- const bars=(await response.json()).bars.map(b=>({...b,time:b.time>1e11?b.time:b.time*1000}))
-   .filter(b=>b.time<=at("12:20")).sort((a,b)=>a.time-b.time).slice(-1500);
- assert.equal(bars.at(-1)?.time,at("12:20"),"Missing 12:20 PT forming slot");
- const zones=protectedLegHighBoxes(bars,"5m",protectionBoxes(bars,"5m"),true)
-   .filter(z=>z.extend && !z.dashed && z.t>=at("09:00"));
- console.log("CPOP 12:20 PT native protected highs",zones.map(z=>[new Date(z.t).toLocaleTimeString("en-US",{timeZone:"America/Los_Angeles"}),z.p,z.p2]));
- for(const [min,max] of [[3.60,3.70],[4.15,4.25]])
-   assert.ok(zones.some(z=>z.p2>=min && z.p2<=max),"Check circled high in "+min+"–"+max);
+ const history=(await response.json()).bars.map(b=>({...b,time:b.time>1e11?b.time:b.time*1000}))
+   .filter(b=>b.time<at("17:00")).sort((a,b)=>a.time-b.time);
+ const {registerHooks}=await import("node:module");
+ const hooks=registerHooks({resolve(name,ctx,next){
+   return next(name.startsWith(".")&&!name.endsWith(".ts")?name+".ts":name,ctx);
+ }});
+ const {buildCanonicalStructureSnapshot}=await import("../src/components/chart/studies/StructureStudy.ts");
+ hooks.deregister();
+ const stamp=t=>new Date(t).toLocaleTimeString("en-US",{timeZone:"America/Los_Angeles"});
+ console.log("10 AM context PT",history.filter(b=>b.time>=at("09:45")&&b.time<=at("10:15"))
+   .map(b=>[stamp(b.time),b.open,b.high,b.low,b.close]));
+ for(const cutoff of [at("12:20"),history.at(-1).time]){
+   const bars=history.filter(b=>b.time<=cutoff).slice(-1500);
+   const rows=bars.slice(-1000).map(b=>({...b,time:b.time/1000}));
+   const snap=buildCanonicalStructureSnapshot(rows);
+   const swings=swingHighs(rows,snap.confirmedPoints,snap.asOfIndex,snap.breaks);
+   const bases=protectionBoxes(bars,"5m");
+   const zones=protectedLegHighBoxes(bars,"5m",bases,true,swings)
+     .filter(z=>!z.dashed && z.t>=at("09:00"));
+   console.log("CPOP PT",stamp(cutoff),"confirmed boxes",zones.map(z=>[stamp(z.t),z.p,z.p2,z.t2?stamp(z.t2):"open"]));
+   for(const [origin,lower,upper] of [["10:00",4.0999,4.20],["10:35",3.6287,3.6649]]){
+     const hit=bars.slice(0,-1).find(b=>b.time>at("12:20")&&b.high>upper);
+     if(cutoff>at("12:20"))assert.ok(hit,"Missing afternoon trade above "+upper);
+     assert.deepEqual(zones.filter(z=>z.t===at(origin)).map(z=>[z.p,z.p2,z.t2,z.extend]),
+       [[lower,upper,hit?.time,!hit]],"Check "+origin+" at "+stamp(cutoff));
+   }
+ }
+});
+
+test("CPOP-style outside rebound keeps the broken lower high in history with worker HH filtering",()=>{
+ // Representative OHLC around the two server-reported wick boundaries.
+ const bars=[
+  [4.1,4.5,4,4.4],[4.4,4.93,4.25,4.5],[4.5,4.65,4.1,4.2],
+  [4.2,4.24,3.9,3.93],[3.93,4.02,3.91,3.97],
+  [3.97,4.20,3.79,4.07],[4.07,4.0999,3.93,3.98],
+  [3.98,4.02,3.75,3.79],[3.79,3.88,3.2,3.35],
+  [3.35,3.77,3.3,3.5],[3.5,4.26,3.45,4.1],[4.1,4.12,3.7,3.8]
+ ].map(([open,high,low,close],i)=>({time:i*300000,open,high,low,close}));
+ const run=n=>protectedLegHighBoxes(bars.slice(0,n),"5m",[{t:0,baseTf:"5m",baseLayer:"PL"}],true,
+   [{time:bars[1].time,confirmedAt:bars[2].time,external:false,higherHigh:true}])
+   .filter(z=>z.t===bars[5].time);
+ assert.deepEqual(run(9),[]);
+ assert.deepEqual(run(10).map(z=>[z.p,z.p2,z.extend]),[[4.0999,4.2,true]]);
+ assert.deepEqual(run(12).map(z=>[z.p,z.p2,z.t2,z.label]),[[4.0999,4.2,bars[10].time,""]]);
 });

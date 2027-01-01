@@ -131,10 +131,16 @@ function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:S
     for(const z of zones)if(z.t2===undefined && bar.high>z.p2)z.t2=bar.time;
     if(pending && bar.high>bars[pending.peak].high)pending=undefined;
     if(pivot.high>left.high && pivot.high>bar.high){
-      if(prior!==undefined && trough!==undefined && pivot.high<prior &&
+      // An outside rebound can set the trough and lower high on the
+      // same bar. Require a bullish reclaim and a later close below
+      // its entire wick. This is a continuation, never a sweep signal.
+      const outside = pivot.low < left.low && pivot.low < bar.low &&
+        pivot.close > pivot.open && pivot.close > left.low;
+      const floor = outside ? Math.min(trough ?? Infinity,pivot.low) : trough;
+      if(prior!==undefined && floor!==undefined && pivot.high<prior &&
           !excluded.has(pivot.time) &&
           !zones.some(z=>z.t2===undefined && z.p2===pivot.high)){
-        if(!pending)pending={peak:i-1,floor:trough};
+        if(!pending)pending={peak:i-1,floor};
       }
       prior=pivot.high;
       trough=undefined;
