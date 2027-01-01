@@ -75,3 +75,23 @@ export function soundMajorSweep(){
     window.setTimeout(()=>void ctx.close().catch(()=>{}),800);
   }catch{ /* The chart still displays the zone without browser audio. */ }
 }
+
+// Shared 15m confirmations are visual only. Preserve the exact sweep timestamp
+// for invalidation and use the containing candle only for the drawing.
+export function visibleMajorLows(native:readonly Low[], shared:readonly Low[], bars:readonly Bar[], minutes:number) {
+  if(!bars.length||!shared.length)return native.slice();
+  const projected:Low[]=[];
+  for(const z of shared){
+    if(bars.some(b=>b.time>z.time&&b.volume>0&&b.low<z.floor))continue;
+    let i=bars.length-1;
+    while(i>0&&bars[i]!.time>z.time)i--;
+    if(minutes<15){
+      // Pin to the sub-candle that actually made the sweep wick.
+      const match=bars.findIndex(b=>b.time>=z.time&&b.time<z.time+900000&&b.volume>0&&b.low===z.floor);
+      if(match>=0)i=match;
+    }
+    const time=bars[i]!.time;
+    if(!projected.some(p=>p.floor===z.floor&&p.time===time))projected.push({...z,time});
+  }
+  return [...projected,...native.filter(n=>!projected.some(p=>p.floor===n.floor&&p.time===n.time))];
+}

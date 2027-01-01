@@ -34,7 +34,10 @@ import { useActiveSymbol } from "./ActiveSymbolContext";
 import ChartToolbarV2 from "./ChartToolbarV2";
 import ChartViewport from "./ChartViewport";
 import VelaViewport from "./vela/VelaViewport";
-import { VelaFeed } from "./vela/VelaFeed";
+import { VelaFeed, toVelaBar, type VelaStudyContext } from "./vela/VelaFeed";
+import { prepareSweeps } from "./vela/SignificantSweeps";
+import { majorSweepLows } from "./vela/MajorSweepLow";
+import { sessionStamp } from "./vela/SessionStamp";
 import LeftDrawingBar from "./LeftDrawingBar";
 import RightInfoPanel from "./RightInfoPanel";
 import MobileChartWorkspace from "../mobile/MobileChartWorkspace";
@@ -2556,12 +2559,23 @@ function ChartPanel({ timeframe: initialTimeframe = "5m" }: Props) {
                 const fifteen=histories.find(h=>h.timeframe==="15m"&&!h.error);
                 const historicalRanges=hourly&&fifteen?detectHistoricalRanges(hourly.bars.map(x=>x.bar),fifteen.bars.map(x=>x.bar),asOf):[];
                 engine.setLiquidityContextLevels(symbol,timeframe,levels,true,historicalBattleZones,historicalRanges);
-                velaFeed.updateContext(symbol,timeframe,{levels,historicalBattleZones,historicalRanges,
+                const sweepContext:VelaStudyContext={levels,historicalBattleZones,historicalRanges,
                   historicalSourceBars:{
                     "1H":hourly?.bars.map(item=>item.bar)??[],
                     "4H":histories.find(h=>h.timeframe==="4h"&&!h.error)?.bars.map(item=>item.bar)??[]
                   }
-                });
+                };
+                const source=fifteen?.bars.map(item=>toVelaBar(item.bar))??[];
+                const last=source.at(-1);
+                if(last && timeframe.toLowerCase()!=="15m"){
+                  // Context history contains only closed bars. Reserve an empty live
+                  // slot so the most recent completed candle can confirm a reclaim.
+                  const tail={...last,time:last.time+900000,volume:0};
+                  source.push(tail);
+                  const events=prepareSweeps(source,15,sweepContext,sessionStamp)(tail);
+                  sweepContext.majorSweep15=majorSweepLows(source,events);
+                }
+                velaFeed.updateContext(symbol,timeframe,sweepContext);
                 commitChartState(engine,"liquidity-context-refreshed");
               }catch(error){if(!cancelled&&!controller.signal.aborted) console.warn("[liquidity-context]",error);}finally{liquidityBusy=false;}
             };

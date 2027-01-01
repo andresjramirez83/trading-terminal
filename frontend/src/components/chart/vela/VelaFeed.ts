@@ -5,7 +5,7 @@ import type { HistoricalRange } from "../studies/HistoricalRangeStudy";
 import type { HistoricalBattleZone } from "../studies/BattleZonesStudy";
 import type { Vwap3ChartSetupOverlay } from "../ChartEngine";
 export type VelaHistoricalTF="D"|"4H"|"1H";
-export type VelaStudyContext={demandStartMs?:number|null;adaptiveMirrorPrefix?:CleanBar[];reversalFlow?:ReversalFlow;reversalBars?:ReversalBar[];historicalSourceBars?:Partial<Record<VelaHistoricalTF,CleanBar[]>>;historicalAsOf?:number;levels?:ExternalLiquidityLevel[];historicalRanges?:HistoricalRange[];historicalBattleZones?:HistoricalBattleZone[];vwap3?:Vwap3ChartSetupOverlay|null};
+export type VelaStudyContext={majorSweep15?:ReturnType<typeof import("./MajorSweepLow").majorSweepLows>;demandStartMs?:number|null;adaptiveMirrorPrefix?:CleanBar[];reversalFlow?:ReversalFlow;reversalBars?:ReversalBar[];historicalSourceBars?:Partial<Record<VelaHistoricalTF,CleanBar[]>>;historicalAsOf?:number;levels?:ExternalLiquidityLevel[];historicalRanges?:HistoricalRange[];historicalBattleZones?:HistoricalBattleZone[];vwap3?:Vwap3ChartSetupOverlay|null};
 export type VelaBar = { time:number; open:number; high:number; low:number; close:number; volume:number };
 const keyOf = (symbol:string, timeframe:string) => `${symbol.toUpperCase()}|${timeframe.toLowerCase()}`;
 export const toVelaBar = (bar:CleanBar):VelaBar => ({...bar,time:Number(bar.time)*1000});
@@ -79,7 +79,7 @@ export class VelaFeed {
     this.emit("bar",next);
   }
   updateContext(symbol:string,timeframe:string,patch:VelaStudyContext){if(this.key!==keyOf(symbol,timeframe))return;const next={...this.studyContext,...patch};if(JSON.stringify(next)===JSON.stringify(this.studyContext))return;this.studyContext=next;this.contextVersion++;this.emit("context");}
-  context(symbol:string,timeframe:string){return this.key===keyOf(symbol,timeframe)?{data:this.studyContext,version:this.contextVersion}:{data:{},version:0};}
+  context(symbol:string,timeframe:string):{data:VelaStudyContext;version:number}{return this.key===keyOf(symbol,timeframe)?{data:this.studyContext,version:this.contextVersion}:{data:{},version:0};}
   snapshot(symbol:string,timeframe:string){return this.key===keyOf(symbol,timeframe)?this.bars.slice():[];}
   subscribe(symbol:string,timeframe:string,fn:(kind:"history"|"bar"|"context",bar?:VelaBar)=>void){const key=keyOf(symbol,timeframe);const cb=(k:string,kind:"history"|"bar"|"context",bar?:VelaBar)=>{if(k===key)fn(kind,bar);};this.listeners.add(cb);return ()=>{this.listeners.delete(cb);};}
   private emit(kind:"history"|"bar"|"context",bar?:VelaBar){for(const cb of this.listeners){try{cb(this.key,kind,bar);}catch(e){console.warn("[Vela feed listener]",e);}}}

@@ -16,7 +16,7 @@ const isLuxAlgoStructureSource=(source:string)=>/indicator\s*\(\s*['"]Smart Mone
 import { createTapeHistoryLoader, readMarks, tapeOverlay, tapeShapes, watchMarks } from "./TapeVolume";
 import { VelaFeed, type VelaBar, type VelaStudyContext } from "./VelaFeed";
 import { rangeReclaims } from "./RangeReclaims";
-import { majorLabel, majorSweepLows, newMajorSweep, soundMajorSweep } from "./MajorSweepLow";
+import { majorLabel, majorSweepLows, visibleMajorLows, newMajorSweep, soundMajorSweep } from "./MajorSweepLow";
 import { prepareSweeps, sweepShapes, SweepList, type Sweep } from "./SignificantSweeps";
 import { lineAngleLayer, lineLabelEvents, readLineLabels, setLineLabels, type LineLabelMode } from "./VelaLineAngles";
 import { ADALINE_TOOLS, registerAdalineTools } from "./AdalineVelaTools";
@@ -710,8 +710,9 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
              readSweeps=prepareSweeps(sessionBars,Number(velaInterval(timeframe)),context.data,sessionStamp);
            }
            const next=readSweeps(lastSessionBar);
-           majorLows=majorSweepLows(sessionBars,next);
-           if(config.majorSweepSound && newMajorSweep(sessionTail,sessionBars,majorLows) &&
+           const nativeLows=majorSweepLows(sessionBars,next);
+           majorLows=visibleMajorLows(nativeLows,context.data.majorSweep15??[],bars,Number(velaInterval(timeframe)));
+           if(config.majorSweepSound && newMajorSweep(sessionTail,sessionBars,nativeLows) &&
               Math.abs(Date.now()-lastSessionBar.time)<90000) soundMajorSweep();
            if(reset || sessionConfig!==config || sweepVersion!==context.version) {
              chartReclaims=rangeReclaims(sessionBars,next);
