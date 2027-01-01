@@ -11,6 +11,7 @@ const {buildCanonicalStructureSnapshot}=await chart("studies/StructureStudy");
 const {chartDemandZones}=await chart("DemandZoneEngine");
 const {protectionBoxes}=await chart("vela/OriginalProtectedLow");
 const {demandSweepMarkers,protectedLegHighBoxes}=await chart("vela/InternalProtectedHigh");
+const {liquiditySweepZones}=await chart("vela/LiquiditySweepZones");
 hooks.deregister();
 const response=await fetch("http://127.0.0.1:8000/bars?symbol=VIVK&timeframe=15m&limit=5000");
 if(!response.ok)throw Error("VIVK bars HTTP "+response.status);
@@ -26,5 +27,12 @@ const time=i=>pt(bars[i].time*1000);
 console.log("VIVK 15m PT",bars.length,"bars",bases.length,"bases");
 for(const z of zones.slice(-8))console.log(z.layer,time(z.originIndex),time(z.confirmationIndex),"prior high",z.previousHigh);
 for(const m of demandSweepMarkers(bars,snapshot.asOfIndex,zones))console.log(m.label,time(m.index),m.price);
-for(const z of protectedLegHighBoxes(history,"15m",bases).slice(-8))console.log("IPH",pt(z.t),z.p,z.p2);
-for(const [i,b] of bars.entries())if(time(i)>="12-31T03:30"&&time(i)<="12-31T07:15")console.log(time(i),b.open,b.high,b.low,b.close);
+const inView=t=>t>="12-30T18:45" && t<="12-31T11:30";
+for(const z of protectedLegHighBoxes(history,"15m",bases,true)){
+  if(inView(pt(z.t)))console.log(z.dashed?"CANDIDATE":"IPH",pt(z.t),z.p,z.p2,z.t2?pt(z.t2):"open");
+}
+for(const z of liquiditySweepZones(bars,snapshot)){
+  if(z.side==="buy-side" && inView(time(z.sweepIndex)))
+    console.log(z.layer==="internal"?"ILB":"LB",time(z.sweepIndex),z.zoneLow,z.zoneHigh);
+}
+for(const [i,b] of bars.entries())if(inView(time(i)))console.log(time(i),b.open,b.high,b.low,b.close);

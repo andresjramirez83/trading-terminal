@@ -699,7 +699,7 @@ export default function VelaViewport({symbol,timeframe,visibility,chartSettings,
      if(tail===undefined || protectionTail===tail)return;
      const bases=protectionBoxes(bars,timeframe);
      protectionItems=bases;
-     highItems=protectedLegHighBoxes(bars,timeframe,bases);
+     highItems=protectedLegHighBoxes(bars,timeframe,bases,true);
      protectionTail=tail;
    };
    const paint=()=>{

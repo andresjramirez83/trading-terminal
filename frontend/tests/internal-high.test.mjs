@@ -155,3 +155,26 @@ test("two internal demands preserve two distinct confirmed impulse highs without
  assert.deepEqual(internalDemandSweeps(bars,6,[{...first,previousHigh:1.08},
    {...second,layer:"major"},{...first,invalidationIndex:2}]),[]);
 });
+
+test("15m provisional wick pairs survive as history without a closing break",()=>{
+ const highs=[.82,.88,.86,.83,1.10,1.08,1.04,1.05,1.03,1.09,1.06,1.09,1.04,1.27];
+ const bars=highs.map((high,i)=>({time:i*900000,high,open:.79,low:.76,close:.78}));
+ const bases=[{t:0,baseTf:"15m",baseLayer:"PL"}];
+ const run=(n,roots=bases)=>protectedLegHighBoxes(bars.slice(0,n),"15m",roots,true);
+ assert.deepEqual(run(3),[]);
+ assert.deepEqual(run(14,[]),[]);
+ assert.deepEqual(run(14,[{...bases[0],baseTf:"1m"}]),[]);
+ const boxes=run(14);
+ assert.deepEqual(boxes.map(z=>[z.p2,z.p,z.t2]),[
+   [.88,.86,bars[4].time],[1.10,1.08,undefined],[1.05,1.03,bars[9].time],[1.09,1.06,undefined]
+ ]);
+ assert.ok(boxes.every(z=>z.dashed && !z.label));
+ assert.deepEqual(protectedLegHighBoxes(bars,"15m",bases),[]);
+});
+test("confirmed protected high replaces its provisional pair with the actual rebound wick",()=>{
+ const at=n=>protectedLegHighBoxes(sequence.slice(0,n),"15m",[
+   {t:0,baseTf:"15m",baseLayer:"PL"}
+ ],true).filter(z=>z.t===sequence[3].time);
+ assert.equal(at(6)[0].dashed,true);
+ assert.deepEqual(at(9),show(sequence));
+});

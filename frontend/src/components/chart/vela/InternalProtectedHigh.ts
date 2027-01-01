@@ -61,7 +61,7 @@ type BullishBase = { t: number; baseTf: string; baseLayer: "PL" | "IPL" };
 // Use the displayed bullish structure as a visibility filter. A new IPL
 // starts another leg but does not erase prior legs within the same PL.
 export function protectedLegHighBoxes(
-  bars: readonly Bar[], tf: string, bases: readonly BullishBase[],
+  bars: readonly Bar[], tf: string, bases: readonly BullishBase[], includeCandidates = false,
 ) {
   const native = bases.filter(b => b.baseTf === tf)
     .sort((a, b) => a.t - b.t);
@@ -71,7 +71,32 @@ export function protectedLegHighBoxes(
   // A local swing can qualify below an earlier peak in the same leg.
   // The base candle itself cannot also be a protected high.
   const baseTimes = new Set(native.map(b => b.t));
-  return internalHighBoxes(bars, tf, t => t > start && !baseTimes.has(t));
+  const eligible = (t: number) => t > start && !baseTimes.has(t);
+  const confirmed = internalHighBoxes(bars, tf, eligible);
+  if (!includeCandidates) return confirmed;
+
+  // A provisional wick pair is visible one completed candle after a strict
+  // local high. It cannot confirm a break or generate a trading signal.
+  const known = new Set(confirmed.map(z => z.t));
+  const candidates: Zone[] = [];
+  for (let i = 2; i < bars.length - 1; i++) {
+    const left = bars[i - 2], peak = bars[i - 1], right = bars[i];
+    for (const z of candidates) {
+      if (z.t2 === undefined && right.high > z.p2) z.t2 = right.time;
+    }
+    if (!eligible(peak.time) || known.has(peak.time) ||
+        peak.high <= left.high || peak.high <= right.high) continue;
+    // An equal retest belongs to the original level.
+    if (candidates.some(z => z.t2 === undefined && z.p2 === peak.high) ||
+        confirmed.some(z => z.t < peak.time && (z.t2 === undefined || z.t2 > peak.time) &&
+          z.p2 === peak.high)) continue;
+    candidates.push({t: peak.time, p: right.high, p2: peak.high});
+    if (candidates.length > 24) candidates.shift();
+  }
+  return [...candidates.map(({t, p, p2, t2}) => ({
+    kind: "box" as const, t, p, p2, t2, extend: t2 === undefined,
+    color: "#facc15", fill: "#facc1514", dashed: true, label: ""
+  })), ...confirmed];
 }
 
 type DemandImpulse = {
