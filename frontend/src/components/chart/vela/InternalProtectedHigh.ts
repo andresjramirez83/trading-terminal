@@ -105,11 +105,12 @@ export function protectedLegHighBoxes(
   // The base candle itself cannot also be a protected high.
   const baseTimes = new Set(native.map(b => b.t));
   const eligible = (t: number) => t > start && !baseTimes.has(t);
-  // External highs must never fall back to a dashed adjacent-wick box.
+  // Range-setting external highs must wait for external confirmation.
   const last = bars.length - 2;
   if (last < 2) return [];
   const closed = swings?.filter(s => s.confirmedAt <= bars[last].time) ?? [];
   const external = new Map(closed.filter(s => s.external).map(s => [s.time, s]));
+  const internal = new Set(closed.filter(s => !s.external).map(s => s.time));
   const classified = new Set(closed.map(s => s.time));
   // A range-setting external high cannot claim a nested internal break.
   // Lower swings can still be protected internally inside that range.
@@ -144,7 +145,10 @@ export function protectedLegHighBoxes(
         confirmed.some(z => z.t < peak.time && (z.t2 === undefined || z.t2 > peak.time) &&
           z.p2 === peak.high)) continue;
     const swing = external.get(peak.time);
-    if (swing) {
+    // A nested internal peak can also carry an external tag. Until an
+    // external break, keep its internal candidate visible exactly once.
+    const nested = internal.has(peak.time) && peak.high < rangeHigh;
+    if (swing && (!nested || (swing.bosAt !== undefined && swing.bosAt <= bars[last].time))) {
       const bosAt = swing.bosAt;
       if (bosAt === undefined || bosAt > bars[last].time) continue;
       // Freeze the first internal high that confirmed its own break.

@@ -243,3 +243,22 @@ test("VIVK Dec 31 15m: the PMH close precedes the rebound and the 06:30 sweep en
  bars[6].close=.98;
  assert.deepEqual(show(12),[]);
 });
+
+test("VIVK 11:00 PT nested internal candidate survives a second external classification",()=>{
+ const bars=[
+  [.9688,1.27,.9525,1.06],[.862,.97,.8617,.9612],
+  [.9611,1,.925,.9368],[.9355,.975,.935,.945],
+  [.9421,1.09,.9401,1.03],[1.0381,1.06,.9816,1.0072],
+  [1.0088,1.025,.98,.9964]
+ ].map(([open,high,low,close],i)=>({open,high,low,close,
+   time:Date.parse("2026-12-31T11:00:00-08:00")+(i===0?-18:i-4)*900000}));
+ const points=[false,true].map(external=>({time:bars[4].time,confirmedAt:bars[5].time,external}));
+ const boxes=(swings,start=0,n=7)=>protectedLegHighBoxes(bars.slice(0,n),"15m",
+   [{t:bars[start].time,baseLayer:"PL",baseTf:"15m"}],true,swings)
+   .filter(z=>z.t===bars[4].time);
+ assert.deepEqual(boxes(points,0,6),[]);
+ assert.deepEqual(boxes(points).map(z=>[z.p,z.p2,z.dashed,z.extend]),[[1.06,1.09,true,true]]);
+ assert.deepEqual(boxes(points),boxes([points[0]]));
+ assert.deepEqual(boxes([points[1]]),[]);
+ assert.deepEqual(boxes(points,1),[]);
+});
