@@ -91,7 +91,32 @@ export function visibleMajorLows(native:readonly Low[], shared:readonly Low[], b
       if(match>=0)i=match;
     }
     const time=bars[i]!.time;
-    if(!projected.some(p=>p.floor===z.floor&&p.time===time))projected.push({...z,time});
+    let draw={...z,time};
+    const sweep=bars[i]!;
+    const local=native.find(n=>n.time===time && n.floor===z.floor && n.originTime!==undefined);
+    const aligned=minutes<15 ? time>=z.time && time<z.time+900000
+      : time<=z.time && z.time-time<minutes*60000;
+    if(local)draw={...local,time};
+    else if(minutes!==15 && aligned && sweep.volume>0 && sweep.low===z.floor){
+      // Resolve the old low using the displayed candles, including sub-candles.
+      // Find the lowest intact wick of the run above the sweep floor.
+      // Stop at the preceding touch or lower trade, never cross into an older run.
+      let prior:Bar|undefined;
+      let bounced=false;
+      for(let j=i-1;j>=0;j--){
+        const b=bars[j]!;
+        if(!(b.volume>0))continue;
+        if(b.low<=sweep.low)break;
+        if(!prior || b.low<prior.low){
+          bounced=!!prior;
+          prior=b;
+        }else if(b.low===prior.low)prior=b;
+      }
+      if(prior && bounced && prior.low<=sweep.high){
+        draw={...draw,top:prior.low,originTime:prior.time};
+      }
+    }
+    if(!projected.some(p=>p.floor===z.floor&&p.time===time))projected.push(draw);
   }
   return [...projected,...native.filter(n=>!projected.some(p=>p.floor===n.floor&&p.time===n.time))];
 }
