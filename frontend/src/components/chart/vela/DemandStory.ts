@@ -93,8 +93,15 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
   mark(z.originIndex,parent?"Second demand":"Demand base",false);
   // Lock the low known when the upward break closes. Prefer the last
   // confirmed pullback pivot, then the lowest wick of the breakout leg.
-  const up=events.filter(e=>e.side==="high" && e.referenceIndex>=0 && e.index>=c &&
-    e.index<=cutoff && bars[e.index].close>bars[e.referenceIndex].high);
+  // A continuation high in the prior rally cannot induce the later bounce.
+  // Require a break of the latest confirmed lower high in the same layer.
+  const up=events.filter(e=>{
+    if(e.side!=="high" || e.referenceIndex<0 || e.index<c || e.index>cutoff)return false;
+    const high=snap.confirmedPoints.filter(p=>p.side==="high" && p.layer===e.layer &&
+      p.index<e.index && p.confirmationIndex<=e.index).sort((a,b)=>b.index-a.index)[0];
+    return high?.label.endsWith("LH") && high.index===e.referenceIndex &&
+      bars[e.index].close>bars[high.index].high;
+  });
   const setups=up.map(u=>{
     const pivot=snap.confirmedPoints.filter(p=>p.side==="low" && p.layer===u.layer &&
       p.index>u.referenceIndex && p.index<u.index && p.confirmationIndex<=u.index)
@@ -112,6 +119,8 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
     label:events.find(e=>e.side==="low" && e.index===setup.hit && e.referenceIndex===setup.wick)?.label??"Wick break"}:undefined;
   const induction=setup?{tf,time:ms(setup.u.index),wickAt:ms(setup.wick),level:setup.level}:undefined;
   if(induced?.index!==c)mark(c,"New high",true);
+  const bullish=events.find(e=>e.side==="high" && e.index>=c && e.index<=cutoff && e.label.endsWith("BOS"));
+  if(!induced && bullish && bullish.index!==c)mark(bullish.index,"Bullish BOS",true);
   if(induced){
     marks.push({time:ms(induced.index),price:bars[induced.index].high,
       label:tf+" "+induced.label+" ↑ · Buyers induced",above:true,induced:true});

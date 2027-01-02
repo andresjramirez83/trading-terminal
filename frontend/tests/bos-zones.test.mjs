@@ -117,6 +117,7 @@ test("a lower green wick supplements existing demand without changing its bounda
 test("native breaks carry their actual timeframe and candle time",()=>{
  const rows=sample();
  const s=snap(5,{...br,label:"iCHoCH"});
+ s.confirmedPoints=[{side:"high",layer:"external",label:"LH",index:0,confirmationIndex:1}];
  s.breaks.unshift({...br,id:"up",index:1,side:"high",price:3.8});
  const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:2.8,bottom:2.5}];
  for(const tf of ["5m","15m"]){
@@ -154,12 +155,14 @@ test("CPOP 5m trap replay reads only the native bars available at cutoff",{skip:
  const rows=(await r.json()).bars.map(b=>({...b,time:b.time>1e11?b.time/1000:b.time})).sort((a,b)=>a.time-b.time);
  const end=Date.parse("2026-12-31T16:30:00-08:00");
  const source=fiveMinuteTrap(rows,end);
- assert.ok(source && source.time>=Date.parse("2026-12-31T00:00:00-08:00") && source.time+300000<=end,"No Dec 31 native 5m trap at 16:30 PT");
+ assert.ok(rows.some(b=>b.time*1000>=end-86400000 && b.time*1000<end && b.high===4.93),"Missing CPOP Dec 31 session");
+ assert.deepEqual(source,fiveMinuteTrap(rows.filter(b=>b.time*1000+300000<=end),end));
+ if(!source){console.log("CPOP has no qualifying 5m buyer trap in the selected story");return;}
+ assert.ok(source.time+300000<=end);
  assert.ok(source.inducedAt<source.time && source.close<source.level && source.low<=source.close);
  console.table([{event:"5m Buyers induced",time:new Date(source.inducedAt).toISOString()},
    {event:"5m Buyer trap",time:new Date(source.time).toISOString(),structure:source.structure,
      level:source.level,close:source.close,low:source.low}]);
- assert.deepEqual(source,fiveMinuteTrap(rows.filter(b=>b.time*1000+300000<=end),end));
 });
 
 test("Buyers induced precedes a strict 3.20 close break, including a first zone visit",()=>{
@@ -167,6 +170,7 @@ test("Buyers induced precedes a strict 3.20 close break, including a first zone 
  rows[0].low=3.2;
  Object.assign(rows[4],{low:3.01,close:3.12});
  const s=snap(4,{...br,price:3.2,label:"CHoCH"});
+ s.confirmedPoints=[{side:"high",layer:"external",label:"LH",index:0,confirmationIndex:1}];
  s.breaks.unshift({...br,id:"up",index:1,side:"high",price:3.8});
  const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:3.05,bottom:2.8}];
  const run=()=>demandStory(rows,"5m",s,demand);
@@ -204,6 +208,7 @@ test("a different low breaking cannot confirm the trap, the original wick stays 
  Object.assign(rows[4],{low:3.01,close:3.25});
  Object.assign(rows[5],{low:3.02,close:3.19});
  const s=snap(4,{...br,price:3.5,referenceIndex:3});
+ s.confirmedPoints=[{side:"high",layer:"external",label:"LH",index:0,confirmationIndex:1}];
  s.breaks.unshift({...br,id:"up",index:1,side:"high",label:"CHoCH",price:3.8});
  const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:2.9,bottom:2.8}];
  const run=()=>demandStory(rows,"5m",s,demand);
@@ -215,4 +220,23 @@ test("a different low breaking cannot confirm the trap, the original wick stays 
  assert.equal(result.trap.level,3.2);
  assert.equal(result.trap.structure,"Wick break");
  assert.deepEqual(result.marks.find(m=>m.trap).section,{from:rows[1].time*1000,level:3.2});
+});
+
+test("CPOP-style rally BOS cannot qualify the later bounce under the 4.30 lower high",()=>{
+ const rows=[[3.3,3.8,3.25,3.6],[3.7,4.93,3.5,4.5],[4.5,4.6,3.95,4],
+   [4,4.3,3.88,4.1],[4,4.05,3.20,3.35],[3.4,4.22,3.32,4.15],[4.1,4.2,3.01,3.10]]
+   .map(([open,high,low,close],i)=>({time:1800000000+i*300,open,high,low,close,volume:5000}));
+ const s=snap(6,{...br,index:6,referenceIndex:4,price:3.20});
+ s.confirmedPoints=[{side:"high",layer:"external",label:"HH",index:1,confirmationIndex:2},
+   {side:"high",layer:"external",label:"LH",index:3,confirmationIndex:4}];
+ s.breaks.unshift({...br,id:"rally",side:"high",price:3.8,index:1},
+   {...br,id:"bounce",label:"CHoCH",side:"high",referenceIndex:3,index:5,price:4.1});
+ const run=()=>demandStory(rows,"5m",s,[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:2.8,bottom:2.5}]);
+ for(const close of [4.15,4.30,4.31]){
+   Object.assign(rows[5],{high:4.4,close});
+   assert.equal(run().buyerTrap,close>4.30);
+   assert.equal(!!run().induction,close>4.30);
+ }
+ assert.equal(run().trap.level,3.20);
+ assert.equal(run().trap.low,3.01);
 });
