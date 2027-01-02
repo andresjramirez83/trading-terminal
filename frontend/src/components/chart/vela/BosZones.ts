@@ -85,7 +85,7 @@ export function bosZones(bars:CleanBar[],snap:Snapshot):BosZone[]{
       reaction:zoneReaction(bars,last,band,side)});
   }
   const all=[...found.values()];
-  return [...all.filter(z=>z.side==="demand"),...supplyFromLows(bars,snap,all.filter(z=>z.side==="supply"),last)]
+  return [...all.filter(z=>z.side==="demand"),...supplyFromLows(bars,snap,[],last)]
     .sort((a,b)=>a.confirmationIndex-b.confirmationIndex);
 }
 
@@ -105,11 +105,11 @@ function supplyFromLows(bars:CleanBar[],snap:Snapshot,existing:BosZone[],last:nu
     p.confirmationIndex>=p.index && p.confirmationIndex<last);
   for(const point of points){
     const ref=point.index, level=bars[ref].low;
-    let i=ref+1, green=-1;
+    let i=ref+1, green=-1, red=-1;
     for(;i<=last && bars[i].low>=level;i++){
-      if(bars[i].close>bars[i].open)green=i;
+      if(bars[i].close>bars[i].open)green=i; else if(bars[i].close<bars[i].open)red=i;
     }
-    if(i>last || i<=point.confirmationIndex || green<0)continue;
+    if(green<0)green=red; if(i>last || i<=point.confirmationIndex || green<0)continue;
     const internal=point.layer==="internal";
 
     const old=byOrigin.get(green);
