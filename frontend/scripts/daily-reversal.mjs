@@ -14,22 +14,6 @@ hooks.deregister();
 const round=n=>Number(n.toFixed(6));
 const day=b=>new Date(b.time*1000).toISOString().slice(0,10);
 
-// Prefer the most recent repeated wick beyond the band. Require separate tests.
-function obstacle(bars,origin,edge,dir){
-  const wick=b=>dir===1?b.high:b.low;
-  for(let i=origin-1;i>=Math.max(0,origin-30);i--){
-    const a=wick(bars[i]);
-    if(dir*(a-edge)<=0)continue;
-    for(let j=i-5;j>=Math.max(0,origin-30);j--){
-      const b=wick(bars[j]);
-      if(dir*(b-edge)<=0||Math.abs(a-b)>a*.0125)continue;
-      const step=a>=1?.01:.0001;
-      const price=round(Math.round((a+b)/(2*step)+1e-8)*step);
-      if(dir*(price-edge)>0)return {price,tests:[day(bars[j]),day(bars[i])]};
-    }
-  }
-}
-
 function buffered(level,dir){
   // Illustrative risk references, never broker orders. Next grid point outside.
   const step=level>=1&&level<10?.05:level>=10?.1:.0001;
@@ -61,18 +45,24 @@ export function dailyIdea(rows){
   const zone=zones.filter(z=>z.confirmationIndex<=n&&dir*(near(z)-entry)>0&&z.top>z.bottom)
     .sort((a,b)=>dir*(near(a)-near(b))||Number(a.internal)-Number(b.internal))[0];
   const targets=[];
-  if(zone){
-    const name=long?'Supply':'Demand';
-    targets.push({label:name+' tap',price:near(zone)},{label:name+' sweep',price:far(zone),strict:true});
-    const next=obstacle(bars,zone.originIndex,far(zone),dir);
-    if(next)targets.push({...next,label:long?'Prior resistance':'Prior support'});
-  }
+  // Fixed identities even if one reference is unavailable or behind the entry.
+  const add=(id,label,price,strict=false)=>{
+    if(Number.isFinite(price)&&dir*(price-entry)>0)targets.push({id,label,price,strict});
+  };
+  const name=long?'Supply':'Demand';
+  if(zone)add(1,name+' tap',near(zone));
+  add(2,long?'Previous day high':'Previous day low',long?b.high:b.low);
+  if(zone)add(3,name+' sweep',far(zone),true);
+  const previous=bars[n-1];
+  add(4,long?'Prior candle high':'Prior candle low',long?previous.high:previous.low);
+  const closes=bars.slice(-50).map(x=>x.close);
+  if(closes.length===50)add(5,'Yellow CSMA 50',round(closes.reduce((x,y)=>x+y,0)/50));
   const stops=[entry,swing,extreme].map((level,i)=>{
     const price=buffered(level,dir),risk=round(dir*(entry-price));
     return {label:['Body','Swing','Wick'][i],price,risk,
       ratios:targets.map(t=>Number((dir*(t.price-entry)/risk).toFixed(2)))};
   }).filter(s=>s.price>0&&s.risk>0);
-  return {day:day(b),side:long?'Long':'Short',entry,swing,extreme,
+  return {model:2,priorDay:day(previous),day:day(b),side:long?'Long':'Short',entry,swing,extreme,
     swingDay:day(bars[point.index]),known:day(bars[point.confirmationIndex]),
     zoneDay:zone&&day(bars[zone.originIndex]),targets,stops};
 }

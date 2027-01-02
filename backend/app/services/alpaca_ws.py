@@ -460,6 +460,9 @@ class AlpacaWSManager:
                     snapshot = stream.finish(time.time())
                     if snapshot is None:
                         continue
+                    if snapshot.get("warning"):
+                        from app.services.daily_reversal import tape_event
+                        asyncio.create_task(asyncio.to_thread(tape_event, symbol, snapshot))
                     payload = json.dumps({"type": "tape15", "symbol": symbol, **snapshot})
                     clients = {client for key, group in self._clients_by_key.items()
                                if key.startswith(symbol + "::") for client in group}

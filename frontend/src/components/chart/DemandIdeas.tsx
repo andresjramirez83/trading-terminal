@@ -1,4 +1,4 @@
-import {useEffect,useState} from "react";
+import {useEffect,useState,type ReactElement} from "react";
 import {API_BASE} from "../../services/api";
 import type {NamedStory} from "./vela/DemandStory";
 
@@ -81,36 +81,57 @@ function ScannerQueue({rows,open}:{rows:QueueRow[];open:(symbol:string,tf:string
   </div>;
 }
 
+type Participation={at:number;text:string};
 type DailyPlan={
   day:string;side:"Long"|"Short";entry:number;swing:number;extreme:number;
-  swingDay:string;known:string;zoneDay?:string;observed:number;
-  targets:{price:number;label:string;strict?:boolean;tests?:string[]}[];
+  swingDay:string;known:string;zoneDay?:string;priorDay:string;observed:number;
+  targets:{id:number;price:number;label:string;strict?:boolean}[];
   stops:{price:number;label:string;risk:number;ratios:number[]}[];
-  state?:string;checked?:number;reached?:boolean[];
+  state?:string;checked?:number;confirmed?:number;other?:DailyPlan[];
+  volume?:Participation;tape?:Participation;current50?:number;
+  marks?:{tap?:number;sweep?:number;rejection?:number}[];
 };
 
-function DailyReview({plan:p}:{plan:DailyPlan}){
+function stage(p:DailyPlan){
+  if(p.state==="Completed"||p.state==="Invalidated"||p.state?.includes("breached"))return p.state;
+  return p.confirmed?"Confirmed":p.checked?"Watching":"Detected";
+}
+
+function DailyReview({plan:p}:{plan:DailyPlan}):ReactElement{
   const long=p.side==="Long", invalid=p.state==="Invalidated";
   return <div style={{borderLeft:"3px solid "+(invalid?"#aaa":long?"#59e2bf":"#ffab91"),paddingLeft:9,marginBlock:8}}>
-    <strong>1D · {p.side} reversal · {p.state??"Watch"}</strong>
+    <strong>1D · {p.side} reversal · {stage(p)}</strong>
     <div>{p.day} · Swept {p.swingDay} {long?"low":"high"} {price(p.swing)} to {price(p.extreme)} and closed back {long?"above":"below"} at {price(p.entry)}.</div>
-    <div>{invalid?"Sweep extreme broken. Original plan invalid.":`Watch for a hold ${long?"above":"below"} ${price(p.entry)}. A loss of ${price(p.swing)} weakens the setup. A move ${long?"below":"above"} ${price(p.extreme)} invalidates it.`}</div>
+    <div>{invalid?"Sweep extreme broken. Original plan invalid.":p.state==="Completed"?"All mapped targets reached.":
+      `Watch for a hold ${long?"above":"below"} ${price(p.entry)}. Losing ${price(p.swing)} weakens the idea. A move ${long?"below":"above"} ${price(p.extreme)} invalidates it.`}</div>
+    <div>{long?"Support":"Resistance"} · {[p.entry,p.swing,p.extreme].map(price).join(" / ")}</div>
+    {p.confirmed&&<div>5m close beyond T2 with body held · {clock(p.confirmed)}</div>}
     {p.zoneDay&&<small>Zone from {p.zoneDay}</small>}
-    {p.targets.map((t,i)=><div key={t.label}>T{i+1} · {t.label} {t.strict?(long?"> ":"< "):t.tests?"≈ ":""}{price(t.price)}
-      {t.tests&&<small> · {t.tests.join(" / ")}</small>}{p.reached?.[i]?" · Reached":""}</div>)}
-    {!p.targets.length&&<div>No confirmed opposing zone ahead.</div>}
+    {p.targets.map((t,i)=>{
+      const m=p.marks?.[i];
+      return <div key={t.id}>T{t.id} · {t.label} {t.strict?(long?"> ":"< "):""}{price(t.price)}
+        {t.id===4&&" · "+p.priorDay}
+        {m?.sweep?" · Swept":m?.tap?t.strict?" · Tapped only":" · Tapped":""}
+        {m?.rejection?" · Rejected":""}
+      </div>;
+    })}
+    {p.current50!=null&&<small>Latest closed 50 SMA {price(p.current50)} · original levels frozen</small>}
+    {!p.targets.some(t=>t.id===1)&&<div>No confirmed opposing zone ahead.</div>}
+    <div>{p.volume?p.volume.text+" · "+clock(p.volume.at):"No recorded volume expansion"}</div>
+    <div>{p.tape?"Tape · "+p.tape.text+" · "+clock(p.tape.at):"No verified tape warning"}</div>
     <details><summary>Risk examples at {price(p.entry)} close</summary>
       <small>Buffered stops · risk per share · reward in R by target</small>
       {p.stops.map(s=><div key={s.label}>{s.label} {price(s.price)} · {price(s.risk)} risk
-        <div>{s.ratios.map((v,i)=>"T"+(i+1)+" "+v+"R").join(" · ")}</div></div>)}
+        <div>{s.ratios.map((v,i)=>"T"+p.targets[i].id+" "+v+"R").join(" · ")}</div></div>)}
       <small>Reference only. Recalculate at actual entry. A stop can trigger before invalidation.</small>
     </details>
     <small>Recorded {clock(p.observed)}{p.checked?" · Range checked "+clock(p.checked):" · No next-session range yet"}</small>
+    {p.other?.map(q=><details key={q.day}><summary>{q.day} · {q.side} · {stage(q)}</summary><DailyReview plan={q}/></details>)}
   </div>;
 }
 
 export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
-  const [data,setData]=useState<{daily?:{day?:string;count:number;rows:(DailyPlan&{symbol:string})[]};ready:string[];queue?:QueueRow[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
+  const [data,setData]=useState<{daily?:{day?:string;scanning?:boolean;scanned?:number;count:number;rows:(DailyPlan&{symbol:string})[]};ready:string[];queue?:QueueRow[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
   const [error,setError]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -131,12 +152,13 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
   return <section style={card}>
     <strong>AI Trade Ideas</strong>
     <div style={{color:"#a6bccc"}}>{error?"Scanner unavailable":!data?"Checking scanner…":!data.ready.length?"Waiting for a fresh scan":data.ready.join(" · ")}</div>
+    {!error&&data?.daily?.scanning&&<div>Daily scan in progress · {data.daily.scanned} processed</div>}
     {!error&&data?.daily?.day&&<div style={{marginBlock:9}}>
       <b>Priority · Daily reversals · {data.daily.day}</b>
       <div>{data.daily.rows.length} of {data.daily.count} active · before CSMA filtering</div>
       {data.daily.rows.map(p=><button key={p.symbol} type="button" onClick={()=>open(p.symbol,"1d")}
         style={{display:"block",background:"transparent",border:0,color:p.side==="Long"?"#59e2bf":"#ffab91",cursor:"pointer",padding:"4px 0"}}>
-        {p.symbol} · {p.side} · {price(p.entry)} · {p.state??"Watch"}
+        {p.symbol} · {p.side} · {price(p.entry)} · {stage(p)}
       </button>)}
     </div>}
     {!error&&data&&<ScannerQueue rows={data.queue??[]} open={open}/>}
