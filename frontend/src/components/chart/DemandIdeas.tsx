@@ -92,10 +92,23 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
       {context?.csma&&<div>{context.csma}</div>}
       <div>{context?.tape?"Last five minutes · "+context.tape:"No verified tape warning available"}</div>
       <b>{price(idea.bottom)}–{price(idea.top)}</b>
-      <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A closed break confirmed this demand base."}
+      <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A higher wick confirmed the last red candle as demand."}
       {idea.buyerTrap&&!idea.trap?" "+idea.tf+" downside break after bullish BOS.":""}
       {idea.defended?" A retest of the protected high closed below the zone.":""}</p>
       <ZoneReadout idea={idea}/>
+      {idea.bodyBattle && <div style={{color:"#38bdf8"}}>
+        Body battle {price(idea.bodyBattle.low)} to {price(idea.bodyBattle.high)}
+        <div>{idea.bodyBattle.hit?"Retested. Watch whether support holds.":"Potential pullback target. Watch for a retest."}</div>
+        {idea.bodyBattle.reboundHigh!=null && <div>High after test {price(idea.bodyBattle.reboundHigh)}</div>}
+      </div>}
+      {idea.battle && <div style={{color:"#38bdf8"}}>
+        Battle level {price(idea.battle.price)} / {idea.battle.state}
+        <div>Earlier resistance {price(idea.battle.resistance)} / support {price(idea.battle.support)}</div>
+        {idea.battle.near && !idea.battle.hit && <div>Near the line without touching it</div>}
+        {idea.battle.peak!=null && <div>Subsequent high {price(idea.battle.peak)}</div>}
+        <div>{idea.battle.lost?"Support gave way. Check the demand floor.":idea.battle.near?
+          "Watch whether the bounce clears the prior high.":"Watch for a possible bounce on a return to this level."}</div>
+      </div>}
       {idea.equal.map(p=><div key={p.time}>Equal highs · {price(p.level)} {p.inside?"inside protected zone":""} · {p.swept?"swept":"open"}</div>)}
       {idea.continuation&&<p>Secondary watch · {price(idea.continuation.bottom)}–{price(idea.continuation.top)}. A close below this band cancels the reclaim.</p>}
       {idea.targets.map((t,i)=><div key={t.origin} style={{color:t.hit?"#a6bccc":"#ffda77"}}>

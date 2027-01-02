@@ -1,4 +1,7 @@
-import { bosZones, nearestBands } from "./BosZones";
+import { battleEdges, type Edges } from "./BattleEdges";
+import { bodyLines } from "./BodyBattle";
+import { battleTargetLines } from "./DemandBattle";
+import { bosZones, supplyDrawings } from "./BosZones";
 import { reversalPoints } from "./ReversalProjectionStudy";
 import { adaptiveMirrorResult } from "./AdaptiveMirrorStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
@@ -11,13 +14,13 @@ import { detectBattleZones } from "../studies/BattleZonesStudy";
 import { demandSweepMarkers, swingHighs, type SwingHigh } from "./InternalProtectedHigh";
 import { MarketNarrativeEngine } from "../../../trading/narrative/MarketNarrativeEngine";
 import type { Story } from "./DemandStory";
-import { chartDemandZones } from "../DemandZoneEngine";
+import { chartDemandZones, demandDrawings, demandLegStart } from "../DemandZoneEngine";
 import { buildSmartSwingFailures } from "../analysis/SwingFailureEngine";
 import { analyzeLiquidity, canonicalLiquidityStructure, analyzeClassifiedLiquidity, buildDynamicLiquidityTargets, buildSessionLiquidityLevels } from "../analysis/LiquiditySweepEngine";
 import { detectStructuralPatterns, patternBoundaryAt, detectReversalPatterns, reversalNecklineAt, detectRoundedPatterns } from "../studies/ConsolidationStudy";
 import { buildPocStdDevLines, shouldResetPocEachSession } from "../studies/PocStdDevStudy";
 import type { VelaStudyContext } from "./VelaFeed";
-export type PaintItem = {kind:"line"|"box"|"text"|"path"|"highlight"; demandSweep?:boolean; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
+export type PaintItem = Edges & {targetTime?:number;battleOrigin?:number;kind:"line"|"box"|"text"|"path"|"highlight"; demandSweep?:boolean; spacingTime?:number; points?:[number,number][]; t:number; p:number; t2?:number; p2?:number; label?:string; color:string; fill?:string; dashed?:boolean; extend?:boolean};
 export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, timeframe:string,context:VelaStudyContext={},onError:(name:string,error:unknown)=>void=()=>{}, onSwings?:(highs:SwingHigh[])=>void,onStory?:(idea?:Story)=>void):PaintItem[] {
   if(bars.length<3)return [];
   const snapshot=buildCanonicalStructureSnapshot(bars), last=snapshot.asOfIndex;
@@ -71,11 +74,18 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       for(const a of b.alamos.slice(-15))line(a.sourceTime*1000,a.price,t(Math.min(last,b.endIndex??last)),a.breachIndex!=null&&a.breachIndex<=last?"#ef4444":"#22c55e","ALAMO",b.endIndex==null,true);
       for(const f of b.flanks.slice(-10))box(t(f.sweepIndex),f.low,t(Math.min(last,f.resolvedIndex??b.endIndex??last)),f.high,f.status==="lost"?"#ef4444":"#60a5fa",`FLANK ${f.number}`,f.resolvedIndex==null&&b.endIndex==null);
     }});
+    if(visibility.battleZones)safe("Body battle",()=>{
+      items.push(...bodyLines(bars,last));
+    });
     if(visibility.battleZones)safe("Battle zones",()=>{
       // Exclude the in-progress candle and respect the canonical as-of boundary.
       const closed=bars.slice(0,Math.min(last+1,bars.length-1));
-      for(const z of detectBattleZones(closed))line(z.startTime*1000,z.price,(z.confirmationTime??z.endTime)*1000,"#60a5fa","BATTLE",true,true);
-      // Historical hourly/structural lines are not part of the new-high-only display.
+      for(const z of detectBattleZones(closed)){
+        const formation=closed.filter(b=>Number(b.time)>=z.startTime && Number(b.time)<=z.endTime);
+        const targetTime=(z.confirmationTime??z.endTime)*1000;
+        items.push({kind:"line",t:z.startTime*1000,t2:targetTime,targetTime,p:z.price,p2:z.price,
+          ...battleEdges(formation,z.price),color:"#60a5fa",label:"BATTLE",extend:true,dashed:true});
+      }
     });
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
   if(visibility.demandZones || onStory)safe("Demand zones",()=>{
@@ -83,28 +93,28 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
     const observations=bosZones(bars,snapshot);
     if(onStory)safe("Demand story",()=>onStory(MarketNarrativeEngine.reviewDemand(bars,timeframe,snapshot,displayed.map(d=>d.zone),observations)));
     if(!visibility.demandZones)return;
-    const selected=last>=0?nearestBands(observations,bars[last].close):undefined;
-    const lower=selected?.demand.find(z=>z.reversal);
-    for(const {zone:z,startIndex,endIndex,color,label,extend} of displayed){
-      if(z.confirmationIndex>last)continue;
+
+
+    const drawnDemand=demandDrawings(bars,snapshot,displayed);
+    for(const {zone:z,startIndex,endIndex,color,label,extend} of drawnDemand){
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);
     }
-    if(selected){
-      const {supply}=selected;
-      // Show only the nearest supply and a distinct reversal demand.
-      // Contained zones stay available to the narrative.
-      const overhead=supply.find(z=>!z.internal || !supply.some(parent=>!parent.internal &&
-        parent.bottom<=z.bottom && parent.top>=z.top));
-      if(overhead)box(t(overhead.confirmationIndex),overhead.bottom,t(last),overhead.top,"#f87171",
-        (overhead.internal?"Internal supply":"Supply")+" · "+overhead.top.toFixed(4),true);
-      if(lower && !displayed.some(({zone:z})=>z.active && (z.confirmationIndex===lower.confirmationIndex ||
-          (z.bottom<=lower.bottom && z.top>=lower.top)))){
-        box(t(lower.confirmationIndex),lower.bottom,t(last),lower.top,"#22c55e","BOS demand",true);
+    for(const {zone:z,end,extend} of supplyDrawings(bars,last,observations,demandLegStart(bars,snapshot))){
+      const label=extend?(z.internal?"Internal supply":"Supply"):"Old supply";
+      box(t(z.originIndex),z.bottom,t(end),z.top,extend?"#f87171":"#ad6464",
+        label+" "+String.fromCharCode(183)+" "+z.top.toFixed(4),extend);
+    }
+    if(visibility.battleZones){
+      const targets=battleTargetLines(bars,last,drawnDemand.map(d=>d.zone));
+      for(const target of targets){
+        const prior=items.findIndex(x=>x.label==="BATTLE" && x.p===target.p);
+        if(prior>=0)items.splice(prior,1);
+        items.push(target);
       }
     }
     if(context.demandStartMs != null){
       // A liquidity block and an internal demand sweep can share a wick.
-      for(const marker of demandSweepMarkers(bars,last,displayed.map(d=>d.zone),snapshot.confirmedPoints)){
+      for(const marker of demandSweepMarkers(bars,last,drawnDemand.map(d=>d.zone),snapshot.confirmedPoints)){
         sweepLabelKeys.add("buy-side:"+marker.index);
         items.push({kind:"text",t:t(marker.index),p:marker.price,label:marker.label,color:"#facc15",demandSweep:true});
       }
@@ -188,5 +198,11 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
       if(end.zone&&episode.active)text(end.time*1000,end.zone[1],"REV 3/3", "#a855f7");
     }
   });
+  // Format remaining legacy battle levels after duplicate targets are removed.
+  for(const item of items){
+    if(item.kind!=="line" || item.label!=="BATTLE")continue;
+    item.battleOrigin=item.t;
+    item.label="Battle $"+item.p.toFixed(item.p>=1?2:4);
+  }
   return items;
 }

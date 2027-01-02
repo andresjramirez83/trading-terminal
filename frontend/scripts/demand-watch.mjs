@@ -7,7 +7,6 @@ const hooks=registerHooks({resolve(name,ctx,next){
 }});
 const {buildCanonicalStructureSnapshot}=await import('../src/components/chart/studies/StructureStudy.ts');
 const {chartDemandZones}=await import('../src/components/chart/DemandZoneEngine.ts');
-const {protectionBoxes}=await import('../src/components/chart/vela/OriginalProtectedLow.ts');
 const {MarketNarrativeEngine}=await import('../src/trading/narrative/MarketNarrativeEngine.ts');
 hooks.deregister();
 
@@ -34,20 +33,19 @@ export function demandSnapshot(rows,tf='5m'){
   const last=history.at(-1);
   if(!last)return {zones:[],change:null};
   history.push({time:last.time+seconds,open:last.close,high:last.close,low:last.close,close:last.close,volume:0});
-  const bases=protectionBoxes(history.map(b=>({...b,time:b.time*1000})),tf);
 
   const bars=history.slice(-1000);
   const snapshot=buildCanonicalStructureSnapshot(bars);
   const change=bullishChange(bars,snapshot,tf);
   const radar=tf==='5m'?discovery(bars,snapshot):undefined;
-  if(!bases.length)return {zones:[],change,radar};
-  const displayed=chartDemandZones(bars,snapshot,Math.min(...bases.map(b=>b.t)));
+
+  const displayed=chartDemandZones(bars,snapshot);
   const zones=displayed
     .filter(({zone:z})=>z.active&&z.confirmationIndex<=snapshot.asOfIndex&&z.top>z.bottom)
     .map(({zone:z})=>{
       const confirmed=(bars[z.confirmationIndex].time+seconds)*1000;
       const touched=last.time*1000>=confirmed && last.low<=z.top && last.high>=z.bottom;
-      return {tf,id:'vela'+seconds/60+':'+bars[z.originIndex].time+':'+z.bottom+':'+z.top,
+      return {tf,id:'vela'+seconds/60+':'+bars[z.originIndex].time+':'+z.bottom+':'+(z.originalTop??z.top),
         bottom:z.bottom,top:z.top,layer:z.layer,active:true,confirmed,
         touch:touched?last.time*1000:null,change:change&&change.at>confirmed?change:null};
     });

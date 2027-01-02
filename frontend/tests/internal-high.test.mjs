@@ -369,18 +369,22 @@ test("CPOP 5m server replay keeps both exact wick boxes through the afternoon sw
  const {buildCanonicalStructureSnapshot}=await import("../src/components/chart/studies/StructureStudy.ts");
  hooks.deregister();
  const stamp=t=>new Date(t).toLocaleTimeString("en-US",{timeZone:"America/Los_Angeles"});
- console.log("10 AM context PT",history.filter(b=>b.time>=at("09:45")&&b.time<=at("10:15"))
+ console.log("10 AM context PT",history.filter(b=>b.time>=at("10:20")&&b.time<=at("12:20"))
    .map(b=>[stamp(b.time),b.open,b.high,b.low,b.close]));
  for(const cutoff of [at("12:20"),history.at(-1).time]){
    const bars=history.filter(b=>b.time<=cutoff).slice(-1500);
    const rows=bars.slice(-1000).map(b=>({...b,time:b.time/1000}));
    const snap=buildCanonicalStructureSnapshot(rows);
    const swings=swingHighs(rows,snap.confirmedPoints,snap.asOfIndex,snap.breaks);
+   const {bosZones}=await import("../src/components/chart/vela/BosZones.ts");
+   console.table(bosZones(rows,snap).filter(z=>z.side==="supply" && z.origin>=at("09:00")).map(z=>({origin:stamp(z.origin),confirmed:stamp(z.confirmed),bottom:z.bottom,top:z.top,internal:z.internal,active:z.reaction.active})));
+   console.table(snap.breaks.filter(b=>b.side==="low" && rows[b.index].time*1000>=at("09:00")).map(b=>({time:stamp(rows[b.index].time*1000),reference:stamp(rows[b.referenceIndex].time*1000),label:b.label,layer:b.layer,price:b.price})));
    const bases=protectionBoxes(bars,"5m");
+   console.table(protectedLegHighBoxes(bars,"5m",bases,true,swings,undefined,[],true).filter(z=>z.t>=at("10:20") && z.t<=at("12:20")).map(z=>({origin:stamp(z.t),bottom:z.p,top:z.p2,confirmed:z.confirmedAt?stamp(z.confirmedAt):"NO",swept:z.t2?stamp(z.t2):"NO",candidate:z.dashed})));
    const zones=protectedLegHighBoxes(bars,"5m",bases,true,swings)
      .filter(z=>!z.dashed && z.t>=at("09:00"));
    console.log("CPOP PT",stamp(cutoff),"confirmed boxes",zones.map(z=>[stamp(z.t),z.p,z.p2,z.t2?stamp(z.t2):"open"]));
-   for(const [origin,lower,upper] of [["10:00",4.0999,4.20],["10:35",3.6287,3.6649]]){
+   for(const [origin,lower,upper] of [["10:00",4.0999,4.20],["10:35",3.6287,3.6649],["10:50",3.36,3.5895]]){
      const hit=bars.slice(0,-1).find(b=>b.time>at("12:20")&&b.high>upper);
      if(cutoff>at("12:20"))assert.ok(hit,"Missing afternoon trade above "+upper);
      assert.deepEqual(zones.filter(z=>z.t===at(origin)).map(z=>[z.p,z.p2,z.t2,z.extend]),
@@ -469,13 +473,12 @@ test("4H sweep waits for the adjacent close and a separate tap, even before BOS"
  const [hidden,visible]=read(6);
  assert.equal(hidden.length,1);
  assert.deepEqual(visible,[]);
- const [preview]=visibleSellerZones(hidden,"4h",bars[5]);
- assert.deepEqual([preview.t,preview.dashed,preview.label],[bars[4].time,true,"4h Untapped 3.3200–4.7700"]);
+ assert.deepEqual(visibleSellerZones(hidden,"4h",bars[5]),[]);
  const [z]=read(7)[1];
  assert.deepEqual([z.origin,z.formedAt,z.tapAt,z.p,z.p2],[bars[3].time,bars[4].time,bars[6].time,3.32,4.77]);
  assert.equal(read(8)[1][0].tapAt,bars[6].time);
  assert.deepEqual(read(9)[1],[]);
- assert.deepEqual(read(10)[1],[]);
+ assert.equal(read(10)[1][0].p2,4.77);
  bars[6].high=3.85;
  bars[6].close=3.7;
  assert.equal(read(8)[1][0].tapAt,bars[6].time);
@@ -492,12 +495,12 @@ test("15m formation and earlier rebound cannot activate their own zone",()=>{
  assert.equal(run(sequence.length).length,1);
 });
 
-test("POAS displays only the newest untouched band alongside tapped highs",()=>{
+test("POAS hides all untouched bands until entry",()=>{
  const zone={kind:"box",extend:true,t:30,formedAt:40,p:1.95,p2:2.48,dashed:false,label:"4h Liquidity 2.4800"};
  const older={...zone,t:10,formedAt:20,p:3.32,p2:4.77};
  const held={...older,t:1,formedAt:2,tapAt:3,p:4.8,p2:5.6};
  const show=high=>visibleSellerZones([zone,older,held],"4h",{time:50,high,low:1.3});
- assert.deepEqual(show(1.94).map(z=>[z.p2,z.dashed]),[[5.6,false],[2.48,true]]);
+ assert.deepEqual(show(1.94).map(z=>[z.p2,z.dashed]),[[5.6,false]]);
  for(const high of [1.95,1.99,2.48]){
    assert.deepEqual(show(high).map(z=>[z.p2,z.tapAt,z.dashed]),[[2.48,50,false],[5.6,3,false]]);
  }
@@ -505,7 +508,7 @@ test("POAS displays only the newest untouched band alongside tapped highs",()=>{
  assert.deepEqual(visibleSellerZones([older,{...zone,tapAt:50}],"4h").map(z=>z.p2),[2.48]);
 });
 
-test("older hidden 4H band becomes a target across a fresh PL, then stays swept on replay",()=>{
+test("older hidden 4H band becomes a target across a fresh PL, then reactivates on a later retest",()=>{
  const bars=[2,3,2.5,4.77,3.32,2,2.4,2.1,2.48,1.95,1.4,3.45,3.1,4.77,4.8,3.4,3.5]
    .map((high,i)=>({time:i*14400000,open:1.2,low:1,high,close:1.3}));
  const bases=[0,5].map(i=>({t:bars[i].time,baseLayer:"PL",baseTf:"4h"}));
@@ -518,13 +521,13 @@ test("older hidden 4H band becomes a target across a fresh PL, then stays swept 
  };
  assert.ok(read(11).record);
  assert.equal(read(11).target,undefined);
- assert.ok(read(11).shown.some(z=>z.p2===2.48&&z.dashed));
+ assert.ok(!read(11).shown.some(z=>z.p2===2.48));
  assert.equal(read(12).target.label,"4h Liquidity · Target 4.7700");
  assert.equal(read(14).target.tapAt,bars[11].time);
  assert.equal(read(15).target,undefined);
  const {record,target}=read(17);
- assert.equal(target,undefined);
- assert.deepEqual([record.tapAt,record.t2],[bars[11].time,bars[14].time]);
+ assert.equal(target.p2,4.77);
+ assert.deepEqual([record.tapAt,record.t2],[bars[11].time,undefined]);
 });
 
 test("seller history retains a confirmed base after the protected low disappears",async()=>{

@@ -126,12 +126,12 @@ function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:S
   const zones: Zone[] = [];
   let prior: number | undefined;
   let trough: number | undefined;
-  let pending: {peak:number; floor:number} | undefined;
+  let pending: {peak:number; floor:number}[] = [];
   for(let i=2;i<bars.length-1;i++){
     const left=bars[i-2], pivot=bars[i-1], bar=bars[i];
     if(pivot.time<=start)continue;
     for(const z of zones)if(z.t2===undefined && bar.high>z.p2)z.t2=bar.time;
-    if(pending && bar.high>bars[pending.peak].high)pending=undefined;
+    pending=pending.filter(q=>bar.high<=bars[q.peak].high);
     if(pivot.high>left.high && pivot.high>bar.high){
       // An outside rebound can set the trough and lower high on the
       // same bar. Require a bullish reclaim and a later close below
@@ -142,20 +142,23 @@ function bearishContinuationHighs(bars: readonly Bar[], start:number, excluded:S
       if(prior!==undefined && floor!==undefined && pivot.high<prior &&
           !excluded.has(pivot.time) &&
           !zones.some(z=>z.t2===undefined && z.p2===pivot.high)){
-        if(!pending)pending={peak:i-1,floor};
+        pending.push({peak:i-1,floor});
       }
       prior=pivot.high;
       trough=undefined;
-    } else if(prior!==undefined && pivot.low<=left.low && pivot.low<bar.low){
+    }
+    if(prior!==undefined && pivot.low<=left.low && pivot.low<bar.low){
       trough=Math.min(trough??Infinity,pivot.low);
     }
     if(trough!==undefined && bar.close<trough)trough=undefined;
-    if(pending && bar.close<pending.floor){
-      const k=pending.peak;
+    pending=pending.filter(q=>{
+      if(bar.close>=q.floor)return true;
+      const k=q.peak;
+      if(zones.some(z=>z.confirmedAt===bar.time && z.p<bars[k].high && z.p2>bars[k+1].high))return false;
       zones.push({t:bars[k].time,p:bars[k+1].high,p2:bars[k].high,confirmedAt:bar.time});
       if(!retainHistory && zones.length>24)zones.shift();
-      pending=undefined;
-    }
+      return false;
+    });
   }
   return zones;
 }
@@ -345,14 +348,15 @@ export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly 
     const origin=indices.get(box.t);
     if(origin===undefined || origin+2>=bars.length)continue;
     const formedAt=tf.toLowerCase()==="4h"?bars[origin+1].time:box.confirmedAt;
-    let tapAt:number|undefined, takenAt=box.t2;
+    let tapAt:number|undefined, takenAt:number|undefined;
     for(let i=origin+2;i<bars.length-1;i++){
       const b=bars[i];
-      if(b.high>box.p2){takenAt=b.time;break;}
-      if(b.time>formedAt && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;
+      if(b.time<=formedAt)continue;
+      if(b.high>box.p2){takenAt??=b.time;continue;}
+      if(b.high>=box.p && b.low<=box.p2){tapAt??=b.time;takenAt=undefined;}
     }
     // Keep completed targets for replay, but never offer them again.
-    if(takenAt!==undefined && tapAt===undefined)continue;
+    // Retain swept protected highs even without a separate retest.
     result.push({...box,formedAt,tapAt,t2:takenAt,extend:takenAt===undefined,dashed:false,fill:"#facc152e",
       label:tf+" Liquidity · Target "+box.p2.toFixed(4)});
   }
@@ -361,21 +365,15 @@ export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly 
 
 export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
   return tracked.flatMap(z=>{
-    if(z.t2!==undefined || (live && live.high>z.p2))return [];
+    if(live && live.high>z.p2)return [];
+    if(z.t2!==undefined && !(live && live.time>z.t2 && live.high>=z.p && live.low<=z.p2))return [];
     const tapAt=z.tapAt??(live && live.time>z.formedAt && live.high>=z.p && live.low<=z.p2 ? live.time : undefined);
-    return tapAt===undefined?[]:[{...z,tapAt,t:tapAt,origin:z.t}];
+    return tapAt===undefined?[]:[{...z,tapAt,t:tapAt,origin:z.t,t2:undefined,extend:true}];
   });
 }
 
 // Only the most recent origin can be shown before a first tap.
 // Do not promote an older untouched zone when the newest one is tapped.
 export function visibleSellerZones(tracked:readonly TrackedHigh[],tf:string,live?:Bar):TrackedHigh[]{
-  const active=activeSellerZones(tracked,live);
-  let newest:TrackedHigh|undefined;
-  for(const z of tracked)if(z.t2===undefined && (!newest || z.t>newest.t))newest=z;
-  if(!newest || newest.tapAt!==undefined || (live && live.high>newest.p2))return active;
-  const current=newest;
-  if(active.some(z=>z.origin===current.t))return active;
-  return [...active,{...current,t:current.formedAt,dashed:true,fill:"#facc1514",
-    label:tf+" Untapped "+current.p.toFixed(4)+"–"+current.p2.toFixed(4)}];
+  return activeSellerZones(tracked,live).map(z=>({...z,color:"#d1d5db",fill:"#d1d5db20"}));
 }

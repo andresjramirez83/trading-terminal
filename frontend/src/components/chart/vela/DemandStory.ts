@@ -1,3 +1,5 @@
+import { bodyBattles } from "./BodyBattle";
+import { demandBattle } from "./DemandBattle";
 import { equalLiquidity } from "./EqualLiquidity";
 import { activeSellerZones, trackSellerZones, protectedLegHighBoxes, swingHighs } from "./InternalProtectedHigh";
 import { sellerBaseHistory } from "./OriginalProtectedLow";
@@ -25,27 +27,25 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
   const price=bars[n].close;
   const bands=nearestBands(observations,price);
   const supply=bands.supply[0];
-  const internalDemand=bands.demand.find(b=>b.internal || b.reversal);
+  const internalDemand=bands.demand.find(b=>b.internal && zones.some(z=>z.active &&
+    z.originIndex===b.originIndex && z.top===b.top && z.bottom===b.bottom));
   const events=snap.breaks.filter(b=>b.index<=n && b.referenceIndex<b.index &&
     !snap.lines.some(l=>l.id===b.id && l.pending) && /(BOS|CHoCH)$/.test(b.label) &&
     (b.side==="high"?bars[b.index].close>b.price:bars[b.index].close<b.price))
     .sort((a,b)=>a.index-b.index);
-  // Preserve established demand and alert boundaries. Use the reversal
-  // as a second observation, or a fallback where no demand was registered.
-  const revised=bands.demand.filter(b=>b.reversal).map(b=>({...b,
-    active:b.reaction.active,previousHigh:b.broken}));
-  const registered=new Set(zones.map(b=>b.confirmationIndex));
-  const analysisZones=[...zones,...revised.filter(b=>!registered.has(b.confirmationIndex))];
+  const analysisZones=zones;
   const candidates=analysisZones.filter(z=>z.active && z.confirmationIndex<=n && z.top>z.bottom &&
-    bars[z.confirmationIndex].close>z.previousHigh).map(z=>{
+    bars[z.confirmationIndex].high>z.previousHigh).map(z=>{
     const c=z.confirmationIndex;
-    let touch=-1;
+    let touch=-1, valid=true;
     for(let i=c+1;i<=n;i++){
-      if(bars[i].close<z.bottom)return;
+      if(!valid){valid=bars[i].close>z.top;continue;}
+      if(bars[i].close<z.bottom){valid=false;touch=-1;continue;}
       if(touch<0 && bars[i].low<=z.top && bars[i].high>=z.bottom)touch=i;
     }
+    if(!valid)return;
     // A distinct second base requires a visit to the earlier zone and
-    // a completed close above the entire first push.
+    // a higher wick above the first push.
     const parent=analysisZones.filter(a=>a.confirmationIndex<z.originIndex && a.top<z.top)
       .sort((a,b)=>b.confirmationIndex-a.confirmationIndex).find(a=>{
         let peak=bars[a.confirmationIndex].high, visited=false;
@@ -54,7 +54,7 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
           if(bars[i].low<=a.top && bars[i].high>=a.bottom)visited=true;
           if(!visited)peak=Math.max(peak,bars[i].high);
         }
-        return visited && bars[c].close>peak;
+        return visited && bars[c].high>peak;
       });
     const distance=Math.max(0,price/z.top-1);
     const rank=c===n?12:touch===n?11:touch<0?(distance<=.10?8:parent?5:2):
@@ -85,6 +85,15 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
       swept:bars.some((b,i)=>i>cutoff&&b.high>p.level)
     }));
   const marks:Mark[]=[];
+  const fullNative=bars.map((b,i)=>({...b,time:ms(i)}));
+  fullNative.push({...fullNative[n],time:ms(n)+periods[tf]*1000});
+  const sellerHistory=trackSellerZones(fullNative,tf,protectedLegHighBoxes(fullNative,tf,sellerBaseHistory(fullNative,tf),true,swingHighs(bars,snap.confirmedPoints,n,events),undefined,[],true));
+  for(const h of sellerHistory){
+    if(h.tapAt===undefined || h.tapAt<ms(c))continue;
+    marks.push({time:h.tapAt,price:h.p2,label:tf+" Sellers induced",above:true});
+    const trapped=bars.findIndex((b,i)=>ms(i)>h.tapAt! && b.close>h.p2);
+    if(trapped>=0)marks.push({time:ms(trapped),price:bars[trapped].high,label:tf+" Seller trap",above:true});
+  }
   for(const p of equal)if(!p.swept)marks.push({time:p.time,price:p.level,label:"Equal highs",above:true});
   function mark(i:number,label:string,above:boolean){
     marks.push({time:ms(i),price:above?bars[i].high:bars[i].low,label,above});
@@ -161,7 +170,7 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
   const stage=continuation?(continuation.test<0?"Watch reclaimed demand":continuation.held?"Reclaim held":"Reclaim tested"):touch<0?(distance<=.10?"Near demand":"Wait for demand"):
     targets.length&&!next?"Targets swept":targets[0]?.hit?"First sweep":
     reaction?"Bullish break":"Demand tested";
-  const baseline=continuation?(continuation.held?"Monitor the remaining protected high.":"Wait for a separate pullback and a close above the reclaimed band."):touch<0?"Watch for a return to demand. A direct retest needs no trap.":
+  const baseline=continuation?(continuation.held?"Monitor the remaining protected high.":"Wait for a separate pullback and a close above the reclaimed band."):touch<0?"Watch for potential buyer inducement and a bounce on a return to demand.":
     stage==="Targets swept"?"Earlier targets consumed. Wait for new structure.":
     stage==="First sweep"?"Watch the pullback. A wick alone does not confirm continuation.":
     reaction?"Check whether the broken level holds on a retest.":"Wait for a bullish close through structure.";
@@ -170,7 +179,7 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
     .filter(p=>!p.high && !p.taken && p.level<=price).sort((a,b)=>b.level-a.level);
   const equalLow=lows[0]?.level;
   const lastTest=supply?.reaction.latest;
-  const guide=stage==="Targets swept"||continuation?baseline:
+  const guide=touch===n?"Demand retested. Watch for a buyer response or a close below the zone.":stage==="Targets swept"||continuation?baseline:
     lastTest?.time===ms(n) && lastTest.signal==="Upper wick rejection"?
       "Supply rejected the latest test. Watch whether the next close recovers the zone.":
     lastTest?.time===ms(n) && lastTest.signal==="Strong body into zone"?
@@ -179,7 +188,10 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
       "The current rebound is below the previous reaction high. Watch for a reclaim or a deeper test.":
     equalLow!=null && internalDemand && equalLow>=internalDemand.top?
       "Watch for a sweep of equal lows into demand and a close back above the lows.":baseline;
-  return {tf,equal,supply,internalDemand,demandReaction,equalLow,continuation,origin:ms(z.originIndex),confirmed:ms(c)+periods[tf]*1000,
+  const battle=demandBattle(bars,z,n);
+  const bodyBattle=bodyBattles(bars,n).filter(b=>b.lost===null && b.low<=price)
+    .sort((a,b)=>b.low-a.low || b.confirmed-a.confirmed)[0];
+  return {tf,equal,supply,internalDemand,bodyBattle,battle,demandReaction,equalLow,continuation,origin:ms(z.originIndex),confirmed:ms(c)+periods[tf]*1000,
     touched:touch<0?null:ms(touch),asOf:ms(n)+periods[tf]*1000,price,stage,guide,top:z.top,bottom:z.bottom,
     second:!!parent,induction,trap,lowerTrap:undefined as TrapSource|undefined,buyerTrap:!!down,defended:defended>=0,targets,marks,
     resolved:stage==="Targets swept",

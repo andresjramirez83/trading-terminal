@@ -19,6 +19,8 @@ export type AutomaticDemandZoneStatus =
 export interface AutomaticDemandZone {
   id: string;
   originIndex: number;
+  originalTop?: number;
+  expandedAtIndex?: number;
   originTime: Time;
   confirmationIndex: number;
   breakoutIndex?: number;
@@ -73,337 +75,172 @@ function isFiniteBar(bar: CleanBar | undefined): bar is CleanBar {
   );
 }
 
-// Compare only with completed bars preceding the candidate. A long wick
-// on an otherwise ordinary candle must not change the existing origin.
-function oversizedDemandWick(bars: CleanBar[], index: number) {
-  const { open, high, low, close } = bars[index];
-  if (close >= open || Math.max(high - open, close - low) <= open - close) return false;
-  const ranges = bars.slice(Math.max(0, index - 20), index)
-    .map(b => b.high - b.low).filter(r => r > 0);
-  if (ranges.length < 5) return false;
-  // A gap can shift volatility quickly. Respect the most recent five
-  // ranges too, so ordinary candles on the new leg remain eligible.
-  const recent = ranges.slice(-5).sort((a, b) => a - b)[2];
-  ranges.sort((a, b) => a - b);
-  const mid = Math.floor(ranges.length / 2);
-  const median = (ranges[mid] + ranges[ranges.length - 1 - mid]) / 2;
-  return high - low + 1e-9 >= 3 * Math.max(median, recent);
-}
-
-// Stay within the selling leg. A rejected spike separates consecutive
-// red groups. Never use the breakout or future bars as an origin.
-function alternateDemandOrigin(bars: CleanBar[], start: number, end: number, originalHeight: number) {
-  let lowestClose = bars[end].close;
-  let i = end - 1;
-  while (i >= start) {
-    const bar = bars[i];
-    if (bar.close >= bar.open || oversizedDemandWick(bars, i)) {
-      lowestClose = Math.min(lowestClose, bar.close);
-      i--;
-      continue;
-    }
-    let top = bar.high, bottom = bar.low, groupClose = bar.close;
-    while (i > start && bars[i-1].close < bars[i-1].open && !oversizedDemandWick(bars, i-1)) {
-      i--;
-      top = Math.max(top, bars[i].high);
-      bottom = Math.min(bottom, bars[i].low);
-      groupClose = Math.min(groupClose, bars[i].close);
-    }
-    if (bottom < top && top - bottom < originalHeight && lowestClose >= bottom && bars[end].close > top)
-      return { index: i, bottom, top };
-    lowestClose = Math.min(lowestClose, groupClose);
-    i--;
-  }
-  return null;
-}
-
-// Select the selling swing before the confirmed bullish break.
+// One wick-to-wick origin. The breakout bar is never its own base.
 export function findDemandOrigin(bars: CleanBar[], start: number, end: number) {
-  if (start < 0 || end >= bars.length || start >= end) return null;
-  // Find the latest completed pullback low, including equal-low retests.
-  let low = end - 1;
-  while (low > start && bars[low-1].low <= bars[low].low) low--;
-  // A rising recovery can contain minor pauses. Use the latest local low
-  // with a bearish candle at or immediately preceding the trough.
-  for (let i=end-1; i>=start; i--) {
-    if (bars[i].low <= bars[i+1].low && (i===start || bars[i].low <= bars[i-1].low)) {
-      low=i; break;
-    }
+  let fallback=-1;
+  for(let i=Math.min(end,bars.length)-1;i>=Math.max(0,start);i--){
+    const b=bars[i];
+    if(!isFiniteBar(b)||b.high<=b.low)continue;
+    if(b.close<b.open)return {index:i,bottom:b.low,top:b.high};
+    if(fallback<0 && b.close>b.open)fallback=i;
   }
-  // The broken structural high bounds the pullback. A newer intervening
-  // swing high can start a separate selling leg.
-  let first=start;
-  for (let i=low-1;i>start;i--) {
-    if (bars[i].high > bars[i-1].high && bars[i].high > bars[i+1].high) { first=i; break; }
-  }
-  // Keep only the last uninterrupted group of red candles in this swing.
-  let last = low;
-  while (last >= first && bars[last].close >= bars[last].open) last--;
-  if (last < first) return null;
-  let redStart = last;
-  while (redStart > first && bars[redStart-1].close < bars[redStart-1].open) redStart--;
-  const reds = Array.from({ length: last - redStart + 1 }, (_, i) => redStart + i);
-  const bottom=Math.min(...reds.map(i=>bars[i].low));
-  const top=Math.max(...reds.map(i=>bars[i].high));
-  if (reds.some(i => oversizedDemandWick(bars, i))) return alternateDemandOrigin(bars, first, end, top - bottom);
-  if(top<=bottom || bars.slice(low+1,end+1).some(b=>b.close<bottom)) return null;
-  return {index:reds[0],bottom,top};
+  return fallback<0?null:{index:fallback,bottom:bars[fallback].low,top:bars[fallback].high};
 }
-
-// A red candle can set the high and also be the entire selling formation.
-// Compare wick lows only through the confirmed break. Later candles belong
-// to the zone's lifecycle and must never change its origin.
-function originForHighBreak(bars: CleanBar[], reference: number, end: number) {
-  const pivot = bars[reference];
-  if (pivot && pivot.close < pivot.open && bars[end].close > pivot.high + 1e-9) {
-    for (let i = reference + 1; i <= end; i++) {
-      const bar = bars[i];
-      if (bar.close < bar.open && bar.low < pivot.low) {
-        return findDemandOrigin(bars, reference + 1, end);
-      }
-    }
-    if (oversizedDemandWick(bars, reference)) return alternateDemandOrigin(bars, reference + 1, end, pivot.high - pivot.low);
-    return { index: reference, bottom: pivot.low, top: pivot.high };
-  }
-  return findDemandOrigin(bars, reference + 1, end);
-}
-
-function evaluateLifecycle(
-  bars: CleanBar[],
-  zone: AutomaticDemandZone,
-  reclaimedAt?: number,
-): AutomaticDemandZone {
-  let status: AutomaticDemandZoneStatus = reclaimedAt === undefined ? "fresh" : "touched";
-  let touchCount = 0;
-  let mitigationPercent = 0;
-  let wasInside = false;
-  const height = Math.max(zone.top - zone.bottom, 0.0000001);
-  const startIndex =
-    (reclaimedAt ?? Math.max(
-      zone.breakoutIndex ?? zone.confirmationIndex,
-      zone.higherHighIndex,
-      zone.confirmationIndex,
-    )) + 1;
-
-  for (let index = startIndex; index < bars.length; index += 1) {
-    const bar = bars[index];
-    if (!isFiniteBar(bar)) continue;
-
-    if (bar.close < zone.bottom) {
-      return {
-        ...zone,
-        status: "invalidated",
-        active: false,
-        touchCount,
-        mitigationPercent: 100,
-        invalidationIndex: index,
-        invalidationTime: bar.time,
-      };
-    }
-
-    const inside = bar.low <= zone.top && bar.high >= zone.bottom;
-    if (inside && !wasInside) touchCount += 1;
-
-    if (inside) {
-      const depth = Math.max(
-        0,
-        Math.min(1, (zone.top - bar.low) / height),
-      );
-      mitigationPercent = Math.max(mitigationPercent, depth * 100);
-      status =
-        mitigationPercent > 5 ? "partially-mitigated" : "touched";
-    }
-
-    wasInside = inside;
-  }
-
-  return {
-    ...zone,
-    status,
-    active: true,
-    touchCount,
-    mitigationPercent: Math.round(mitigationPercent),
-  };
-}
-
-type DemandTrigger = Pick<CanonicalDemandStructure["breaks"][number],
-  "index" | "referenceIndex" | "price" | "layer">;
-
-// Native breaks establish direction. Within a bullish leg a red high can
-// be passed by the very next wick, so it may never become a native pivot.
-// Keep this extra confirmation local to demand, without emitting a BOS.
-function demandTriggers(completed: CleanBar[], structure: CanonicalDemandStructure) {
-  const triggers: DemandTrigger[] = [];
-  const breaks = structure.breaks
-    .filter(b => b.index < completed.length && b.referenceIndex >= 0 && b.referenceIndex < b.index)
-    .sort((a, b) => a.index - b.index || Number(a.layer === "internal") - Number(b.layer === "internal"));
-  let next = 0;
-  let trend: "neutral" | "bullish" | "bearish" = "neutral";
-  let peak: number | undefined;
-  let pending: { index: number; layer: DemandTrigger["layer"] } | undefined;
-
-  for (let i = 0; i < completed.length; i++) {
-    const candle = completed[i];
-    // Resolve external/major changes before internal breaks on this bar.
-    while (next < breaks.length && breaks[next].index === i) {
-      const br = breaks[next++];
-      const bullish = br.side === "high";
-      if (bullish ? candle.close <= br.price + 1e-9 : candle.close >= br.price - 1e-9) continue;
-      if (br.layer !== "internal") {
-        if (!bullish) {
-          trend = "bearish";
-          peak = undefined;
-          pending = undefined;
-        } else if (trend !== "bearish" || br.label.endsWith("CHoCH")) {
-          trend = "bullish";
-        }
-      }
-      if (!bullish || trend !== "bullish") continue;
-      if (pending && pending.index === br.referenceIndex) {
-        // A higher intervening wick still has to be cleared, even if a
-        // native break references the original, lower high.
-        if (br.layer !== "internal") pending.layer = br.layer;
-        if (peak !== undefined && candle.close <= peak + 1e-9) continue;
-        triggers.push({ ...br, layer: pending.layer, price: peak ?? br.price });
-        pending = undefined;
-        continue;
-      }
-      triggers.push(br);
-    }
-    if (trend !== "bullish") continue;
-    if (peak === undefined) {
-      peak = candle.high;
+function evaluateLifecycle(bars: CleanBar[], zone: AutomaticDemandZone): AutomaticDemandZone {
+  const z:AutomaticDemandZone={...zone,originalTop:zone.top};
+  let inside=false;
+  for(let i=z.confirmationIndex+1;i<bars.length;i++){
+    const b=bars[i]; if(!isFiniteBar(b))continue;
+    if(!z.active){
+      if(b.close>z.top){z.active=true;z.status="touched";z.invalidationIndex=undefined;z.invalidationTime=undefined;inside=false;}
       continue;
     }
-
-    const red = candle.close < candle.open;
-    if (pending && red && candle.low < completed[pending.index].low) {
-      pending = undefined;
-    }
-    // Compare with prior wicks before incorporating the current high.
-    if (pending && candle.close > peak + 1e-9) {
-      triggers.push({ index: i, referenceIndex: pending.index, price: peak, layer: pending.layer });
-      pending = undefined;
-    }
-    if (candle.high > peak) {
-      if (red && !pending) pending = { index: i, layer: "internal" };
-      peak = candle.high;
-    }
+    const overlap=b.low<=z.top&&b.high>=z.bottom;
+    if(overlap&&!inside)z.touchCount++;
+    if(overlap){z.mitigationPercent=Math.max(z.mitigationPercent,Math.round(100*Math.max(0,Math.min(1,(z.top-b.low)/(z.top-z.bottom)))));z.status=z.mitigationPercent>5?"partially-mitigated":"touched";}
+    if(b.close<z.bottom){z.active=false;z.status="invalidated";z.invalidationIndex=i;z.invalidationTime=b.time;z.mitigationPercent=100;}
+    inside=overlap;
   }
-  return triggers;
+  return z;
 }
-
-/** Use completed candles for both structural and continuation demand. */
-export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDemandZoneOptions = {}): AutomaticDemandZone[] {
-  if (bars.length<4 || bars.some(b=>!isFiniteBar(b))) return [];
-  const structure=options.structure ?? buildCanonicalStructureSnapshot(bars);
-  const completed=bars.slice(0,structure.asOfIndex+1);
-  const zones: AutomaticDemandZone[]=[];
-  for (const br of demandTriggers(completed, structure)) {
-    const origin = originForHighBreak(bars, br.referenceIndex, br.index);
-    if (!origin) continue;
-    const layer=br.layer==="internal" ? "internal" : "major";
-    const prior=structure.confirmedPoints.filter(p=>p.side==="low" && p.layer===br.layer && p.index<origin.index && p.confirmationIndex<br.index).sort((a,b)=>b.index-a.index)[0];
-    const setup=prior && origin.bottom>prior.wickPrice ? "continuation" : "reversal";
-    if(setup==="reversal" && options.includeReversalZones===false) continue;
-    const existing=zones.find(z=>z.originIndex===origin.index && z.bottom===origin.bottom && z.top===origin.top);
-    if(existing) { if(layer==="major" && existing.layer==="internal" && (existing.invalidationIndex===undefined || existing.invalidationIndex>br.index)) existing.layer="major"; continue; }
-    const zone: AutomaticDemandZone={id:"auto-demand-"+String(bars[origin.index].time),originIndex:origin.index,originTime:bars[origin.index].time,confirmationIndex:br.index,confirmationTime:bars[br.index].time,breakoutIndex:br.index,higherHighIndex:br.index,higherHighTime:bars[br.index].time,higherHighPrice:bars[br.index].high,layer,bottom:origin.bottom,top:origin.top,previousHigh:br.price,previousHigherLow:prior?.wickPrice,setup,status:"fresh",active:true,touchCount:0,mitigationPercent:0};
-    zones.push(evaluateLifecycle(completed,zone));
+// A strict higher wick confirms one base per move.
+export function buildAutomaticDemandZones(bars: CleanBar[], options: AutomaticDemandZoneOptions={}): AutomaticDemandZone[]{
+  const snap=options.structure??buildCanonicalStructureSnapshot(bars);
+  const closed=bars.slice(0,Math.max(0,snap.asOfIndex+1));
+  if(closed.length<2 || closed.some(b=>!isFiniteBar(b)))return [];
+  const lows=new Map<number,number>();
+  for(const p of snap.confirmedPoints??[]){
+    if(p.side!=="low" || p.layer==="internal" || p.index<0 || p.confirmationIndex<p.index)continue;
+    lows.set(p.confirmationIndex,Math.max(lows.get(p.confirmationIndex)??-1,p.index));
   }
-  return zones.slice(-Math.max(1,options.maxZones??24));
-}
-
-// Draw a single continuous band per origin. Its current status still
-// changes only on a completed close below the floor or above the ceiling.
-// Undefined keeps the native display on other timeframes. Null waits for protection.
-export function chartDemandZones(bars: CleanBar[], structure: CanonicalDemandStructure, demandStartMs?:number|null) {
-  if (demandStartMs === null) return [];
-  const zones = buildAutomaticDemandZones(bars, {
-    structure, includeReversalZones: true, maxZones: Number.MAX_SAFE_INTEGER,
-  });
-  const completed = bars.slice(0, structure.asOfIndex + 1);
-  const kept: AutomaticDemandZone[] = [];
-  // Chart classification only. A new intraday high on the confirming
-  // impulse promotes the existing band without changing alert triggers.
-  const dayKey = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York" });
-  let day = "", peak = -Infinity;
-  const newHigh = completed.map(bar => {
-    // A protected leg spans midnight. Its highest wick stays the reference
-    // even if a local structural break starts a new trading day.
-    const time = Number(bar.time) * 1000;
-    if (demandStartMs !== undefined && time < demandStartMs) return false;
-    const key = demandStartMs === undefined ? dayKey.format(time) : "protected";
-    if (key !== day) { day = key; peak = -Infinity; }
-    const higher = peak !== -Infinity && bar.high > peak + 1e-9;
-    peak = Math.max(peak, bar.high);
-    return higher;
-  });
-  for (const original of zones) {
-    // Exclude earlier origins before grouping so they cannot absorb current demand.
-    if (demandStartMs !== undefined && Number(bars[original.originIndex].time)*1000 < demandStartMs) continue;
-    let higher = newHigh[original.confirmationIndex];
-    for (let i = original.confirmationIndex + 1; !higher && i < completed.length; i++) {
-      const bar = completed[i];
-      if (bar.low <= original.top || bar.close <= bar.open || bar.high <= completed[i-1].high) break;
-      higher = newHigh[i];
+  // A closed external downside break can establish a new nested leg.
+  // Wait for the first higher low after the bottom of that selloff.
+  const down=new Set((snap.breaks??[]).filter(e=>e.side==="low" && e.layer==="external" &&
+    e.index<=snap.asOfIndex && e.referenceIndex>=0 && e.referenceIndex<e.index &&
+    (e.label==="BOS" || e.label==="CHoCH") && !snap.lines?.some(l=>l.id===e.id && l.pending) &&
+    closed[e.index].close<Math.min(e.price,closed[e.referenceIndex].low)).map(e=>e.index));
+  let falling=false;
+  for(let i=1;i<closed.length;i++){
+    if(falling && closed[i].low>closed[i-1].low){
+      lows.set(i,i-1);
+      falling=false;
     }
-    if (higher) original.layer = "major";
-    else if (demandStartMs !== undefined) original.layer = "internal";
-    const nested = kept.some(parent => {
-      // A broken internal band no longer owns this price range.
-      if (parent.layer === "internal" && parent.invalidationIndex !== undefined &&
-          original.originIndex >= parent.invalidationIndex) return false;
-      if (original.bottom >= parent.bottom && original.bottom <= parent.top) {
-        // A later pullback can dip into the first base and still launch
-        // a distinct leg. Keep it only when most of the new band is above
-        // the parent and a closed bar clears the entire first push.
-        if (original.originIndex > parent.confirmationIndex &&
-            original.top - parent.top > (original.top - original.bottom) / 2 + 1e-9) {
-          let peak = parent.higherHighPrice;
-          for (let i = parent.confirmationIndex + 1; i < original.originIndex; i++) {
-            peak = Math.max(peak, completed[i].high);
-          }
-          if (peak > parent.top && completed[original.confirmationIndex].close > peak + 1e-9) return false;
-        }
-        if (original.layer === "major") parent.layer = "major";
-        return true;
+    if(down.has(i))falling=true;
+  }
+  const zones:AutomaticDemandZone[]=[];
+  let peak=closed[0].high, base=-1, inner=-Infinity, innerAt=-1;
+  let promotedBase=-1;
+  let greenFallback=closed[0].close>closed[0].open?0:-1;
+  let red=closed[0].close<closed[0].open?0:-1;
+  for(let i=1;i<closed.length;i++){
+    const b=closed[i];
+    if(base>=0 && b.low<closed[base].low)base=-1;
+    const low=lows.get(i);
+    if(low!==undefined && low>base && (base<0 || closed[low].low<closed[base].low)){
+      base=low;
+      inner=-Infinity;
+      innerAt=-1;
+      // Backfill the running high only. Never backdate a break.
+      for(let j=base+1;j<i;j++){
+        if(closed[j].low<closed[base].low){base=-1;break;}
+        if(closed[j].high>inner){inner=closed[j].high;innerAt=j;}
       }
-      if (original.top > parent.top || original.top <= parent.bottom) return false;
-      const width = original.top - original.bottom;
-      // A smaller retest can wick below the floor. Require more than
-      // half inside and keep independent lower ranges.
-      return width <= parent.top - parent.bottom &&
-        (original.bottom >= parent.bottom || original.top - parent.bottom > width / 2);
-    });
-    if (nested) continue;
-    let zone = original;
-    while (zone.layer !== "internal" && zone.invalidationIndex !== undefined) {
-      let next = zone.invalidationIndex + 1;
-      while (next < completed.length && completed[next].close <= original.top) next++;
-      if (next >= completed.length) break;
-      zone = evaluateLifecycle(completed, {
-        ...original, active: true, invalidationIndex: undefined, invalidationTime: undefined,
-      }, next);
+      if(b.low<closed[low].low)base=-1;
     }
-    kept.push(zone);
+    const major=b.high>peak;
+    // Require a bullish advance off the low and a distinct higher pullback.
+    // A green fallback needs a separate base, never the preceding breakout.
+    const pullback=red>=innerAt?red:greenFallback;
+    const nested=base>=0 && innerAt>base && pullback>=innerAt && b.high>inner && b.high<peak &&
+      closed[pullback].low>closed[base].low &&
+      closed.slice(base+1,pullback).some(x=>x.close>x.open && x.high>closed[base].close);
+    const origin=major?(red>=0?red:greenFallback>=0?greenFallback:promotedBase):pullback;
+    if((major || nested) && origin>=0){
+      const o=closed[origin];
+      const prior=zones.at(-1);
+      if(prior && prior.originIndex===origin){
+        // A single push can clear both levels. Keep its first confirmation.
+        if(major)prior.layer="major";
+      }else if(o.high>o.low){
+        zones.push({id:"auto-demand-"+String(o.time),originIndex:origin,originTime:o.time,
+          confirmationIndex:i,confirmationTime:b.time,breakoutIndex:i,higherHighIndex:i,
+          higherHighTime:b.time,higherHighPrice:b.high,previousHigh:major?peak:inner,
+          layer:major?"major":"internal",bottom:o.low,top:o.high,setup:"continuation",
+          status:"fresh",active:true,touchCount:0,mitigationPercent:0});
+      }
+    }
+    if(nested){
+      // A confirmed internal base consumes earlier candidates. If the
+      // same push clears the outer high, promote it without duplicating it.
+      promotedBase=origin;
+      red=-1;
+    }
+    if(major)promotedBase=-1;
+    if(major || nested)greenFallback=-1;
+    else if(b.close>b.open)greenFallback=i;
+    if(major){peak=b.high;red=-1;base=-1;}
+    if(base>=0 && i>base && b.high>inner){
+      if(greenFallback===i && innerAt>=0)greenFallback=-1;
+      inner=b.high;innerAt=i;
+    }
+    if(b.close<b.open)red=i;
   }
-  // Emphasize fresh demand and the newest active base. A tested base
-  // keeps its original coordinates, active state and alert eligibility.
-  const latest = kept.reduce<AutomaticDemandZone | undefined>((best, zone) =>
-    zone.active && (!best || zone.confirmationIndex >= best.confirmationIndex) ? zone : best, undefined);
-  return kept.filter((zone,i) => zone.active || zone.layer === "internal" || (demandStartMs === undefined && i >= kept.length - 24)).map(zone => {
-    const tested = zone.active && zone.status !== "fresh";
-    const name = zone.layer === "internal" ? "INTERNAL DEMAND" : "DEMAND";
-    const detail = zone.status === "partially-mitigated"
-      ? zone.mitigationPercent + "% MITIGATED" : "TAPPED";
-    return {
-      zone, startIndex: zone.originIndex, endIndex: zone.layer === "internal" ? (zone.invalidationIndex ?? structure.asOfIndex) : structure.asOfIndex,
-      extend: zone.layer !== "internal" || zone.invalidationIndex === undefined,
-      color: !zone.active ? "#16a34a" : tested && zone !== latest ? "#609b79" : "#22c55e",
-      label: !zone.active ? (zone.layer === "internal" ? "" : "OLD DEMAND")
-        : tested ? name + " · " + detail : name,
-    };
+  return zones.map(z=>evaluateLifecycle(closed,z)).slice(-Math.max(1,options.maxZones??Number.MAX_SAFE_INTEGER));
+}
+
+export function chartDemandZones(bars:CleanBar[],structure:CanonicalDemandStructure,_demandStartMs?:number|null){
+  const zones=buildAutomaticDemandZones(bars,{structure});
+  const latest=zones.filter(z=>z.active).at(-1);
+  return zones.map(zone=>{
+    const name=zone.layer==="internal"?"INTERNAL DEMAND":"DEMAND";
+    const tested=zone.active&&zone.status!=="fresh";
+    const detail=zone.status==="partially-mitigated"?zone.mitigationPercent+"% MITIGATED":"TAPPED";
+    return {zone,startIndex:zone.originIndex,endIndex:zone.invalidationIndex??structure.asOfIndex,
+      extend:zone.active,color:!zone.active?"#16a34a":tested&&zone!==latest?"#609b79":"#22c55e",
+      label:!zone.active?"OLD DEMAND":tested?name+" "+String.fromCharCode(183)+" "+detail:name};
+  });
+}
+
+// The last downside structure break followed by a new outer high starts
+// a fresh leg. Preserve the origin across the overnight gap.
+export function demandLegStart(bars:CleanBar[],snap:CanonicalDemandStructure){
+  const last=Math.min(snap.asOfIndex,bars.length-1);
+  if(last<1)return 0;
+  const breaks=new Set(snap.breaks.filter(e=>e.layer!=="internal" && e.side==="low" &&
+    e.index<=last && e.referenceIndex>=0 && e.referenceIndex<e.index &&
+    (e.label==="BOS"||e.label==="CHoCH") && !snap.lines?.some(l=>l.id===e.id&&l.pending) &&
+    bars[e.index].close<Math.min(e.price,bars[e.referenceIndex].low)).map(e=>e.index));
+  let high=bars[0].high, low=-1, start=0, lastRed=-1;
+  let floor=bars[0].low;
+  // A close below the entire prior range also qualifies when a short
+  // feed window has no labeled external break.
+
+  for(let i=1;i<=last;i++){
+    const b=bars[i];
+    if((breaks.has(i) || b.close<floor) && low<0)low=i;
+    floor=Math.min(floor,b.low);
+    if(low>=0 && b.low<bars[low].low)low=i;
+    if(b.high>high){
+      if(low>=0){
+        start=lastRed>=0 && lastRed<low?lastRed:low;
+        low=-1;
+      }
+      high=b.high;
+      lastRed=-1;
+    }
+    if(b.close<b.open)lastRed=i;
+  }
+  return start;
+}
+
+export function demandDrawings(bars:CleanBar[],snap:CanonicalDemandStructure,all:ReturnType<typeof chartDemandZones>){
+  const start=demandLegStart(bars,snap);
+  const leg=all.filter(d=>d.startIndex>=start && d.zone.confirmationIndex<=snap.asOfIndex);
+  return leg.filter(({zone:z})=>{
+    if(!z.active && z.layer==="internal")return false;
+    return !leg.some(({zone:p})=>p.originIndex<z.originIndex &&
+      p.bottom<=z.bottom && p.top>=z.top && p.active &&
+      (z.layer==="internal" || p.layer==="major"));
   });
 }
 

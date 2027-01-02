@@ -1,3 +1,4 @@
+import { battleShapes } from "./BattleShapes";
 import { sessionStamp } from "./SessionStamp";
 import { visibleSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
@@ -7,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { StudyVisibility, CleanBar, CrosshairInfo } from "../ChartTypes";
 import type { ChartSettings } from "../ChartSettingsTypes";
 import type { PaintItem } from "./VelaStudyModel";
+import { buildCanonicalStructureSnapshot } from "../studies/StructureStudy";
 import { LUXALGO_STRUCTURE_SOURCE } from "./LuxAlgoStructureSource";
 import { PROTECTED_STRUCTURE_SOURCE } from "./ProtectedStructureSource";
 const JUNS_TRACE_PINE = "\n// JUNS diagnostic only. These values observe the confirmed state after the study.\nadzTraceNear(float price) =>\n    not na(price) and price >= 3.43 and price <= 3.51\n\nfloat adzTraceNativeInternalGuard = na\nfloat adzTraceNativeMajorGuard = na\nfloat adzTraceNativeInternalOld = na\nfloat adzTraceNativeMajorOld = na\nint adzTraceNativeInternalTime = na\nint adzTraceNativeMajorTime = na\nfor p in adzBullLows\n    if p.pending and adzTraceNear(p.extreme)\n        if p.rank == 3\n            if na(adzTraceNativeMajorTime) or p.sweepTime > adzTraceNativeMajorTime\n                adzTraceNativeMajorTime := p.sweepTime\n                adzTraceNativeMajorGuard := p.breakLevel\n                adzTraceNativeMajorOld := p.oldLevel\n        else\n            if na(adzTraceNativeInternalTime) or p.sweepTime > adzTraceNativeInternalTime\n                adzTraceNativeInternalTime := p.sweepTime\n                adzTraceNativeInternalGuard := p.breakLevel\n                adzTraceNativeInternalOld := p.oldLevel\n\nbool adzTraceZone = false\nbool adzTraceNewZone = false\nbool adzTraceMajor = false\nbool adzTraceInternal = false\nfor z in adzZones\n    if z.bullish and adzTraceNear(z.extreme)\n        adzTraceZone := true\n        adzTraceNewZone := adzTraceNewZone or z.confirmedAt == time\n        adzTraceMajor := adzTraceMajor or z.major\n        adzTraceInternal := adzTraceInternal or not z.major\n\nplot(high, title=\"JTrace_high\", display=display.none)\nplot(low, title=\"JTrace_low\", display=display.none)\nplot(close, title=\"JTrace_close\", display=display.none)\nplot(adzSwMark, title=\"JTrace_swept\", display=display.none)\nplot(adzBullChochTime, title=\"JTrace_bullChochTime\", display=display.none)\nplot(adzTraceNativeInternalGuard, title=\"JTrace_internalGuard\", display=display.none)\nplot(adzTraceNativeMajorGuard, title=\"JTrace_majorGuard\", display=display.none)\nplot(adzTraceNativeInternalOld, title=\"JTrace_internalOld\", display=display.none)\nplot(adzTraceNativeMajorOld, title=\"JTrace_majorOld\", display=display.none)\nplot(adzTraceNear(adzShortBull.extreme) and not na(adzShortBull.sweepTime) ? adzShortBull.guard : na, title=\"JTrace_twoBarGuard\", display=display.none)\nplot(adzTraceNear(adzOneBull.extreme) and not na(adzOneBull.sweepTime) ? adzOneBull.guard : na, title=\"JTrace_oneBarGuard\", display=display.none)\nplot(adzShortBull.refPrice, title=\"JTrace_twoBarRef\", display=display.none)\nplot(adzOneBull.refPrice, title=\"JTrace_oneBarRef\", display=display.none)\nplot((adzTraceZone ? 1 : 0) + (adzTraceNewZone ? 2 : 0) + (adzTraceMajor ? 4 : 0) + (adzTraceInternal ? 8 : 0), title=\"JTrace_zones\", display=display.none)\nplot((adzShow ? 1 : 0) + (adzShowInternal ? 2 : 0) + (adzShowMajor ? 4 : 0) + (adzShowShort ? 8 : 0) + (adzShowOneBar ? 16 : 0) + (adzSwShow ? 32 : 0) + (barstate.isconfirmed ? 64 : 0) + (adzShowHistory ? 128 : 0), title=\"JTrace_settings\", display=display.none)\n";
@@ -360,7 +362,9 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
    const out:any[]=sessionBandShapes(c,c.props.sessionBands,events);
    out.push(...sweepShapes(c,events));
    const items=c.props.items as PaintItem[]|undefined;
+   const battleOverlay:any[]=[];
    for(const item of items??[]){
+     if(item.battleOrigin!=null){battleOverlay.push(...battleShapes(c,item));continue;}
      if(item.kind==="path"){const pts=(item.points??[]).map(([t,p])=>[c.x(t),c.y(p)]).filter(p=>p.every(Number.isFinite));if(pts.length<2)continue;out.push({kind:"path",points:pts,closed:!!item.fill,fill:item.fill,stroke:{color:item.color,width:1},hit:false});if(item.label)out.push({kind:"text",at:pts[0],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});continue;}
      const x=c.x(item.t),y=c.y(item.p);if(!Number.isFinite(x)||!Number.isFinite(y))continue;
      if(item.demandSweep){
@@ -387,6 +391,7 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
      else out.push({kind:"line",from:[x,y],to:[Math.max(x+1,x2),y2],stroke,extend:item.extend?"right":undefined,hit:false});
      if(item.label)out.push({kind:"text",at:[(/^(?:\S+) (?:PL|IPL|IPH|Liquidity|Untapped) /.test(item.label)?Math.max(0,x):x)+4,item.kind==="box"?Math.min(y,y2)-2:y-2],text:item.label,color:item.color,size:10,baseline:"bottom",hit:false,front:true});
    }
+   out.push(...battleOverlay);
    // Offset compact callouts away from wicks and stack nearby labels.
    const slots:{x:number;y:number;w:number}[]=[];
    for(const m of (c.props.storyMarks??[]) as Story["marks"]){
@@ -724,6 +729,27 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
      highItems=trackSellerZones(bars,timeframe,zones);
      protectionTail=tail;
    };
+   let swingDisplayKey="", swingDisplayStart=0;
+   const displaySwingStart=(bars:readonly VelaBar[])=>{
+     const key=[bars[0]?.time,bars.at(-1)?.time,bars.length].join(":");
+     if(key!==swingDisplayKey){
+       const snap=buildCanonicalStructureSnapshot(bars.map(b=>({...b,time:b.time/1000})) as CleanBar[]);
+       const reversal=snap.breaks.filter(b=>b.layer==="major" && b.label==="mCHoCH" && b.index<=snap.asOfIndex && !snap.lines.some(l=>l.id===b.id&&l.pending)).sort((a,b)=>b.index-a.index)[0];
+       let origin=reversal?.referenceIndex??0;
+       if(reversal){
+         for(let i=origin+1;i<=reversal.index;i++){
+           if(reversal.side==="high"?bars[i].low<bars[origin].low:bars[i].high>bars[origin].high)origin=i;
+         }
+         if(origin>0 && (reversal.side==="high"?bars[origin].close>=bars[origin].open && bars[origin-1].close<bars[origin-1].open:bars[origin].close<=bars[origin].open && bars[origin-1].close>bars[origin-1].open))origin--;
+       }else{
+         const points=snap.confirmedPoints.filter(p=>p.layer==="major" && p.confirmationIndex<=snap.asOfIndex);
+         origin=points.at(-2)?.index??points.at(-1)?.index??Math.max(0,snap.asOfIndex);
+       }
+       swingDisplayStart=bars[origin]?.time??Number.POSITIVE_INFINITY;
+       swingDisplayKey=key;
+     }
+     return swingDisplayStart;
+   };
    const paint=()=>{
      if(!ready||dead||!chart||overlayPainting)return false;
      overlayPainting=true;
@@ -770,12 +796,15 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
          equalTail=tail;
        }
        const sellers=showPL&&!markersOnly?visibleSellerZones(highItems,timeframe,lastSessionBar):[];
+       const historicalSellers=showPL&&!markersOnly?highItems.filter(z=>z.t2!==undefined && z.tapAt!==undefined).map(z=>({...z,extend:false,label:"",color:"#d1d5db",fill:"#d1d5db20"})):[];
        const storyMarks=showStoryRef.current?story?.marks.flatMap(m=>{
          if(!/^T[0-9]/.test(m.label))return [m];
          const zone=sellers.find(z=>z.tapAt!==undefined && z.p2===m.price && z.origin===m.time);
          return zone?.tapAt!==undefined?[{...m,time:zone.tapAt}]:[];
        })??[]:[];
-       const overlayProps={storyMarks,majorLows,markersOnly,equalPairs:showPairs?equalPairs:[],liveWick:lastSessionBar,items:showPL?[...latest,...protectionItems,...sellers]:latest,sessionBands:sessionPaint,significantSweeps:chartReclaims,
+       const swingStart=displaySwingStart(sessionBars);
+       const visibleItems=(showPL?[...latest,...protectionItems,...historicalSellers,...sellers]:latest).filter(item=>item.kind==="path" || item.t>=swingStart);
+       const overlayProps={storyMarks:storyMarks.filter(m=>m.time>=swingStart),majorLows:majorLows.filter(z=>z.time>=swingStart),markersOnly,equalPairs:showPairs?equalPairs.filter(z=>z.first>=swingStart):[],liveWick:lastSessionBar,items:visibleItems,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};
        const existing=chart.drawings.all().find((d:any)=>d.type===OVERLAY&&d.id===overlayId)??chart.drawings.all().find((d:any)=>d.type===OVERLAY);
@@ -1085,7 +1114,7 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
          if(lastBar && (lastBar.time!==sessionTail || lastBar.high!==sessionHigh || lastBar.low!==sessionLow || !!lastBar.volume!==traded)) paint();
        }run();}});
        worker=new Worker(new URL("./VelaStudy.worker.ts",import.meta.url),{type:"module"});
-       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];highs?:SwingHigh[];story?:Story;error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;story=e.data.story;onStory(story?{...story,symbol}:undefined);if(e.data.items){latest=e.data.items;swingPoints=e.data.highs??[];protectionTail=undefined;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
+       worker.onmessage=(e:MessageEvent<{id:number;items?:PaintItem[];highs?:SwingHigh[];story?:Story;error?:string;warnings?:string[]}>)=>{if(dead||e.data.id!==job)return;window.clearTimeout(workTimer);running=false;story=e.data.story;onStory(story?{...story,symbol}:undefined);if(e.data.items){latest=e.data.items;swingPoints=e.data.highs??[];protectionTail=undefined;if(paint())report(`Vela • ${symbol} ${timeframe} • ${latest.length} study objects / BZ2 ${latest.filter(item=>item.battleOrigin!=null).length} lines${e.data.warnings?.length?" • "+e.data.warnings.join("; "):""}`);}else report(`Vela ready • study error: ${e.data.error??"unknown"}`);if(queued){queued=false;run();}};
        worker.onerror=(e)=>{window.clearTimeout(workTimer);running=false;report(`Vela ready • study worker error: ${e.message||"unknown"}`);};
        report(`Vela • ${symbol} ${timeframe}`);syncIndicators();if(tapeMarks.length || sessionSettingsRef.current.enabled || sessionSettingsRef.current.significantSweeps!==false)paint();run();
      }catch(error){fail(`Vela unavailable: ${error instanceof Error?error.message:String(error)}`);}
