@@ -11,8 +11,13 @@ function ZoneReadout({idea}:{idea:NamedStory}){
   const last=supply?.reaction.latest;
   if(!supply&&!internalDemand&&!d&&equalLow==null)return null;
   return <div style={{borderLeft:"2px solid #45637b",paddingLeft:8,marginBlock:8}}>
-    {idea.trap&&<div>{idea.trap.tf} {idea.trap.structure} ↓ · Possible buyer trap · {clock(idea.trap.time)}</div>}
-    {idea.lowerTrap&&<div>5m {idea.lowerTrap.structure} ↓ · Possible buyer trap · {clock(idea.lowerTrap.time)}</div>}
+    {idea.induction&&!idea.trap&&<div>{idea.tf} Buyers induced · {clock(idea.induction.time)}
+      <div>Watching for a close below {price(idea.induction.level)}</div></div>}
+    {[idea.trap,idea.lowerTrap].map(t=>t&&<div key={t.tf}>
+      {t.inducedAt!=null&&<div>{t.tf} Buyers induced · {clock(t.inducedAt)}</div>}
+      <div>{t.tf} {t.structure} ↓ · {t.level==null?"Historical break":"Buyer trap"} · {clock(t.time)}</div>
+      {t.level!=null&&<small>Close {price(t.close)} below {price(t.level)} · Low {price(t.low)}</small>}
+    </div>)}
     {d&&<div>Demand visits · {d.visits}{d.latest?" · "+d.latest.signal:""}
       {d.priorPeak!=null&&d.peak!=null&&<div>Reaction highs · {price(d.priorPeak)} → {price(d.peak)}</div>}</div>}
     {equalLow!=null&&<div style={{color:"#ffda77"}}>Equal lows · {price(equalLow)}</div>}
@@ -88,7 +93,7 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
       <div>{context?.tape?"Last five minutes · "+context.tape:"No verified tape warning available"}</div>
       <b>{price(idea.bottom)}–{price(idea.top)}</b>
       <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A closed break confirmed this demand base."}
-      {idea.buyerTrap&&!idea.trap?" "+idea.tf+" downside break after bullish BOS. Possible buyer trap.":""}
+      {idea.buyerTrap&&!idea.trap?" "+idea.tf+" downside break after bullish BOS.":""}
       {idea.defended?" A retest of the protected high closed below the zone.":""}</p>
       <ZoneReadout idea={idea}/>
       {idea.equal.map(p=><div key={p.time}>Equal highs · {price(p.level)} {p.inside?"inside protected zone":""} · {p.swept?"swept":"open"}</div>)}

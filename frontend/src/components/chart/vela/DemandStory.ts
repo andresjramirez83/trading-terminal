@@ -8,8 +8,9 @@ import type { buildCanonicalStructureSnapshot } from "../studies/StructureStudy"
 
 type Structure=ReturnType<typeof buildCanonicalStructureSnapshot>;
 type Zone=Pick<AutomaticDemandZone,"active"|"top"|"bottom"|"originIndex"|"confirmationIndex"|"previousHigh">;
-type Mark={time:number;price:number;label:string;above:boolean;trap?:boolean};
-export type TrapSource={tf:string;time:number;structure:string};
+type Mark={time:number;price:number;label:string;above:boolean;trap?:boolean;induced?:boolean;section?:{from:number;level:number}};
+export type TrapSource={tf:string;time:number;structure:string;
+  inducedAt:number;wickAt:number;level:number;close:number;low:number};
 export type Story=NonNullable<ReturnType<typeof demandStory>>;
 export type NamedStory=Story & {symbol:string; tape?:string; headline?:string; csma?:string; observed?:number};
 const periods:Record<string,number>={"1m":60,"5m":300,"15m":900,"1h":3600,"30m":1800,"4h":14400,"1d":86400};
@@ -90,15 +91,38 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
   }
   if(parent)mark(parent.originIndex,"First demand",false);
   mark(z.originIndex,parent?"Second demand":"Demand base",false);
-  mark(c,"New high",true);
-  const up=events.filter(e=>e.side==="high"&&e.index>=c&&e.index<=cutoff&&e.label.endsWith("BOS"));
-  const down=events.find(d=>d.side==="low"&&d.index>c&&d.index<=cutoff&&
-    up.some(u=>u.index<d.index && d.referenceIndex>=u.referenceIndex));
-  const induced=up.filter(u=>u.index<(down?.index??Infinity)).at(-1);
-  if(induced)mark(induced.index,"Bullish BOS",true);
-  const trap:TrapSource|undefined=down?{tf,time:ms(down.index),structure:down.label}:undefined;
-  if(down && trap)marks.push({time:trap.time,price:bars[down.index].low,
-    label:tf+" "+trap.structure+" ↓ · Buyer trap?",above:false,trap:true});
+  // Lock the low known when the upward break closes. Prefer the last
+  // confirmed pullback pivot, then the lowest wick of the breakout leg.
+  const up=events.filter(e=>e.side==="high" && e.referenceIndex>=0 && e.index>=c &&
+    e.index<=cutoff && bars[e.index].close>bars[e.referenceIndex].high);
+  const setups=up.map(u=>{
+    const pivot=snap.confirmedPoints.filter(p=>p.side==="low" && p.layer===u.layer &&
+      p.index>u.referenceIndex && p.index<u.index && p.confirmationIndex<=u.index)
+      .sort((a,b)=>b.index-a.index)[0];
+    let wick=pivot?.index??(u.index===u.referenceIndex+1?u.referenceIndex:u.referenceIndex+1);
+    for(let j=wick+1;j<=u.index;j++)if(bars[j].low<=bars[wick].low)wick=j;
+    const level=bars[wick].low;
+    let hit=-1;
+    for(let j=u.index+1;j<=n;j++)if(bars[j].close<level){hit=j;break;}
+    return {u,wick,level,hit};
+  });
+  const setup=setups.filter(s=>s.hit>=0).sort((a,b)=>a.hit-b.hit||b.u.index-a.u.index)[0]??setups.at(-1);
+  const induced=setup?.u;
+  const down=setup && setup.hit>=0?{index:setup.hit,
+    label:events.find(e=>e.side==="low" && e.index===setup.hit && e.referenceIndex===setup.wick)?.label??"Wick break"}:undefined;
+  const induction=setup?{tf,time:ms(setup.u.index),wickAt:ms(setup.wick),level:setup.level}:undefined;
+  if(induced?.index!==c)mark(c,"New high",true);
+  if(induced){
+    marks.push({time:ms(induced.index),price:bars[induced.index].high,
+      label:tf+" "+induced.label+" ↑ · Buyers induced",above:true,induced:true});
+  }
+  const trap:TrapSource|undefined=down && induced && setup?{
+    tf,time:ms(down.index),structure:down.label,inducedAt:ms(induced.index),
+    level:setup.level,wickAt:ms(setup.wick),
+    close:bars[down.index].close,low:bars[down.index].low
+  }:undefined;
+  if(trap)marks.push({time:trap.time,price:trap.low,
+    label:tf+" "+trap.structure+" ↓ · Buyer trap",above:false,trap:true,section:{from:trap.inducedAt,level:trap.level}});
   // Only call a retest defended if a confirmed lower high existed at
   // the break, then a later bar tested it and closed below the band.
   let defended=-1;
@@ -148,7 +172,7 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
       "Watch for a sweep of equal lows into demand and a close back above the lows.":baseline;
   return {tf,equal,supply,internalDemand,demandReaction,equalLow,continuation,origin:ms(z.originIndex),confirmed:ms(c)+periods[tf]*1000,
     touched:touch<0?null:ms(touch),asOf:ms(n)+periods[tf]*1000,price,stage,guide,top:z.top,bottom:z.bottom,
-    second:!!parent,trap,lowerTrap:undefined as TrapSource|undefined,buyerTrap:!!down,defended:defended>=0,targets,marks,
+    second:!!parent,induction,trap,lowerTrap:undefined as TrapSource|undefined,buyerTrap:!!down,defended:defended>=0,targets,marks,
     resolved:stage==="Targets swept",
     watch:continuation!==undefined || (touch<0?distance<=.10||n-c<=2:n-touch<=12 && stage!=="Targets swept"),
     priority:(continuation?12:0)+rankStory(stage,!!parent,!!down,defended>=0,!!next),distance};
@@ -192,11 +216,22 @@ export function withFiveMinuteTrap(story:Story,parents:CleanBar[],source?:TrapSo
   const time=Number(parent.time)*1000;
   const marks=story.marks.slice();
   const match=marks.findIndex(m=>m.trap && m.time===time);
-  const label="5m Buyer trap?";
+  const origin=parents.find(b=>{
+    const t=Number(b.time)*1000;
+    return t<=source.inducedAt && source.inducedAt+300000<=t+900000 && t+900000<=story.asOf;
+  });
+  if(origin){
+    const at=Number(origin.time)*1000;
+    const i=marks.findIndex(m=>m.induced && m.time===at);
+    if(i>=0)marks[i]={...marks[i],label:"15m + 5m · Buyers induced"};
+    else marks.push({time:at,price:origin.high,label:"5m Buyers induced",above:true,induced:true});
+  }
+  const label="5m Buyer trap";
+  const section=origin?{from:Number(origin.time)*1000,level:source.level}:undefined;
   if(match>=0 && story.trap){
-    marks[match]={...marks[match],label:"15m "+story.trap.structure+" ↓ · "+label};
+    marks[match]={...marks[match],section:section??marks[match].section,label:"15m "+story.trap.structure+" ↓ · "+label};
   }else{
-    marks.push({time,price:parent.low,label,above:false,trap:true});
+    marks.push({time,price:parent.low,label,above:false,trap:true,section});
   }
   return {...story,marks,lowerTrap:source};
 }

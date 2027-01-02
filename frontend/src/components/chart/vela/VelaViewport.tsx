@@ -392,6 +392,13 @@ function setupOverlay(defineDrawing: (definition:any)=>unknown){
    for(const m of (c.props.storyMarks??[]) as Story["marks"]){
      const x=c.x(m.time),y=c.y(m.price);
      if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>c.width)continue;
+     if(m.section){
+       const from=c.x(m.section.from),level=c.y(m.section.level);
+       if(Number.isFinite(from)&&Number.isFinite(level)){
+         out.push({kind:"line",from:[Math.max(0,from-4),level],to:[x+4,level],
+           stroke:{color:"#f6ab75",width:1,dash:"dashed"},hit:false,front:true});
+       }
+     }
      const w=m.label.length*6.5+12;
      const cx=Math.max(w/2,Math.min(c.width-w/2,x)),side=m.above?-1:1;
      let cy=y+side*33;

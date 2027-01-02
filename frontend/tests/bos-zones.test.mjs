@@ -122,7 +122,7 @@ test("native breaks carry their actual timeframe and candle time",()=>{
  for(const tf of ["5m","15m"]){
    const story=demandStory(rows,tf,s,demand);
    const m=story.marks.find(m=>m.trap);
-   assert.equal(m.label,tf+" iCHoCH ↓ · Buyer trap?");
+   assert.equal(m.label,tf+" iCHoCH ↓ · Buyer trap");
    assert.equal(m.time,rows[4].time*1000);
    assert.equal(story.trap.tf,tf);
  }
@@ -131,11 +131,11 @@ test("verified 5m source projects onto the containing 15m candle once",()=>{
  const rows=sample();
  const t=rows[4].time*1000;
  const base={tf:"15m",asOf:t+900000,trap:{tf:"15m",time:t,structure:"iCHoCH"},
-   marks:[{trap:true,time:t,label:"15m iCHoCH ↓ · Buyer trap?",price:3.1,above:false}]};
+   marks:[{trap:true,time:t,label:"15m iCHoCH ↓ · Buyer trap",price:3.1,above:false}]};
  for(const offset of [0,300000,600000]){
    const source={tf:"5m",time:t+offset,structure:"CHoCH"};
    const view=withFiveMinuteTrap(base,rows,source);
-   assert.deepEqual(view.marks.map(m=>[m.time,m.label]),[[t,"15m iCHoCH ↓ · 5m Buyer trap?"]]);
+   assert.deepEqual(view.marks.map(m=>[m.time,m.label]),[[t,"15m iCHoCH ↓ · 5m Buyer trap"]]);
    assert.equal(view.lowerTrap.time,source.time);
  }
  const next={time:t+900000,tf:"5m",structure:"CHoCH"};
@@ -145,7 +145,7 @@ test("verified 5m source projects onto the containing 15m candle once",()=>{
  const later=withFiveMinuteTrap({...base,asOf:t+1800000},rows,next);
  assert.deepEqual(later.marks.map(m=>m.time),[t,t+900000]);
  assert.equal(later.marks[1].price,rows[5].low);
- assert.equal(base.marks[0].label,"15m iCHoCH ↓ · Buyer trap?");
+ assert.equal(base.marks[0].label,"15m iCHoCH ↓ · Buyer trap");
  assert.equal(fiveMinuteTrap([],base.asOf),undefined);
 });
 test("CPOP 5m trap replay reads only the native bars available at cutoff",{skip:process.env.CPOP_TRAP_REPLAY!=="1"},async()=>{
@@ -155,6 +155,64 @@ test("CPOP 5m trap replay reads only the native bars available at cutoff",{skip:
  const end=Date.parse("2026-12-31T16:30:00-08:00");
  const source=fiveMinuteTrap(rows,end);
  assert.ok(source && source.time>=Date.parse("2026-12-31T00:00:00-08:00") && source.time+300000<=end,"No Dec 31 native 5m trap at 16:30 PT");
- console.log("CPOP 5m trap",source.structure,new Date(source.time).toISOString());
+ assert.ok(source.inducedAt<source.time && source.close<source.level && source.low<=source.close);
+ console.table([{event:"5m Buyers induced",time:new Date(source.inducedAt).toISOString()},
+   {event:"5m Buyer trap",time:new Date(source.time).toISOString(),structure:source.structure,
+     level:source.level,close:source.close,low:source.low}]);
  assert.deepEqual(source,fiveMinuteTrap(rows.filter(b=>b.time*1000+300000<=end),end));
+});
+
+test("Buyers induced precedes a strict 3.20 close break, including a first zone visit",()=>{
+ const rows=sample();
+ rows[0].low=3.2;
+ Object.assign(rows[4],{low:3.01,close:3.12});
+ const s=snap(4,{...br,price:3.2,label:"CHoCH"});
+ s.breaks.unshift({...br,id:"up",index:1,side:"high",price:3.8});
+ const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:3.05,bottom:2.8}];
+ const run=()=>demandStory(rows,"5m",s,demand);
+ const idea=run();
+ assert.deepEqual(idea.marks.filter(m=>m.induced||m.trap).map(m=>[m.label,m.time]),[
+   ["5m BOS ↑ · Buyers induced",rows[1].time*1000],["5m CHoCH ↓ · Buyer trap",rows[4].time*1000]]);
+ assert.deepEqual([idea.trap.level,idea.trap.close,idea.trap.low],[3.20,3.12,3.01]);
+ assert.equal(idea.marks.some(m=>m.label==="New high"),false);
+ s.asOfIndex=3;
+ assert.ok(run().marks.some(m=>m.induced));
+ assert.equal(run().trap,undefined);
+ s.asOfIndex=4;
+ for(const close of [3.2,3.21]){
+   rows[4].close=close;
+   assert.equal(run().buyerTrap,false);
+ }
+ rows[4].close=3.12;
+ s.lines=[{id:"up",pending:true}];
+ assert.equal(run().trap,undefined);
+ s.lines=[];s.breaks.shift();
+ assert.equal(run().trap,undefined);
+});
+
+test("project both 5m events independently and keep their exact times",()=>{
+ const rows=sample(),t=rows[4].time*1000;
+ const source={tf:"5m",structure:"CHoCH",inducedAt:t-600000,time:t+300000,level:3.2,close:3.1,low:3.01};
+ const story=withFiveMinuteTrap({tf:"15m",asOf:t+900000,marks:[]},rows,source);
+ assert.deepEqual(story.marks.map(m=>[m.time,m.label]),[[t-900000,"5m Buyers induced"],[t,"5m Buyer trap"]]);
+ assert.equal(story.lowerTrap.inducedAt,source.inducedAt);
+});
+
+test("a different low breaking cannot confirm the trap, the original wick stays fixed",()=>{
+ const rows=sample();
+ rows[0].low=3.2;
+ Object.assign(rows[4],{low:3.01,close:3.25});
+ Object.assign(rows[5],{low:3.02,close:3.19});
+ const s=snap(4,{...br,price:3.5,referenceIndex:3});
+ s.breaks.unshift({...br,id:"up",index:1,side:"high",label:"CHoCH",price:3.8});
+ const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:2.9,bottom:2.8}];
+ const run=()=>demandStory(rows,"5m",s,demand);
+ assert.equal(run().induction.level,3.2);
+ assert.equal(run().trap,undefined);
+ s.asOfIndex=5;
+ const result=run();
+ assert.equal(result.trap.time,rows[5].time*1000);
+ assert.equal(result.trap.level,3.2);
+ assert.equal(result.trap.structure,"Wick break");
+ assert.deepEqual(result.marks.find(m=>m.trap).section,{from:rows[1].time*1000,level:3.2});
 });
