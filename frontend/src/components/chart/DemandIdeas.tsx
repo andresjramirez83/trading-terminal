@@ -29,8 +29,60 @@ function ZoneReadout({idea}:{idea:NamedStory}){
   </div>;
 }
 
+type QueueRow={symbol:string;tier:number;band:string;scanners:string[];burst:number};
+type Observation={at:number;text:string};
+
+function ScannerQueue({rows,open}:{rows:QueueRow[];open:(symbol:string,tf:string)=>void}){
+  const [selected,select]=useState("");
+  const [history,setHistory]=useState<Observation[]>([]);
+  const [failed,setFailed]=useState(false);
+  const [all,expand]=useState(false);
+  useEffect(()=>{
+    if(!selected)return;
+    const controller=new AbortController();
+    let timer=0;
+    async function load(){
+      try{
+        const r=await fetch(API_BASE+"/demand-ideas/story?symbol="+encodeURIComponent(selected),
+          {signal:controller.signal,cache:"no-store"});
+        if(!r.ok)throw Error();
+        const events=await r.json();
+        if(!Array.isArray(events))throw Error();
+        if(!controller.signal.aborted){setHistory(events);setFailed(false);}
+      }catch{if(!controller.signal.aborted)setFailed(true);}
+      finally{if(!controller.signal.aborted)timer=window.setTimeout(load,15000);}
+    }
+    void load();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[selected]);
+  if(!rows.length&&!selected)return null;
+  return <div style={{marginBlock:9}}>
+    <b>Scanner activity · {rows.length}</b>
+    <div style={{maxHeight:210,overflowY:"auto"}}>
+      {(all?rows:rows.slice(0,5)).map(r=><button type="button" key={r.symbol}
+        aria-expanded={selected===r.symbol}
+        onClick={()=>{setHistory([]);setFailed(false);select(selected===r.symbol?"":r.symbol);}}
+        style={{display:"block",width:"100%",background:selected===r.symbol?"#203949":"transparent",
+          border:0,borderTop:"1px solid #304956",textAlign:"left",color:"#deebf6",padding:"6px 2px",cursor:"pointer"}}>
+        <b style={{color:r.tier<=2?"#67e9c3":"#adc7dc"}}>{r.tier===6?"…":"P"+r.tier} · {r.symbol}</b>
+        {" · "+r.band+" · "+r.scanners.length+" scanners"}{r.burst>1&&" · "+r.burst+" in 5m"}
+        <div style={{fontSize:11,color:"#adc7dc"}}>{r.scanners.map(s=>s.replace(/_/g," ")).join(" + ")||"Watchlist"}</div>
+      </button>)}
+    </div>
+    {rows.length>5&&<button type="button" onClick={()=>expand(!all)}>{all?"Show top five":"Show all"}</button>}
+    {selected&&<div style={{padding:8,background:"#0b161e"}}>
+      <b>{selected} · Observed events</b>{" "}
+      <button type="button" onClick={()=>open(selected,"5m")}>Open 5m</button>
+      <div style={{maxHeight:230,overflowY:"auto"}}>
+        {failed?"History unavailable":!history.length?"No observations loaded":history.slice().reverse().map((e,i)=>
+          <div key={i} style={{paddingBlock:3}}><small style={{color:"#8fb4cc"}}>{clock(e.at)}</small> {e.text}</div>)}
+      </div>
+    </div>}
+  </div>;
+}
+
 export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
-  const [data,setData]=useState<{ready:string[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
+  const [data,setData]=useState<{ready:string[];queue?:QueueRow[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
   const [error,setError]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -51,6 +103,7 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
   return <section style={card}>
     <strong>AI Trade Ideas</strong>
     <div style={{color:"#a6bccc"}}>{error?"Scanner unavailable":!data?"Checking scanner…":!data.ready.length?"Waiting for a fresh scan":data.ready.join(" · ")}</div>
+    {!error&&data&&<ScannerQueue rows={data.queue??[]} open={open}/>}
     {!error && data && data.ready.length>0 && !data.ideas.length && <div>No recent qualifying setups.</div>}
     {!error && data?.ideas.map(i=><button type="button" key={i.symbol} onClick={()=>open(i.symbol,i.tf)}
       style={{display:"block",width:"100%",textAlign:"left",padding:"8px 0",border:0,borderTop:"1px solid #304956",background:"transparent",color:"#e2edf5",cursor:"pointer"}}>

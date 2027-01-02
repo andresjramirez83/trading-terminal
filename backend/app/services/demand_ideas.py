@@ -5,9 +5,16 @@ import time
 from contextlib import closing
 from datetime import datetime
 import sqlite3
+from app.services import scanner_story
+
+
+def queue_key(row, ranks):
+    info = ranks.get(row["symbol"])
+    return scanner_story.order(info)[:3] if info else (6, 0, 0)
 
 
 def publish(directory, tf, data, now, levels=None):
+    ranks = scanner_story.read(directory, now)
     rows, resolved = [], []
     for symbol, result in data.items():
         idea = result.get("idea")
@@ -20,7 +27,7 @@ def publish(directory, tf, data, now, levels=None):
                 from app.services.csma_alert_gate import in_range
                 row["csma"] = ("Inside" if in_range(row["price"], *pair) else "Outside") + f" 50/200 range ({pair[0]:.4f}, {pair[1]:.4f})"
             rows.append(row)
-    rows.sort(key=lambda r: (-r["priority"], r["distance"], r["symbol"]))
+    rows.sort(key=lambda r: (queue_key(r, ranks), -r["priority"], r["distance"], r["symbol"]))
     news = context(rows[:5], now)
     radar = []
     if tf == "5m":
@@ -39,7 +46,7 @@ def publish(directory, tf, data, now, levels=None):
                     reasons.append("Inside CSMA range")
             if reasons:
                 radar.append(dict(scan, symbol=symbol, reasons=reasons))
-        radar.sort(key=lambda r: (-len(r["reasons"]),r["symbol"]))
+        radar.sort(key=lambda r: (queue_key(r, ranks), -len(r["reasons"]),r["symbol"]))
     path = directory / f"demand_ideas_{tf}.json"
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"at": now, "ideas": rows, "radar": radar}, allow_nan=False))
@@ -49,6 +56,7 @@ def publish(directory, tf, data, now, levels=None):
 
 def shortlist(directory, frames, now=None):
     now = time.time() if now is None else now
+    ranks = scanner_story.read(directory, now)
     rows, ready, radar = [], [], []
     for tf, (_, period, *_) in frames.items():
         try:
@@ -61,11 +69,14 @@ def shortlist(directory, frames, now=None):
                         if 0 <= now - row["asOf"] / 1000 <= period + 90)
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    rows.sort(key=lambda r: (-r["priority"], r["distance"], -r["asOf"], r["symbol"]))
+    rows.sort(key=lambda r: (queue_key(r, ranks), -r["priority"], r["distance"], -r["asOf"], r["symbol"]))
     unique = {}
     for row in rows:
         unique.setdefault(row["symbol"], row)
-    return {"ready": ready, "ideas": list(unique.values())[:5],
+    radar.sort(key=lambda r: (queue_key(r, ranks), -len(r["reasons"])))
+    queue = [dict(info, symbol=s) for s, info in ranks.items()]
+    queue.sort(key=scanner_story.order)
+    return {"ready": ready, "queue": queue, "ideas": list(unique.values())[:5],
             "radar": [x for x in radar if x["symbol"] not in unique][:5]}
 
 # Preserve the first observed version of each closed-bar idea. Workers

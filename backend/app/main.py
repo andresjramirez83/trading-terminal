@@ -53,7 +53,7 @@ from app.services.alpaca_ws import AlpacaWSManager, alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
 from app.services.demand_relay import DemandRelay
-from app.services import demand_ideas
+from app.services import demand_ideas, scanner_story
 from app.services.demand_watch import (
     FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
 )
@@ -3547,10 +3547,12 @@ def _merge_bulk_bar_maps(*maps: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Li
     }
 
 
-async def _refresh_demand_zone_cache(symbols, tf):
+_priority = scanner_story.Queue()
+
+
+async def _demand_batch(symbols, tf, now):
     native, seconds, days, _ = DEMAND_FRAMES[tf]
     market = get_alpaca_market_service()
-    now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
     sip_rows = await market.get_bulk_bars(
         symbols,
@@ -3581,6 +3583,19 @@ async def _refresh_demand_zone_cache(symbols, tf):
     data = await asyncio.to_thread(
         build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000), tf, True
     )
+    try:
+        await asyncio.to_thread(scanner_story.capture, APP_STATE_DIR, tf, data, time.time())
+    except Exception as exc:
+        print(f"[scanner-story] {tf} history unavailable: {exc}", flush=True)
+    return data
+
+
+async def _refresh_demand_zone_cache(symbols, tf):
+    market = get_alpaca_market_service()
+    now = datetime.now(timezone.utc)
+    data = {}
+    for group in _priority.groups(symbols):
+        data.update(await _demand_batch(group, tf, now))
     zones = {symbol: snapshot["zones"] for symbol, snapshot in data.items()}
     changes = {symbol: snapshot["change"] for symbol, snapshot in data.items() if snapshot["change"]}
     # Publish the entire interval together. A failed calculation cannot erase another frame.
@@ -3592,11 +3607,12 @@ async def _refresh_demand_zone_cache(symbols, tf):
         if tf == "5m":
             selected += sorted((s for s,d in data.items() if d.get("radar") and s not in selected),
                                key=lambda s: -len(data[s]["radar"]["reasons"]))[:5]
-        levels = {}
+        levels = {s: _priority.levels[s] for s in symbols if _priority.levels.get(s)}
+        selected = [s for s in selected if s not in levels]
         if selected:
             try:
                 values = await asyncio.wait_for(asyncio.gather(*(levels_for(market, s, now) for s in selected)), 3)
-                levels = dict(zip(selected, values))
+                levels.update(zip(selected, values))
             except asyncio.TimeoutError:
                 pass
         await asyncio.to_thread(demand_ideas.publish, APP_STATE_DIR, tf, data, time.time(), levels)
@@ -3754,6 +3770,8 @@ async def run_demand_zone_alert_loop() -> None:
     queue = asyncio.Queue(maxsize=25000)
     if DEMAND_ZONE_ALERT_ENABLED:
         jobs.append(asyncio.create_task(_stream_demand_trades(queue)))
+        jobs.append(asyncio.create_task(_priority.run(
+            APP_STATE_DIR, get_alpaca_market_service, lambda: demand_zone_alert_last_symbols)))
     try:
         await _poll_demand_zones(queue)
     finally:
@@ -3813,6 +3831,7 @@ async def _poll_demand_zones(queue) -> None:
                 if price <= 0 or not 0 <= now_ms - trade_ms <= MAX_TRADE_AGE * 1000:
                     continue
                 last_stamp[symbol] = trade_ms
+                _priority.trade(symbol, price, trade_ms)
                 lower = {tf: demand_frames[tf]["changes"].get(symbol) for tf in ("1m","5m")
                          if not demand_frames[tf]["error"]}
                 candidates = []
@@ -4288,6 +4307,7 @@ async def run_background_scanner_loop() -> None:
                 if result is not None:
                     scanner_caches[scanner_id] = result
                     scanner_cache_last_runs[scanner_id] = completed_at
+                    await scanner_story.detected(APP_STATE_DIR, scanner_id, result, completed_at)
                     scanner_cache_errors.pop(scanner_id, None)
                     if scanner_id == "momentum_volume_runner":
                         try:
@@ -4766,6 +4786,11 @@ def toggle_user_watchlist_symbol(watchlist_id: str, payload: dict = Body(default
 @app.get("/demand-ideas/history")
 def demand_idea_history(symbol: str):
     return demand_ideas.history(APP_STATE_DIR, symbol)
+
+
+@app.get("/demand-ideas/story")
+def scanner_timeline(symbol: str):
+    return scanner_story.timeline(APP_STATE_DIR, symbol.strip().upper(), time.time())
 
 
 @app.get("/demand-ideas")
@@ -5673,6 +5698,7 @@ async def scanner_cache_refresh(
         scanner_cache = result
         scanner_caches[scanner_id] = result
         scanner_cache_last_runs[scanner_id] = datetime.now(timezone.utc)
+        await scanner_story.detected(APP_STATE_DIR, scanner_id, result, scanner_cache_last_runs[scanner_id])
         scanner_cache_errors.pop(scanner_id, None)
         scanner_last_run = datetime.now(timezone.utc)
         scanner_last_error = None
