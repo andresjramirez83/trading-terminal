@@ -101,7 +101,7 @@ export function nearestBands(zones:BosZone[],price:number){
 // break the level even when there is no closing BOS in the snapshot.
 function supplyFromLows(bars:CleanBar[],snap:Snapshot,existing:BosZone[],last:number){
   const byOrigin=new Map(existing.map(z=>[z.originIndex,z]));
-  const points=(snap.confirmedPoints??[]).filter(p=>p.side==="low" && p.index>=0 &&
+  const points=(snap.confirmedPoints??[]).filter(p=>p.side==="low" && (p.layer!=="internal" || p.label==="iLL") && p.index>=0 &&
     p.confirmationIndex>=p.index && p.confirmationIndex<last);
   for(const point of points){
     const ref=point.index, level=bars[ref].low;
