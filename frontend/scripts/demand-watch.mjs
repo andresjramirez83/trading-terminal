@@ -49,10 +49,10 @@ export function demandSnapshot(rows,tf='5m'){
         bottom:z.bottom,top:z.top,layer:z.layer,active:true,confirmed,
         touch:touched?last.time*1000:null,change:change&&change.at>confirmed?change:null};
     });
-  let idea;
+  let idea,reviewError;
   try { idea=MarketNarrativeEngine.reviewDemand(bars,tf,snapshot,displayed.map(d=>d.zone)); }
-  catch(err){ console.error("Demand story unavailable",String(err)); }
-  return {zones,change,idea,radar};
+  catch(err){ reviewError=true; console.error("Demand story unavailable",String(err)); }
+  return {zones,change,idea,radar,closedAt:(last.time+seconds)*1000,reviewError};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const batch=JSON.parse(readFileSync(0,'utf8'));

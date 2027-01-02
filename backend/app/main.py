@@ -53,7 +53,8 @@ from app.services.alpaca_ws import AlpacaWSManager, alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
 from app.services.demand_relay import DemandRelay
-from app.services import demand_ideas, scanner_story
+from app.services import demand_ideas, scanner_story, idea_search
+from app.scanners import early_volume
 from app.services.demand_watch import (
     FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
 )
@@ -2476,7 +2477,7 @@ SCANNER_MIN_CHANGE_PCT = float(os.getenv("SCANNER_MIN_CHANGE_PCT", "3.0") or "3.
 # deployments do not suddenly multiply their market-data/API workload.
 SCANNER_ID = "vwap3_target"
 SCANNER_BACKGROUND_IDS = tuple(dict.fromkeys(
-    [SCANNER_ID, "momentum_volume_runner", "historical_range_rebound"] + [
+    [SCANNER_ID, "early_volume", "momentum_volume_runner", "historical_range_rebound"] + [
         value.strip() for value in os.getenv("SCANNER_BACKGROUND_IDS", "").split(",")
         if value.strip() and value.strip() != SCANNER_ID
     ]
@@ -3491,7 +3492,7 @@ def _save_demand_zone_alert_state() -> None:
 def _scanner_watchlist_symbols() -> List[str]:
     symbols: List[str] = []
     for scanner_id, payload in scanner_caches.items():
-        if scanner_id == "historical_range_rebound":
+        if scanner_id in ("early_volume", "historical_range_rebound"):
             continue
         if not isinstance(payload, dict):
             continue
@@ -3512,6 +3513,9 @@ def get_demand_zone_watch_symbols() -> tuple[List[str], Dict[str, List[str]]]:
         manual = []
 
     scanner = _scanner_watchlist_symbols()
+    # Keep qualified expansion discoveries subscribed beyond the one-minute result.
+    scanner.extend(s for s,r in _priority.ranks.items()
+                   if "early_volume" in r["scanners"] and r.get("searchSince") and _normalize_symbol_list([s]) == [s])
     sources: Dict[str, List[str]] = {}
     for symbol in manual:
         sources.setdefault(symbol, []).append("Manual")
@@ -3548,6 +3552,7 @@ def _merge_bulk_bar_maps(*maps: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Li
 
 
 _priority = scanner_story.Queue()
+_reviewed = {tf:{} for tf in DEMAND_FRAMES}
 
 
 async def _demand_batch(symbols, tf, now):
@@ -3584,6 +3589,9 @@ async def _demand_batch(symbols, tf, now):
         build_watch, merged, symbols, DEMAND_ZONE_ALERT_MAX_BARS, int(now.timestamp() * 1000), tf, True
     )
     try:
+        reviewed = await asyncio.to_thread(idea_search.store, APP_STATE_DIR, tf, data,
+                                           _priority.ranks, now.timestamp(), time.time())
+        _reviewed[tf].update(dict.fromkeys(reviewed, now.timestamp()))
         await asyncio.to_thread(scanner_story.capture, APP_STATE_DIR, tf, data, time.time())
     except Exception as exc:
         print(f"[scanner-story] {tf} history unavailable: {exc}", flush=True)
@@ -3620,6 +3628,25 @@ async def _refresh_demand_zone_cache(symbols, tf):
         print(f"[demand-ideas] {tf} unavailable: {type(exc).__name__}")
     print(f"[demand-zone-alert] {tf} refreshed symbols={len(symbols)} "
           f"active_zones={sum(map(len, zones.values()))}", flush=True)
+
+
+async def _search_scanner_ideas(slot):
+    # Independent of alert watchlist membership and shortlist cutoffs.
+    # Share the history semaphore and reuse normal demand reviews when fresh.
+    while True:
+        try:
+            for tf in ("5m", "1m", "15m", "1h"):
+                if not idea_search.needed(_priority.ranks, _reviewed[tf], time.time(), tf):
+                    continue
+                async with slot:
+                    now = datetime.now(timezone.utc)
+                    names = idea_search.needed(_priority.ranks, _reviewed[tf], now.timestamp(), tf)
+                    if names:
+                        await _demand_batch(names[:25], tf, now)
+        except Exception as exc:
+            print(f"[idea-search] {tf} failed: {exc}", flush=True)
+            await asyncio.sleep(10)
+        await asyncio.sleep(1)
 
 
 async def _demand_refresh_loop(tf, slot):
@@ -3770,6 +3797,7 @@ async def run_demand_zone_alert_loop() -> None:
     queue = asyncio.Queue(maxsize=25000)
     if DEMAND_ZONE_ALERT_ENABLED:
         jobs.append(asyncio.create_task(_stream_demand_trades(queue)))
+        jobs.append(asyncio.create_task(_search_scanner_ideas(slot)))
         jobs.append(asyncio.create_task(_priority.run(
             APP_STATE_DIR, get_alpaca_market_service, lambda: demand_zone_alert_last_symbols)))
     try:
@@ -4229,7 +4257,43 @@ async def maybe_auto_save_afterhours_snapshot() -> None:
         print(f"[scanner-loop] auto AH save failed: {exc}", flush=True)
 
 
+async def _expansion_loop():
+    # Run independently of the slower rotating secondary scanners.
+    name = "early_volume"
+    last = 0
+    while True:
+        end = int(time.time()-8)//60*60
+        if last and 60 < end-last <= 300:
+            end = last+60
+        if SCANNER_BACKGROUND_ENABLED and last != end and early_volume.session(end):
+            try:
+                frames = (60,300) if end//300 != last//300 and early_volume.session(end//300*300) else (60,)
+                result = await registry.get(name).run(get_alpaca_market_service(), snapshot_store,
+                                                      end=end, frames=frames)
+                completed = datetime.now(timezone.utc)
+                scanner_caches[name] = result
+                scanner_cache_last_runs[name] = completed
+                scanner_cache_errors.pop(name, None)
+                await scanner_story.detected(APP_STATE_DIR, name, result, completed)
+                print(f"[early-volume] {result['meta']} hits={result['count']}", flush=True)
+                last = end
+            except Exception as exc:
+                scanner_cache_errors[name] = str(exc)
+                print(f"[early-volume] failed: {exc}", flush=True)
+                await asyncio.sleep(10)
+        await asyncio.sleep(max(1, min(5, end+68-time.time())))
+
+
 async def run_background_scanner_loop() -> None:
+    early = asyncio.create_task(_expansion_loop())
+    try:
+        await _registered_scanners()
+    finally:
+        early.cancel()
+        await asyncio.gather(early, return_exceptions=True)
+
+
+async def _registered_scanners() -> None:
     global scanner_cache, scanner_last_run, scanner_last_error, scanner_last_status, scanner_run_count
 
     print("[scanner-loop] started", flush=True)
@@ -4411,7 +4475,7 @@ def scanner_cache_status(scanner_id: Optional[str] = None) -> Dict[str, Any]:
         "running": bool(scanner_task and not scanner_task.done()) and selected_id in SCANNER_BACKGROUND_IDS,
         "scheduled_interval_seconds": (
             SCANNER_INTERVAL_SECONDS if selected_id == SCANNER_ID
-            else SCANNER_SECONDARY_INTERVALS.get(selected_id)
+            else 60 if selected_id == "early_volume" else SCANNER_SECONDARY_INTERVALS.get(selected_id)
         ),
         "status": scanner_last_status,
         "last_run": selected_last_run.isoformat() if selected_last_run else None,
@@ -4786,6 +4850,11 @@ def toggle_user_watchlist_symbol(watchlist_id: str, payload: dict = Body(default
 @app.get("/demand-ideas/history")
 def demand_idea_history(symbol: str):
     return demand_ideas.history(APP_STATE_DIR, symbol)
+
+
+@app.get("/demand-ideas/assessment")
+def scanner_assessment(symbol: str):
+    return idea_search.report(APP_STATE_DIR, symbol.strip().upper(), time.time())
 
 
 @app.get("/demand-ideas/story")
@@ -5609,7 +5678,7 @@ async def scanner_endpoint(
             raise RuntimeError("No scanner implementation is registered")
 
         market = get_market_data_provider()
-        return await scanner.run(
+        result = await scanner.run(
             market,
             snapshot_store,
             workflow=SCANNER_WORKFLOW,
@@ -5624,6 +5693,8 @@ async def scanner_endpoint(
             min_breakout_score=SCANNER_MIN_BREAKOUT_SCORE,
             hours_back=SCANNER_HOURS_BACK,
         )
+        await scanner_story.detected(APP_STATE_DIR, scanner.id, result, datetime.now(timezone.utc))
+        return result
     except Exception as exc:
         print("[scanner] error:", exc, flush=True)
         traceback.print_exc()
@@ -5698,7 +5769,8 @@ async def scanner_cache_refresh(
         scanner_cache = result
         scanner_caches[scanner_id] = result
         scanner_cache_last_runs[scanner_id] = datetime.now(timezone.utc)
-        await scanner_story.detected(APP_STATE_DIR, scanner_id, result, scanner_cache_last_runs[scanner_id])
+        if not ah_date:
+            await scanner_story.detected(APP_STATE_DIR, scanner_id, result, scanner_cache_last_runs[scanner_id])
         scanner_cache_errors.pop(scanner_id, None)
         scanner_last_run = datetime.now(timezone.utc)
         scanner_last_error = None
@@ -5967,7 +6039,7 @@ async def scanner_v2_run(
 
     try:
         market = get_market_data_provider()
-        return await scanner.run(
+        result = await scanner.run(
             market,
             snapshot_store,
             workflow=normalized_workflow,
@@ -5993,6 +6065,9 @@ async def scanner_v2_run(
                 "preview_max_candidates": preview_max_candidates or max_symbols,
             } if scanner_id == "liquidity_reclaim" else {}),
         )
+        if not ah_date:
+            await scanner_story.detected(APP_STATE_DIR, scanner.id, result, datetime.now(timezone.utc))
+        return result
     except Exception as exc:
         print("[scanner-v2/run] error:", exc, flush=True)
         traceback.print_exc()

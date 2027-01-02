@@ -17,6 +17,8 @@ LOG = logging.getLogger(__name__)
 def connect(directory):
     db = sqlite3.connect(directory / "scanner_story.sqlite3", timeout=2)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS assessments(
+            symbol TEXT, tf TEXT, since REAL, observed REAL, payload TEXT, PRIMARY KEY(symbol,tf));
         CREATE TABLE IF NOT EXISTS sources(
             symbol TEXT, scanner TEXT, first REAL, last REAL, PRIMARY KEY(symbol,scanner));
         CREATE TABLE IF NOT EXISTS events(
@@ -48,8 +50,18 @@ async def detected(directory, scanner, result, now):
         symbols = {str(r.get("symbol") or "").strip().upper() for r in result.get("rows") or []
                    if isinstance(r, dict)}
         await asyncio.to_thread(scan, directory, scanner, symbols - {""}, now.timestamp())
+        if scanner == "early_volume":
+            await asyncio.to_thread(record_expansion, directory, result["rows"], now.timestamp())
     except Exception:
         LOG.exception("Scanner history unavailable for %s", scanner)
+
+
+def record_expansion(directory, rows, now):
+    with closing(connect(directory)) as db, db:
+        for row in rows:
+            for h in row["signals"]:
+                event(db,row["symbol"],now,f"expansion:{h['timeframe']}:{h['closed_at']}",
+                      f"{h['timeframe']} · {h['rvol']}× volume · new 20-bar high · close ${h['price']:g}")
 
 
 def recent(directory, now):
@@ -121,6 +133,9 @@ def save(directory, ranks, now):
     with closing(connect(directory)) as db, db:
         for s, row in ranks.items():
             old = previous.get(s, {})
+            if row.get("searchSince"):
+                event(db,s,row["searchSince"],f"search:{row['searchSince']}",
+                      f"CSMA {row['band']} · queued for trade assessment")
             if (row["tier"], row["scanners"]) != (old.get("tier"), old.get("scanners")):
                 priority = "Pending" if row["tier"] == 6 else f"P{row['tier']}"
                 event(db, s, now, f"rank:{now}",
@@ -147,6 +162,7 @@ class Queue:
         self.levels = {}
         self.due = {}
         self.pending = {}
+        self.quote_due = 0
 
     def trade(self, symbol, price, ms):
         if ms/1000 >= self.trades.get(symbol, (0,0))[1]:
@@ -166,15 +182,26 @@ class Queue:
         now = time.time()
         hits = await asyncio.to_thread(recent, directory, now)
         symbols = set(symbols)
+        # Include short-lived and cross-worker hits outside the live phone watchlist.
+        if background:
+            extra = [s for s in hits if s not in symbols or s not in self.trades]
+            if extra and now >= self.quote_due:
+                self.quote_due = now + 15
+                try:
+                    quotes = await asyncio.wait_for(market.get_bulk_latest_trades(extra), 4)
+                    for s, quote in quotes.items():
+                        self.trade(s, quote["price"], quote["time"])
+                except Exception:
+                    LOG.exception("Scanner prices unavailable")
+            symbols.update(hits)
         for s in set(self.due)-symbols:
             self.due.pop(s)
             self.levels.pop(s, None)
             self.trades.pop(s, None)
         # Bounded background lookups never stall the live trade loop.
         todo = sorted((s for s in symbols if self.due.get(s, 0) <= now),
-                      key=lambda s: (self.due.get(s, 0), -len(hits.get(s, [])), s))
+                      key=lambda s: (s not in hits, -len(hits.get(s, [])), self.due.get(s, 0), s))
         for s in todo:
-            self.levels.pop(s, None)
             if len(self.pending) < 4 and s not in self.pending:
                 self.pending[s] = asyncio.create_task(levels_for(market, s, datetime.now(timezone.utc)))
         if self.pending:
@@ -187,8 +214,11 @@ class Queue:
                     self.levels[s] = pair
                     self.due[s] = time.time() + (300 if pair else 30)
         now = time.time()
-        self.ranks = {s:rank(hits.get(s, []), self.trades.get(s), self.levels.get(s), now)
+        previous = self.ranks
+        self.ranks = {s:rank(hits.get(s, []), self.trades.get(s), self.levels.get(s) if self.due.get(s,0)>now else None, now)
                       for s in sorted(symbols)}
+        from app.services.idea_search import qualify
+        qualify(self.ranks, previous, now)
         await asyncio.to_thread(save, directory, self.ranks, now)
         return bool(self.pending) or len(todo) > 4
 

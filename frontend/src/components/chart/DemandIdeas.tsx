@@ -122,7 +122,45 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
   </section>;
 }
 
-export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boolean;toggle:()=>void;replay:boolean}){
+type Assessment={
+  symbol:string;status:string;scanners:string[];band:string;frames:string[];since?:number;
+  best?:{tf:string;at:number;stage:string;guide:string;bottom?:number;top?:number};
+};
+
+function ScannerAssessment({symbol}:{symbol:string}){
+  const [data,setData]=useState<Assessment|null>(null);
+  const [error,setError]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer=0;
+    async function refresh(){
+      try{
+        const response=await fetch(API_BASE+"/demand-ideas/assessment?symbol="+encodeURIComponent(symbol),
+          {signal:controller.signal,cache:"no-store"});
+        if(!response.ok)throw Error();
+        const row=await response.json();
+        if(!controller.signal.aborted){setData(row);setError(false);}
+      }catch{if(!controller.signal.aborted)setError(true);}
+      finally{if(!controller.signal.aborted)timer=window.setTimeout(refresh,10000);}
+    }
+    void refresh();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[symbol]);
+  if(error)return <small>Scanner assessment unavailable</small>;
+  if(!data||data.symbol!==symbol.trim().toUpperCase())return null;
+  const b=data.best;
+  return <div style={{padding:9,marginBlock:8,background:"#0b161e",borderLeft:"2px solid #59e2bf"}}>
+    <strong>{data.symbol} · {data.status}</strong>
+    <div>50/200 · {data.band} {data.since&&" · Started "+clock(data.since)}</div>
+    <div style={{color:"#adc7dc"}}>{data.scanners.map(s=>s.replace(/_/g," ")).join(" + ")}</div>
+    {!!data.frames.length&&<div>Reviewed · {data.frames.join(" · ")}</div>}
+    {b&&<><div>{b.tf} · {b.stage} · {clock(b.at)}</div>
+      {b.bottom!=null&&b.top!=null&&<div>Demand {price(b.bottom)}–{price(b.top)}</div>}
+      <div>{b.guide}</div></>}
+  </div>;
+}
+
+export function StoryCard({symbol,idea,show,toggle,replay}:{symbol?:string;idea?:NamedStory;show:boolean;toggle:()=>void;replay:boolean}){
   const [saved,setSaved]=useState<NamedStory>();
   const sym=idea?.symbol,tf=idea?.tf,at=idea?.asOf;
   useEffect(()=>{
@@ -138,6 +176,7 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
   return <section style={card}>
     <label style={{display:"flex",justifyContent:"space-between"}}><strong>Adaline · Trade idea{replay?" · Replay":""}</strong>
       <span><input type="checkbox" checked={show} onChange={toggle}/> Mark chart</span></label>
+    {!replay&&symbol&&<ScannerAssessment key={symbol} symbol={symbol}/>}
     {!idea?<div>Waiting for confirmed demand on a supported timeframe.</div>:<>
       <div style={{color:"#a6bccc"}}>{idea.symbol} · {idea.tf} · {clock(idea.asOf)}</div>
       <div style={{fontSize:15,color:"#59e2bf",marginTop:7}}>{idea.stage} · {price(idea.price)}</div>

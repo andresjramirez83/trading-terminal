@@ -72,6 +72,9 @@ def shortlist(directory, frames, now=None):
     rows.sort(key=lambda r: (queue_key(r, ranks), -r["priority"], r["distance"], -r["asOf"], r["symbol"]))
     unique = {}
     for row in rows:
+        rank = ranks.get(row["symbol"], {})
+        if rank.get("scanners") and rank.get("tier", 6) > 4:
+            continue
         unique.setdefault(row["symbol"], row)
     radar.sort(key=lambda r: (queue_key(r, ranks), -len(r["reasons"])))
     queue = [dict(info, symbol=s) for s, info in ranks.items()]

@@ -334,7 +334,7 @@ export default function RightInfoPanel({
         }}
       >
         {workspace==="watchlists" && !replay && <IdeaList open={(sym,tf)=>{openIdea(sym,tf);setWorkspace("chart");}}/>}
-        {workspace==="chart" && <StoryCard idea={idea} show={showStory} toggle={toggleStory} replay={replay}/>}
+        {workspace==="chart" && <StoryCard symbol={symbol} idea={idea} show={showStory} toggle={toggleStory} replay={replay}/>}
         <Suspense fallback={<WorkspaceLoading />}>
           {workspace === "chart" && (
             <DecisionCenterProvider chartState={chartState}>

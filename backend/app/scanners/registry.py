@@ -1,3 +1,4 @@
+from app.scanners.early_volume import EarlyVolume
 from app.scanners.overnight_runner import OvernightRunnerScanner
 from app.scanners.ifvg_htf_scanner import IFVGHTFScanner
 from app.scanners.gap_atr_runner import GapAtrRunnerScanner
@@ -46,6 +47,7 @@ class ScannerRegistry:
             HistoricalRangeReboundScanner(),
             VWAP3TargetScanner(),
             MomentumVolumeRunnerScanner(),
+            EarlyVolume(),
             FibHLScanner(),
         ]
         self.scanners = {scanner.id: scanner for scanner in scanners}
