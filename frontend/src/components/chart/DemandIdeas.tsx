@@ -81,8 +81,36 @@ function ScannerQueue({rows,open}:{rows:QueueRow[];open:(symbol:string,tf:string
   </div>;
 }
 
+type DailyPlan={
+  day:string;side:"Long"|"Short";entry:number;swing:number;extreme:number;
+  swingDay:string;known:string;zoneDay?:string;observed:number;
+  targets:{price:number;label:string;strict?:boolean;tests?:string[]}[];
+  stops:{price:number;label:string;risk:number;ratios:number[]}[];
+  state?:string;checked?:number;reached?:boolean[];
+};
+
+function DailyReview({plan:p}:{plan:DailyPlan}){
+  const long=p.side==="Long", invalid=p.state==="Invalidated";
+  return <div style={{borderLeft:"3px solid "+(invalid?"#aaa":long?"#59e2bf":"#ffab91"),paddingLeft:9,marginBlock:8}}>
+    <strong>1D · {p.side} reversal · {p.state??"Watch"}</strong>
+    <div>{p.day} · Swept {p.swingDay} {long?"low":"high"} {price(p.swing)} to {price(p.extreme)} and closed back {long?"above":"below"} at {price(p.entry)}.</div>
+    <div>{invalid?"Sweep extreme broken. Original plan invalid.":`Watch for a hold ${long?"above":"below"} ${price(p.entry)}. A loss of ${price(p.swing)} weakens the setup. A move ${long?"below":"above"} ${price(p.extreme)} invalidates it.`}</div>
+    {p.zoneDay&&<small>Zone from {p.zoneDay}</small>}
+    {p.targets.map((t,i)=><div key={t.label}>T{i+1} · {t.label} {t.strict?(long?"> ":"< "):t.tests?"≈ ":""}{price(t.price)}
+      {t.tests&&<small> · {t.tests.join(" / ")}</small>}{p.reached?.[i]?" · Reached":""}</div>)}
+    {!p.targets.length&&<div>No confirmed opposing zone ahead.</div>}
+    <details><summary>Risk examples at {price(p.entry)} close</summary>
+      <small>Buffered stops · risk per share · reward in R by target</small>
+      {p.stops.map(s=><div key={s.label}>{s.label} {price(s.price)} · {price(s.risk)} risk
+        <div>{s.ratios.map((v,i)=>"T"+(i+1)+" "+v+"R").join(" · ")}</div></div>)}
+      <small>Reference only. Recalculate at actual entry. A stop can trigger before invalidation.</small>
+    </details>
+    <small>Recorded {clock(p.observed)}{p.checked?" · Range checked "+clock(p.checked):" · No next-session range yet"}</small>
+  </div>;
+}
+
 export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
-  const [data,setData]=useState<{ready:string[];queue?:QueueRow[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
+  const [data,setData]=useState<{daily?:{day?:string;count:number;rows:(DailyPlan&{symbol:string})[]};ready:string[];queue?:QueueRow[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
   const [error,setError]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -103,8 +131,16 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
   return <section style={card}>
     <strong>AI Trade Ideas</strong>
     <div style={{color:"#a6bccc"}}>{error?"Scanner unavailable":!data?"Checking scanner…":!data.ready.length?"Waiting for a fresh scan":data.ready.join(" · ")}</div>
+    {!error&&data?.daily?.day&&<div style={{marginBlock:9}}>
+      <b>Priority · Daily reversals · {data.daily.day}</b>
+      <div>{data.daily.rows.length} of {data.daily.count} active · before CSMA filtering</div>
+      {data.daily.rows.map(p=><button key={p.symbol} type="button" onClick={()=>open(p.symbol,"1d")}
+        style={{display:"block",background:"transparent",border:0,color:p.side==="Long"?"#59e2bf":"#ffab91",cursor:"pointer",padding:"4px 0"}}>
+        {p.symbol} · {p.side} · {price(p.entry)} · {p.state??"Watch"}
+      </button>)}
+    </div>}
     {!error&&data&&<ScannerQueue rows={data.queue??[]} open={open}/>}
-    {!error && data && data.ready.length>0 && !data.ideas.length && <div>No recent qualifying setups.</div>}
+    {!error && data && data.ready.length>0 && !data.ideas.length && <div>No recent intraday setups.</div>}
     {!error && data?.ideas.map(i=><button type="button" key={i.symbol} onClick={()=>open(i.symbol,i.tf)}
       style={{display:"block",width:"100%",textAlign:"left",padding:"8px 0",border:0,borderTop:"1px solid #304956",background:"transparent",color:"#e2edf5",cursor:"pointer"}}>
       <b>{i.symbol} · {i.tf}</b> <span style={{color:"#59e2bf"}}>{i.stage}</span>
@@ -123,6 +159,7 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
 }
 
 type Assessment={
+  daily?:DailyPlan;
   symbol:string;status:string;scanners:string[];band:string;frames:string[];since?:number;
   best?:{tf:string;at:number;stage:string;guide:string;bottom?:number;top?:number};
 };
@@ -151,6 +188,7 @@ function ScannerAssessment({symbol}:{symbol:string}){
   const b=data.best;
   return <div style={{padding:9,marginBlock:8,background:"#0b161e",borderLeft:"2px solid #59e2bf"}}>
     <strong>{data.symbol} · {data.status}</strong>
+    {data.daily&&<DailyReview plan={data.daily}/>}
     <div>50/200 · {data.band} {data.since&&" · Started "+clock(data.since)}</div>
     <div style={{color:"#adc7dc"}}>{data.scanners.map(s=>s.replace(/_/g," ")).join(" + ")}</div>
     {!!data.frames.length&&<div>Reviewed · {data.frames.join(" · ")}</div>}
@@ -177,7 +215,7 @@ export function StoryCard({symbol,idea,show,toggle,replay}:{symbol?:string;idea?
     <label style={{display:"flex",justifyContent:"space-between"}}><strong>Adaline · Trade idea{replay?" · Replay":""}</strong>
       <span><input type="checkbox" checked={show} onChange={toggle}/> Mark chart</span></label>
     {!replay&&symbol&&<ScannerAssessment key={symbol} symbol={symbol}/>}
-    {!idea?<div>Waiting for confirmed demand on a supported timeframe.</div>:<>
+    {!idea?<div>No separate demand setup on this timeframe.</div>:<>
       <div style={{color:"#a6bccc"}}>{idea.symbol} · {idea.tf} · {clock(idea.asOf)}</div>
       <div style={{fontSize:15,color:"#59e2bf",marginTop:7}}>{idea.stage} · {price(idea.price)}</div>
       {context?.headline&&<p>Recent news · {context.headline}</p>}

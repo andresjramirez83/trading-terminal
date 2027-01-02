@@ -53,7 +53,7 @@ from app.services.alpaca_ws import AlpacaWSManager, alpaca_ws_manager
 from app.services.scanner_snapshot_store import ScannerSnapshotStore
 from app.services.daily_watchlist_store import DailyWatchlistStore
 from app.services.demand_relay import DemandRelay
-from app.services import demand_ideas, scanner_story, idea_search
+from app.services import demand_ideas, scanner_story, idea_search, daily_reversal
 from app.scanners import early_volume
 from app.services.demand_watch import (
     FRAMES as DEMAND_FRAMES, build_watch, candidates_for_frame, phone_title, sent as demand_sent,
@@ -4286,11 +4286,15 @@ async def _expansion_loop():
 
 async def run_background_scanner_loop() -> None:
     early = asyncio.create_task(_expansion_loop())
+    daily = (asyncio.create_task(daily_reversal.loop(APP_STATE_DIR, get_alpaca_market_service))
+             if BACKGROUND_LOCK_HELD and SCANNER_BACKGROUND_ENABLED else None)
     try:
         await _registered_scanners()
     finally:
         early.cancel()
-        await asyncio.gather(early, return_exceptions=True)
+        if daily:
+            daily.cancel()
+        await asyncio.gather(*([early,daily] if daily else [early]), return_exceptions=True)
 
 
 async def _registered_scanners() -> None:
@@ -4854,7 +4858,13 @@ def demand_idea_history(symbol: str):
 
 @app.get("/demand-ideas/assessment")
 def scanner_assessment(symbol: str):
-    return idea_search.report(APP_STATE_DIR, symbol.strip().upper(), time.time())
+    name = symbol.strip().upper()
+    assessment = idea_search.report(APP_STATE_DIR, name, time.time())
+    daily = daily_reversal.board(APP_STATE_DIR, name)
+    if daily:
+        assessment = assessment or dict(symbol=name, status="Daily review", frames=[], scanners=[], band="Pending")
+        assessment["daily"] = daily
+    return assessment
 
 
 @app.get("/demand-ideas/story")
@@ -4864,7 +4874,9 @@ def scanner_timeline(symbol: str):
 
 @app.get("/demand-ideas")
 def demand_idea_list():
-    return demand_ideas.shortlist(APP_STATE_DIR, DEMAND_FRAMES)
+    result = demand_ideas.shortlist(APP_STATE_DIR, DEMAND_FRAMES)
+    result["daily"] = daily_reversal.board(APP_STATE_DIR, queue=result["queue"])
+    return result
 
 
 @app.get("/health")
