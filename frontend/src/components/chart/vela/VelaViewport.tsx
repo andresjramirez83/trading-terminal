@@ -796,14 +796,14 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
          equalTail=tail;
        }
        const sellers=showPL&&!markersOnly?visibleSellerZones(highItems,timeframe,lastSessionBar):[];
-       const historicalSellers=showPL&&!markersOnly?highItems.filter(z=>z.t2!==undefined && z.tapAt!==undefined).map(z=>({...z,extend:false,label:"",color:"#d1d5db",fill:"#d1d5db20"})):[];
+       const historicalSellers=showPL&&!markersOnly?highItems.filter(z=>z.t2!==undefined).map(z=>({...z,extend:false,label:"",color:"#d1d5db",fill:"#d1d5db20"})):[];
        const storyMarks=showStoryRef.current?story?.marks.flatMap(m=>{
          if(!/^T[0-9]/.test(m.label))return [m];
          const zone=sellers.find(z=>z.tapAt!==undefined && z.p2===m.price && z.origin===m.time);
          return zone?.tapAt!==undefined?[{...m,time:zone.tapAt}]:[];
        })??[]:[];
        const swingStart=displaySwingStart(sessionBars);
-       const visibleItems=(showPL?[...latest,...protectionItems,...historicalSellers,...sellers]:latest).filter(item=>item.kind==="path" || item.t>=swingStart);
+       const visibleItems=(showPL?[...latest,...protectionItems,...historicalSellers,...sellers]:latest).filter(item=>item.kind==="path" || item.t>=swingStart || historicalSellers.some(z=>z===item));
        const overlayProps={storyMarks:storyMarks.filter(m=>m.time>=swingStart),majorLows:majorLows.filter(z=>z.time>=swingStart),markersOnly,equalPairs:showPairs?equalPairs.filter(z=>z.first>=swingStart):[],liveWick:lastSessionBar,items:visibleItems,sessionBands:sessionPaint,significantSweeps:chartReclaims,
          tapeHeightPct:typeof volume?.inputValues==="function"?(volume.inputValues()?.heightPct??20):20,
          ...tapeOverlay(showTape?tapeMarks:[],bars,Number(velaInterval(timeframe)))};

@@ -351,7 +351,7 @@ export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly 
     let tapAt:number|undefined, takenAt:number|undefined;
     for(let i=origin+2;i<bars.length-1;i++){
       const b=bars[i];
-      if(b.time<=formedAt)continue;
+      if(b.time<=formedAt){if(b.high<=box.p2 && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;continue;}
       if(b.high>box.p2){takenAt??=b.time;continue;}
       if(b.high>=box.p && b.low<=box.p2){tapAt??=b.time;takenAt=undefined;}
     }
