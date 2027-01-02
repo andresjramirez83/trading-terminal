@@ -853,11 +853,31 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
        drawings.setTool(id);syncTool();
      }catch(e){report(`Vela tool error: ${String(e)}`);}
    };
+   // Load once per completed 15m interval, independently of live ticks.
+   let requestedEnd=0,sourceEnd=0,fiveMinuteBars:CleanBar[]=[];
+   let sourceAbort:AbortController|undefined;
+   disposers.push(()=>sourceAbort?.abort());
    const run=()=>{
      if(dead||!ready||!worker)return;
      const history=feed.snapshot(symbol,timeframe),data=history.slice(-1000);if(data.length<3)return;
      const v=visibilityRef.current;
      const context=feed.context(symbol,timeframe);
+     const end=data[data.length-2].time+900000;
+     if(timeframe==="15m" && requestedEnd!==end){
+       requestedEnd=end;
+       sourceAbort?.abort();
+       const controller=sourceAbort=new AbortController();
+       void fetchBars(symbol,"5m",{session:"extended",lookback:"14d",limit:5000,signal:controller.signal})
+         .then(response=>{
+           if(dead||controller.signal.aborted||requestedEnd!==end)return;
+           const raw=Array.isArray(response)?response:response?.bars??[];
+           fiveMinuteBars=selectPineBars(raw,{to:end-300000},1499,0)
+             .map(b=>({...b,time:b.time/1000 as CleanBar["time"]}));
+           sourceEnd=end;
+           lastKey="";
+           run();
+         }).catch(error=>{if(!controller.signal.aborted)console.warn("5m trap history unavailable",error);});
+     }
      const key=JSON.stringify([data[0].time,data.at(-2)?.time,data.length,v,context.version,(v.ema9||v.ema20||v.ema50)?data.at(-1)?.close:null]);
      if(key===lastKey)return;
      if(running){queued=true;return;}
@@ -872,7 +892,8 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
        syncProtectionItems(history);
        studyContext.demandStartMs=protectionItems.length?Math.min(...protectionItems.map(z=>z.t)):null;
      }
-     worker.postMessage({id,bars,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
+     worker.postMessage({id,bars,fiveMinuteBars:sourceEnd===end?fiveMinuteBars:undefined,visibility:{...v,marketStructure:false},timeframe,context:studyContext});
+     fiveMinuteBars=[]; // Worker caches the result for this closed interval.
      workTimer=window.setTimeout(()=>{worker?.terminate();worker=null;running=false;report("Vela ready • custom study worker timed out; use Order controls for legacy studies");},20000);
    };
    const syncIndicators=()=>{

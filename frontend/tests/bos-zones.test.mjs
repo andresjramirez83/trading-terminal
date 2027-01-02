@@ -5,8 +5,9 @@ import {bosZones,nearestBands,zoneReaction} from "../src/components/chart/vela/B
 const hooks=registerHooks({resolve(name,ctx,next){
   return next(name.startsWith(".")&&!name.endsWith(".ts")?name+".ts":name,ctx);
 }});
-const {demandStory}=await import("../src/components/chart/vela/DemandStory.ts");
+const {withFiveMinuteTrap,demandStory}=await import("../src/components/chart/vela/DemandStory.ts");
 const {buildCanonicalStructureSnapshot}=await import("../src/components/chart/studies/StructureStudy.ts");
+const {fiveMinuteTrap}=await import("../src/components/chart/vela/FiveMinuteTrap.ts");
 hooks.deregister();
 
 // Illustrative prices only. A feed replay below checks actual native BOS events.
@@ -111,4 +112,49 @@ test("a lower green wick supplements existing demand without changing its bounda
  const idea=demandStory(rows,"4h",snapshot,[original]);
  assert.deepEqual([idea.bottom,idea.top],[5.3,6.4]);
  assert.equal(idea.internalDemand.top,10-4.13);
+});
+
+test("native breaks carry their actual timeframe and candle time",()=>{
+ const rows=sample();
+ const s=snap(5,{...br,label:"iCHoCH"});
+ s.breaks.unshift({...br,id:"up",index:1,side:"high",price:3.8});
+ const demand=[{active:true,originIndex:0,confirmationIndex:1,previousHigh:3.8,top:2.8,bottom:2.5}];
+ for(const tf of ["5m","15m"]){
+   const story=demandStory(rows,tf,s,demand);
+   const m=story.marks.find(m=>m.trap);
+   assert.equal(m.label,tf+" iCHoCH ↓ · Buyer trap?");
+   assert.equal(m.time,rows[4].time*1000);
+   assert.equal(story.trap.tf,tf);
+ }
+});
+test("verified 5m source projects onto the containing 15m candle once",()=>{
+ const rows=sample();
+ const t=rows[4].time*1000;
+ const base={tf:"15m",asOf:t+900000,trap:{tf:"15m",time:t,structure:"iCHoCH"},
+   marks:[{trap:true,time:t,label:"15m iCHoCH ↓ · Buyer trap?",price:3.1,above:false}]};
+ for(const offset of [0,300000,600000]){
+   const source={tf:"5m",time:t+offset,structure:"CHoCH"};
+   const view=withFiveMinuteTrap(base,rows,source);
+   assert.deepEqual(view.marks.map(m=>[m.time,m.label]),[[t,"15m iCHoCH ↓ · 5m Buyer trap?"]]);
+   assert.equal(view.lowerTrap.time,source.time);
+ }
+ const next={time:t+900000,tf:"5m",structure:"CHoCH"};
+ assert.equal(withFiveMinuteTrap(base,rows,next),base);
+ assert.equal(withFiveMinuteTrap(base,rows,undefined),base);
+ assert.equal(withFiveMinuteTrap(base,rows.slice(0,4),{...next,time:t}),base);
+ const later=withFiveMinuteTrap({...base,asOf:t+1800000},rows,next);
+ assert.deepEqual(later.marks.map(m=>m.time),[t,t+900000]);
+ assert.equal(later.marks[1].price,rows[5].low);
+ assert.equal(base.marks[0].label,"15m iCHoCH ↓ · Buyer trap?");
+ assert.equal(fiveMinuteTrap([],base.asOf),undefined);
+});
+test("CPOP 5m trap replay reads only the native bars available at cutoff",{skip:process.env.CPOP_TRAP_REPLAY!=="1"},async()=>{
+ const r=await fetch("http://127.0.0.1:8000/bars?symbol=CPOP&timeframe=5m&limit=5000&lookback=14d&session=extended");
+ assert.ok(r.ok);
+ const rows=(await r.json()).bars.map(b=>({...b,time:b.time>1e11?b.time/1000:b.time})).sort((a,b)=>a.time-b.time);
+ const end=Date.parse("2026-12-31T16:30:00-08:00");
+ const source=fiveMinuteTrap(rows,end);
+ assert.ok(source && source.time>=Date.parse("2026-12-31T00:00:00-08:00") && source.time+300000<=end,"No Dec 31 native 5m trap at 16:30 PT");
+ console.log("CPOP 5m trap",source.structure,new Date(source.time).toISOString());
+ assert.deepEqual(source,fiveMinuteTrap(rows.filter(b=>b.time*1000+300000<=end),end));
 });

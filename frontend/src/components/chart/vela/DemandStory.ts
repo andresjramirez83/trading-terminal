@@ -8,7 +8,8 @@ import type { buildCanonicalStructureSnapshot } from "../studies/StructureStudy"
 
 type Structure=ReturnType<typeof buildCanonicalStructureSnapshot>;
 type Zone=Pick<AutomaticDemandZone,"active"|"top"|"bottom"|"originIndex"|"confirmationIndex"|"previousHigh">;
-type Mark={time:number;price:number;label:string;above:boolean};
+type Mark={time:number;price:number;label:string;above:boolean;trap?:boolean};
+export type TrapSource={tf:string;time:number;structure:string};
 export type Story=NonNullable<ReturnType<typeof demandStory>>;
 export type NamedStory=Story & {symbol:string; tape?:string; headline?:string; csma?:string; observed?:number};
 const periods:Record<string,number>={"1m":60,"5m":300,"15m":900,"1h":3600,"30m":1800,"4h":14400,"1d":86400};
@@ -95,7 +96,9 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
     up.some(u=>u.index<d.index && d.referenceIndex>=u.referenceIndex));
   const induced=up.filter(u=>u.index<(down?.index??Infinity)).at(-1);
   if(induced)mark(induced.index,"Bullish BOS",true);
-  if(down)mark(down.index,down.label+" ↓ · Buyer trap?",false);
+  const trap:TrapSource|undefined=down?{tf,time:ms(down.index),structure:down.label}:undefined;
+  if(down && trap)marks.push({time:trap.time,price:bars[down.index].low,
+    label:tf+" "+trap.structure+" ↓ · Buyer trap?",above:false,trap:true});
   // Only call a retest defended if a confirmed lower high existed at
   // the break, then a later bar tested it and closed below the band.
   let defended=-1;
@@ -145,7 +148,7 @@ export function demandStory(input:CleanBar[], tf:string, snap:Structure, zones:Z
       "Watch for a sweep of equal lows into demand and a close back above the lows.":baseline;
   return {tf,equal,supply,internalDemand,demandReaction,equalLow,continuation,origin:ms(z.originIndex),confirmed:ms(c)+periods[tf]*1000,
     touched:touch<0?null:ms(touch),asOf:ms(n)+periods[tf]*1000,price,stage,guide,top:z.top,bottom:z.bottom,
-    second:!!parent,buyerTrap:!!down,defended:defended>=0,targets,marks,
+    second:!!parent,trap,lowerTrap:undefined as TrapSource|undefined,buyerTrap:!!down,defended:defended>=0,targets,marks,
     resolved:stage==="Targets swept",
     watch:continuation!==undefined || (touch<0?distance<=.10||n-c<=2:n-touch<=12 && stage!=="Targets swept"),
     priority:(continuation?12:0)+rankStory(stage,!!parent,!!down,defended>=0,!!next),distance};
@@ -174,4 +177,26 @@ export function reclaimedBase(bars:CleanBar[],zones:Zone[],floor:number,sweep:nu
     if(reclaim<k && bars[k].close<=z.top)continue;
     return {top:z.top,bottom:z.bottom,failed,reclaim,test,held:test>=0&&bars.at(-1)!.close>z.top};
   }
+}
+
+
+// Use candle open time for the anchor and require both closes before display.
+// A lower-timeframe annotation never changes the native signal or ranking.
+export function withFiveMinuteTrap(story:Story,parents:CleanBar[],source?:TrapSource):Story{
+  if(story.tf!=="15m" || source?.tf!=="5m" || source.time+300000>story.asOf)return story;
+  const parent=parents.find(b=>{
+    const t=Number(b.time)*1000;
+    return t<=source.time && source.time+300000<=t+900000 && t+900000<=story.asOf;
+  });
+  if(!parent)return story;
+  const time=Number(parent.time)*1000;
+  const marks=story.marks.slice();
+  const match=marks.findIndex(m=>m.trap && m.time===time);
+  const label="5m Buyer trap?";
+  if(match>=0 && story.trap){
+    marks[match]={...marks[match],label:"15m "+story.trap.structure+" ↓ · "+label};
+  }else{
+    marks.push({time,price:parent.low,label,above:false,trap:true});
+  }
+  return {...story,marks,lowerTrap:source};
 }

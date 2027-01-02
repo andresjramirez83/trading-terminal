@@ -11,6 +11,8 @@ function ZoneReadout({idea}:{idea:NamedStory}){
   const last=supply?.reaction.latest;
   if(!supply&&!internalDemand&&!d&&equalLow==null)return null;
   return <div style={{borderLeft:"2px solid #45637b",paddingLeft:8,marginBlock:8}}>
+    {idea.trap&&<div>{idea.trap.tf} {idea.trap.structure} ↓ · Possible buyer trap · {clock(idea.trap.time)}</div>}
+    {idea.lowerTrap&&<div>5m {idea.lowerTrap.structure} ↓ · Possible buyer trap · {clock(idea.lowerTrap.time)}</div>}
     {d&&<div>Demand visits · {d.visits}{d.latest?" · "+d.latest.signal:""}
       {d.priorPeak!=null&&d.peak!=null&&<div>Reaction highs · {price(d.priorPeak)} → {price(d.peak)}</div>}</div>}
     {equalLow!=null&&<div style={{color:"#ffda77"}}>Equal lows · {price(equalLow)}</div>}
@@ -86,7 +88,7 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
       <div>{context?.tape?"Last five minutes · "+context.tape:"No verified tape warning available"}</div>
       <b>{price(idea.bottom)}–{price(idea.top)}</b>
       <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A closed break confirmed this demand base."}
-      {idea.buyerTrap?" A downside break followed bullish BOS. Buyers may be trapped.":""}
+      {idea.buyerTrap&&!idea.trap?" "+idea.tf+" downside break after bullish BOS. Possible buyer trap.":""}
       {idea.defended?" A retest of the protected high closed below the zone.":""}</p>
       <ZoneReadout idea={idea}/>
       {idea.equal.map(p=><div key={p.time}>Equal highs · {price(p.level)} {p.inside?"inside protected zone":""} · {p.swept?"swept":"open"}</div>)}
