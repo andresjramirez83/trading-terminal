@@ -1,6 +1,6 @@
 import { battleShapes } from "./BattleShapes";
 import { sessionStamp } from "./SessionStamp";
-import { dailySqueezeWatches, visibleSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
+import { dailyProtectedHistory, dailyProtectedDrawings, dailySqueezeWatches, visibleSellerZones, trackSellerZones, protectedLegHighBoxes, type SwingHigh } from "./InternalProtectedHigh";
 import { equalLiquidity, liquidityShapes } from "./EqualLiquidity";
 import { protectionBoxes, sellerBaseHistory } from "./OriginalProtectedLow";
 import { useReversalProjection } from "./useReversalProjection";
@@ -713,6 +713,7 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
    let equalTail:number|undefined,equalPairs:ReturnType<typeof equalLiquidity>=[];
    let story:Story|undefined;
    let swingPoints:SwingHigh[]=[];
+   let dailyHistory:ReturnType<typeof dailyProtectedHistory>=[];
    let protectionTail:number|undefined,protectionItems:PaintItem[]=[],highItems:ReturnType<typeof trackSellerZones>=[];
    // Share the same 1500-bar protection window with the shorter demand worker.
    let protectionLowKey="";
@@ -727,6 +728,7 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
      const history=sellerBaseHistory(bars,timeframe);
      const zones=protectedLegHighBoxes(bars,timeframe,history,true,swingPoints,demandSweeps,majorLows,true);
      highItems=trackSellerZones(bars,timeframe,zones);
+     if(timeframe==="1d")dailyHistory=dailyProtectedHistory(bars,highItems);
      protectionTail=tail;
    };
    let dailyWatches:ReturnType<typeof dailySqueezeWatches>=[];
@@ -799,21 +801,30 @@ export default function VelaViewport({onStory,showStory,symbol,timeframe,visibil
          equalTail=tail;
        }
        const sellers=showPL&&!markersOnly?visibleSellerZones(highItems,timeframe,lastSessionBar):[];
-       const historicalSellers=showPL&&!markersOnly?highItems.filter(z=>z.t2!==undefined).map(z=>({...z,extend:false,label:"",color:"#d1d5db",fill:"#d1d5db20"})):[];
+       const historicalSellers=showPL&&!markersOnly&&timeframe!=="1d"?highItems.filter(z=>z.t2!==undefined).map(z=>({...z,extend:false,label:"",color:"#d1d5db",fill:"#d1d5db20"})):[];
        const storyMarks=showStoryRef.current?story?.marks.flatMap(m=>{
          if(!/^T[0-9]/.test(m.label))return [m];
          const zone=sellers.find(z=>z.tapAt!==undefined && z.p2===m.price && z.origin===m.time);
          return zone?.tapAt!==undefined?[{...m,time:zone.tapAt}]:[];
        })??[]:[];
        const swingStart=displaySwingStart(sessionBars);
-       const visibleItems:PaintItem[]=(showPL?[...latest,...protectionItems,...historicalSellers,...sellers]:latest).filter(item=>item.kind==="path" || item.t>=swingStart || historicalSellers.some(z=>z===item));
+       const visibleItems:PaintItem[]=(showPL?[...latest,...protectionItems,...historicalSellers,...(timeframe==="1d"?[]:sellers)]:latest).filter(item=>item.kind==="path" || item.t>=swingStart || historicalSellers.some(z=>z===item));
        // Show daily objectives across swings. Never project a swept ceiling forward.
        if(showPL && timeframe==="1d" && lastSessionBar){
          const recent=dailyWatches.filter(z=>z.taken!==undefined).sort((a,b)=>(b.taken??0)-(a.taken??0)).slice(0,2);
-         for(const z of [...recent,...dailyWatches.filter(z=>z.taken===undefined).slice(0,3)]){
+         const watches=[...recent,...dailyWatches.filter(z=>z.taken===undefined).slice(0,3)];
+         const origins=new Set(watches.map(z=>sessionBars[z.origin].time));
+         for(const box of dailyProtectedDrawings(dailyHistory,lastSessionBar)){
+           if(origins.has(box.t))continue;
+           const target=sellers.find(z=>z.origin===box.t);
+           if(target && box.extend)box.label=target.label;
+           if(target && box.t2!==undefined && target.t>box.t2)visibleItems.push(target);
+           visibleItems.push(box);
+         }
+         for(const z of watches){
            const end=z.taken===undefined?(lastSessionBar.high>z.top?lastSessionBar.time:undefined):sessionBars[z.taken].time;
            const prefix=end!==undefined?"High swept":lastSessionBar.high>=z.bottom?"Squeeze watch · tested":"Squeeze watch";
-           visibleItems.push({kind:"box",t:sessionBars[z.ready].time,p:z.bottom,p2:z.top,t2:end,
+           visibleItems.push({kind:"box",t:sessionBars[z.origin].time,p:z.bottom,p2:z.top,t2:end,
              extend:end===undefined,color:end===undefined?"#fbbf24":"#94a3b8",fill:end===undefined?"#fbbf2414":"#94a3b810",
              dashed:true,label:prefix+" · "+z.top.toFixed(4)});
          }

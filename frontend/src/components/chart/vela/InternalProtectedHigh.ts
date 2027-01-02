@@ -351,7 +351,7 @@ export function trackSellerZones(bars:readonly Bar[], tf:string, boxes:readonly 
     let tapAt:number|undefined, takenAt:number|undefined;
     for(let i=origin+2;i<bars.length-1;i++){
       const b=bars[i];
-      if(b.time<=formedAt){if(b.high<=box.p2 && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;continue;}
+      if(b.time<=formedAt){if(tf==="1d" && b.high<=box.p2 && b.high>=box.p && b.low<=box.p2)tapAt??=b.time;continue;}
       if(b.high>box.p2){takenAt??=b.time;continue;}
       if(b.high>=box.p && b.low<=box.p2){tapAt??=b.time;takenAt=undefined;}
     }
@@ -416,4 +416,57 @@ export function dailySqueezeWatches(
     watches.push({origin:i,bottom,top,reference,retest,ready,taken});
   }
   return watches.sort((a,b)=>a.top-b.top);
+}
+
+// Daily structure is independent of seller participation. A tap is required
+// for the liquidity target, never for displaying the underlying protection.
+export function dailyProtectedHistory(bars:readonly Bar[], tracked:readonly Zone[]){
+  const last=bars.length-2;
+  const zones=new Map<number,Zone>();
+  for(const z of tracked)if(z.confirmedAt!==undefined)zones.set(z.t,{...z});
+  // A swept resting high can reverse without the nested rebound required by
+  // internalHighBoxes. Require a later close below the whole sweep candle.
+  const peaks:number[]=[];
+  for(let i=1;i<last;i++){
+    const b=bars[i];
+    let rejected=false;
+    while(peaks.length && bars[peaks[peaks.length-1]].high<b.high){
+      const level=bars[peaks.pop()!].high;
+      if(b.close<level)rejected=true;
+    }
+    if(b.high<=bars[i-1].high || b.high<=bars[i+1].high)continue;
+    peaks.push(i);
+    if(!rejected||zones.has(b.time))continue;
+    let edge=bars[i+1].high;
+    for(let j=i+1;j<=last;j++){
+      const r=bars[j];
+      if(r.high>b.high)break;
+      if(r.close<b.low){
+        zones.set(b.time,{t:b.time,p:edge,p2:b.high,confirmedAt:r.time});
+        break;
+      }
+      if(r.high<b.high)edge=Math.max(edge,r.high);
+    }
+  }
+  // Freeze the first strict breach, even if a later retest reactivated a
+  // seller target. The still-forming bar participates in retirement only.
+  const index=new Map(bars.map((b,i)=>[b.time,i]));
+  return [...zones.values()].flatMap(z=>{
+    const i=index.get(z.t);
+    if(i===undefined)return [];
+    let end:number|undefined;
+    for(let j=i+1;j<=last;j++){
+      if(bars[j].high>z.p2){end=bars[j].time;break;}
+    }
+    if(end!==undefined&&end<=z.confirmedAt!)return [];
+    return [{t:z.t,p:z.p,p2:z.p2,t2:end,confirmedAt:z.confirmedAt}];
+  });
+}
+
+export function dailyProtectedDrawings(history:readonly Zone[],live:Bar){
+  return history.map(z=>{
+    const t2=z.t2??(live.time>z.t && live.high>z.p2?live.time:undefined);
+    return {kind:"box" as const,t:z.t,t2,p:z.p,p2:z.p2,extend:t2===undefined,
+      color:"#d1d5db",fill:"#d1d5db20",label:t2===undefined?"1d IPH "+z.p2.toFixed(4):""};
+  });
 }
