@@ -60,18 +60,10 @@ export function bosZones(bars:CleanBar[],snap:Snapshot):BosZone[]{
     if(ref<0 || ref>=end || end>last || pending.has(br.id) || !(br.label.endsWith("BOS") || (br.side==="low" && br.layer!=="internal" && br.label==="CHoCH")))continue;
     const supply=br.side==="low",side=supply?"supply":"demand";
     const level=supply?Math.min(br.price,bars[ref].low):Math.max(br.price,bars[ref].high);
-    if(supply?bars[end].close>=level:bars[end].close<=level)continue;
+    if(supply?bars[end].low>=level:bars[end].close<=level)continue;
     let i=end-1;
     while(i>ref && (supply?bars[i].close<=bars[i].open:bars[i].close>=bars[i].open))i--;
-    if(supply && br.label==="CHoCH"){
-      for(let j=ref+2;j<end;j++){
-        if(bars[j].close<=bars[j].open || bars[j-1].close>=bars[j-1].open)continue;
-        let k=j-1;
-        while(k>ref && bars[k].close<bars[k].open)k--;
-        const pullback=Math.min(...bars.slice(k+1,j).map(b=>b.low));
-        if(bars[j+1].close<bars[j+1].open && bars[j+1].close<Math.min(pullback,bars[j].low)){i=j;break;}
-      }
-    }
+    if(supply && i<=ref && end-1>ref && bars[end-1].close<bars[end-1].open)i=end-1;
     if(i<=ref)continue;
     const base=bars[i],next=bars[i+1];
     const reversal=!supply &&
@@ -119,10 +111,7 @@ function supplyFromLows(bars:CleanBar[],snap:Snapshot,existing:BosZone[],last:nu
     }
     if(i>last || i<=point.confirmationIndex || green<0)continue;
     const internal=point.layer==="internal";
-    const matched=existing.find(z=>z.broken===level && z.confirmationIndex>=i &&
-      z.originIndex>ref && z.internal===internal);
-    // Preserve the green candle that launched the first bearish displacement.
-    if(matched?.structuralReversal && matched.originIndex<i)green=matched.originIndex;
+
     const old=byOrigin.get(green);
     // Prefer the external break of the deeper low on the same push.
     if(old && !old.internal && internal)continue;
