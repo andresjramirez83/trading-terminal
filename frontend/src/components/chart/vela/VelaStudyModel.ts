@@ -1,3 +1,4 @@
+import { bosZones, nearestBands } from "./BosZones";
 import { reversalPoints } from "./ReversalProjectionStudy";
 import { adaptiveMirrorResult } from "./AdaptiveMirrorStudy";
 import type { CleanBar, StudyVisibility } from "../ChartTypes";
@@ -79,11 +80,27 @@ export function makeVelaStudies(bars:CleanBar[], visibility:StudyVisibility, tim
   if(visibility.bullishFvg||visibility.bearishFvg)safe("FVG",()=>{for(const bull of [true,false]){if(!(bull?visibility.bullishFvg:visibility.bearishFvg))continue;const gaps:{i:number;low:number;high:number}[]=[];for(let i=2;i<=last;i++){const a=bars[i-2],c=bars[i],low=bull?a.high:c.high,high=bull?c.low:a.low;if(high<=low)continue;if(bars.slice(i+1).some(b=>bull?b.low<=high:b.high>=low))continue;gaps.push({i,low,high});}for(const g of gaps.slice(-32))box(t(g.i-1),g.low,lastTime,g.high,bull?"#22c55e":"#ef4444",bull?"Bull FVG":"Bear FVG",true);}});
   if(visibility.demandZones || onStory)safe("Demand zones",()=>{
     const displayed = chartDemandZones(bars,snapshot,context.demandStartMs);
-    if(onStory)safe("Demand story",()=>onStory(MarketNarrativeEngine.reviewDemand(bars,timeframe,snapshot,displayed.map(d=>d.zone))));
+    const observations=bosZones(bars,snapshot);
+    if(onStory)safe("Demand story",()=>onStory(MarketNarrativeEngine.reviewDemand(bars,timeframe,snapshot,displayed.map(d=>d.zone),observations)));
     if(!visibility.demandZones)return;
+    const selected=last>=0?nearestBands(observations,bars[last].close):undefined;
+    const lower=selected?.demand.find(z=>z.reversal);
     for(const {zone:z,startIndex,endIndex,color,label,extend} of displayed){
       if(z.confirmationIndex>last)continue;
       box(t(startIndex),z.bottom,t(endIndex),z.top,color,label,extend);
+    }
+    if(selected){
+      const {supply}=selected;
+      // Show only the nearest supply and a distinct reversal demand.
+      // Contained zones stay available to the narrative.
+      const overhead=supply.find(z=>!z.internal || !supply.some(parent=>!parent.internal &&
+        parent.bottom<=z.bottom && parent.top>=z.top));
+      if(overhead)box(t(overhead.confirmationIndex),overhead.bottom,t(last),overhead.top,"#f87171",
+        (overhead.internal?"Internal supply":"Supply")+" · "+overhead.top.toFixed(4),true);
+      if(lower && !displayed.some(({zone:z})=>z.active && (z.confirmationIndex===lower.confirmationIndex ||
+          (z.bottom<=lower.bottom && z.top>=lower.top)))){
+        box(t(lower.confirmationIndex),lower.bottom,t(last),lower.top,"#22c55e","BOS demand",true);
+      }
     }
     if(context.demandStartMs != null){
       // A liquidity block and an internal demand sweep can share a wick.

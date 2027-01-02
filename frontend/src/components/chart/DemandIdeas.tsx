@@ -6,6 +6,22 @@ const price=(n:number)=>"$"+Number(n.toFixed(4));
 const clock=(time:number)=>new Date(time).toLocaleString("en-US",{timeZone:"America/Los_Angeles",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})+" PT";
 const card={marginBottom:10,padding:12,background:"#101d25",color:"#dce6ef",border:"1px solid #304956",borderRadius:9,fontSize:12,lineHeight:1.55};
 
+function ZoneReadout({idea}:{idea:NamedStory}){
+  const {supply,internalDemand,demandReaction:d,equalLow}=idea;
+  const last=supply?.reaction.latest;
+  if(!supply&&!internalDemand&&!d&&equalLow==null)return null;
+  return <div style={{borderLeft:"2px solid #45637b",paddingLeft:8,marginBlock:8}}>
+    {d&&<div>Demand visits · {d.visits}{d.latest?" · "+d.latest.signal:""}
+      {d.priorPeak!=null&&d.peak!=null&&<div>Reaction highs · {price(d.priorPeak)} → {price(d.peak)}</div>}</div>}
+    {equalLow!=null&&<div style={{color:"#ffda77"}}>Equal lows · {price(equalLow)}</div>}
+    {internalDemand&&<div style={{color:"#75dca7"}}>{internalDemand.internal?"Internal":"Reversal"} demand · {price(internalDemand.bottom)}–{price(internalDemand.top)}</div>}
+    {supply&&<div style={{color:"#ffa8a8"}}>{supply.internal?"Internal supply":"Supply"} · {price(supply.bottom)}–{price(supply.top)}
+      <div>{supply.reversal?"Higher red wick":"Last green candle"} · {supply.reaction.visits} visits</div>
+      {last&&<div>Last test · {last.signal} · {Math.round(last.wick*100)}% upper wick · {Math.round(last.body*100)}% body</div>}
+    </div>}
+  </div>;
+}
+
 export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
   const [data,setData]=useState<{ready:string[];ideas:NamedStory[];radar?:{symbol:string;reasons:string[];asOf:number}[]}>();
   const [error,setError]=useState(false);
@@ -62,7 +78,7 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
   return <section style={card}>
     <label style={{display:"flex",justifyContent:"space-between"}}><strong>Adaline · Trade idea{replay?" · Replay":""}</strong>
       <span><input type="checkbox" checked={show} onChange={toggle}/> Mark chart</span></label>
-    {!idea?<div>Waiting for confirmed demand. Available on 1m, 5m, 15m or 1h.</div>:<>
+    {!idea?<div>Waiting for confirmed demand on a supported timeframe.</div>:<>
       <div style={{color:"#a6bccc"}}>{idea.symbol} · {idea.tf} · {clock(idea.asOf)}</div>
       <div style={{fontSize:15,color:"#59e2bf",marginTop:7}}>{idea.stage} · {price(idea.price)}</div>
       {context?.headline&&<p>Recent news · {context.headline}</p>}
@@ -72,6 +88,7 @@ export function StoryCard({idea,show,toggle,replay}:{idea?:NamedStory;show:boole
       <p>{idea.second?"Earlier demand held on a retest. A new high confirmed the next base.":"A closed break confirmed this demand base."}
       {idea.buyerTrap?" A downside break followed bullish BOS. Buyers may be trapped.":""}
       {idea.defended?" A retest of the protected high closed below the zone.":""}</p>
+      <ZoneReadout idea={idea}/>
       {idea.equal.map(p=><div key={p.time}>Equal highs · {price(p.level)} {p.inside?"inside protected zone":""} · {p.swept?"swept":"open"}</div>)}
       {idea.continuation&&<p>Secondary watch · {price(idea.continuation.bottom)}–{price(idea.continuation.top)}. A close below this band cancels the reclaim.</p>}
       {idea.targets.map((t,i)=><div key={t.origin} style={{color:t.hit?"#a6bccc":"#ffda77"}}>
@@ -113,6 +130,7 @@ export function IdeaReview({symbol,trades}:{symbol:string;trades:readonly {symbo
         <small>{clock(at)} · {r.tf}</small>
         <div><b>{r.stage}</b> · {price(band.bottom)}–{price(band.top)}</div>
         <div>{r.guide}</div>
+        <ZoneReadout idea={r}/>
         <div>{match?"Journal entry in range within 1h at "+price(match.entry):"No matching closed trade within 1h"}</div>
         {r.targets.map(t=><small key={t.origin}> {price(t.high)} {t.hit?"swept":"open at observation"} </small>)}
       </div>;

@@ -1,0 +1,114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {registerHooks} from "node:module";
+import {bosZones,nearestBands,zoneReaction} from "../src/components/chart/vela/BosZones.ts";
+const hooks=registerHooks({resolve(name,ctx,next){
+  return next(name.startsWith(".")&&!name.endsWith(".ts")?name+".ts":name,ctx);
+}});
+const {demandStory}=await import("../src/components/chart/vela/DemandStory.ts");
+const {buildCanonicalStructureSnapshot}=await import("../src/components/chart/studies/StructureStudy.ts");
+hooks.deregister();
+
+// Illustrative prices only. A feed replay below checks actual native BOS events.
+const sample=()=>[
+  [3.7,3.8,3.5,3.6],[3.7,4.7,3.6,4.4],[4.4,4.93,4.13,4.25],
+  [4.25,4.35,3.42,3.6],[3.6,3.8,3.1,3.2],[3.2,3.4,3.04,3.3],
+  [3.7,4.26,3.6,3.8],[3.8,4.15,3.7,3.75],[3.7,3.8,3.04,3.2],
+  [3.2,4.93,3.2,4.85],[4.9,5.3,4.8,5.2],[5.2,5.3,3.7,4]
+].map(([open,high,low,close],i)=>({open,high,low,close,volume:5000,time:1800000000+i*900}));
+const br={id:"a",label:"BOS",layer:"external",side:"low",index:4,referenceIndex:0,price:3.5};
+const snap=(n=6,b=br)=>({asOfIndex:n,lines:[],confirmedPoints:[],breaks:[b]});
+test("CPOP style higher red reversal replaces green only after confirmed lower low",()=>{
+ const rows=sample();
+ assert.deepEqual(bosZones(rows,snap(3)),[]);
+ const [z]=bosZones(rows,snap(4));
+ assert.deepEqual([z.bottom,z.top,z.originIndex,z.confirmationIndex,z.reaction.visits],[4.13,4.93,2,4,0]);
+ assert.equal(bosZones(rows,snap(6))[0].reaction.latest.signal,"Upper wick rejection");
+ assert.equal(bosZones(rows,snap(7))[0].reaction.visits,1);
+ const r=bosZones(rows,snap(9))[0].reaction;
+ assert.equal(r.visits,2);
+ assert.equal(r.active,true);
+ assert.equal(r.latest.signal,"Strong body into zone");
+ assert.equal(nearestBands(bosZones(rows,snap(10)),5.2).supply.length,0);
+ assert.equal(bosZones(rows,snap(11))[0].reaction.failures,1);
+ assert.equal(bosZones(rows,snap(11))[0].reaction.active,true);
+});
+test("equal highs keep green, nested duplicate upgrades once",()=>{
+ const rows=sample();
+ rows[2].high=rows[1].high;
+ const s=snap(6,{...br,label:"iBOS",layer:"internal"});
+ assert.equal(bosZones(rows,s)[0].internal,true);
+ s.breaks.push(br);
+ assert.deepEqual(bosZones(rows,s).map(z=>[z.originIndex,z.internal,z.reversal]),[[1,false,false]]);
+});
+test("no supply from equal close, wick only, pending break, CHoCH or missing green",()=>{
+ const rows=sample();
+ for(const close of [3.5,3.6]){rows[4].close=close;assert.deepEqual(bosZones(rows,snap()),[]);}
+ assert.deepEqual(bosZones(sample(),{...snap(),lines:[{id:"a",pending:true}]}),[]);
+ assert.deepEqual(bosZones(sample(),snap(6,{...br,label:"iCHoCH"})),[]);
+ const red=sample();red[1].open=4.6;
+ assert.deepEqual(bosZones(red,snap()),[]);
+});
+test("mirrored green reversal on bullish BOS and separate demand reaction highs",()=>{
+ const rows=sample().map(b=>({...b,high:10-b.low,low:10-b.high,open:10-b.open,close:10-b.close}));
+ const [z]=bosZones(rows,snap(9,{...br,side:"high",price:6.5}));
+ assert.deepEqual([z.side,z.originIndex,z.reversal],["demand",2,true]);
+ const r=zoneReaction(rows,9,z,"demand");
+ assert.equal(r.priorPeak,10-3.04);assert.equal(r.peak,10-3.2);
+ rows[2].low=rows[1].low;
+ assert.equal(bosZones(rows,snap(9,{...br,side:"high",price:6.5}))[0].originIndex,1);
+});
+test("Adaline reads closed supply, equal lows and visit history on the same snapshot",()=>{
+ const rows=sample();
+ for(const tf of ["15m","4h","1d"]){
+   const story=demandStory(rows,tf,snap(8),[{active:true,confirmationIndex:1,originIndex:0,previousHigh:3.8,top:3.1,bottom:2.8}]);
+   assert.equal(story.supply.top,4.93);
+   assert.equal(story.supply.reaction.visits,1);
+   assert.equal(story.equalLow,3.04);
+   assert.equal(story.demandReaction.visits,2);
+ }
+});
+test("CPOP and POAS native replay compares reversal and opposing candles over the next 12 bars",
+ {skip:process.env.BOS_REPLAY!=="1"},async()=>{
+ for(const symbol of ["CPOP","POAS"]){
+   const response=await fetch("http://127.0.0.1:8000/bars?symbol="+symbol+"&timeframe=15m&limit=5000&lookback=30d");
+   assert.ok(response.ok);
+   const end=Date.parse("2027-01-01T00:00:00-08:00")/1000;
+   const bars=(await response.json()).bars.map(b=>({...b,time:b.time>1e11?b.time/1000:b.time}))
+     .filter(b=>b.time<end).sort((a,b)=>a.time-b.time).slice(-999);
+   assert.ok(bars.some(b=>b.time>=end-86400),"Missing Dec 31 bars for "+symbol);
+   const at=i=>new Date(bars[i].time*1000).toISOString();
+   const seen=new Set(),results=[];
+   for(let n=2;n<bars.length;n++){
+     if(bars[n].time<end-3*86400)continue;
+     const prefix=bars.slice(0,n+1);
+     prefix.push({...bars[n],time:bars[n].time+900});
+     const zones=bosZones(prefix,buildCanonicalStructureSnapshot(prefix));
+     for(const z of zones){
+       if(seen.has(z.side+z.origin))continue;
+       seen.add(z.side+z.origin);
+       if(z.confirmationIndex!==n || !z.reversal)continue;
+       const finish=Math.min(n+12,bars.length-1);
+       for(const i of [z.originIndex-1,z.originIndex]){
+         const band={bottom:bars[i].low,top:bars[i].high,confirmationIndex:n};
+         const r=zoneReaction(bars,finish,band,z.side);
+         results.push({symbol,side:z.side,at:at(n),model:i===z.originIndex?"reversal":"default",
+           low:band.bottom,high:band.top,bars:finish-n,visits:r.visits,failed:r.failures>0});
+       }
+     }
+   }
+   console.table(results);
+   if(!results.length)console.log(symbol,"No qualifying reversal BOS in this sample");
+ }
+});
+
+test("a lower green wick supplements existing demand without changing its boundaries",()=>{
+ const rows=sample().map(b=>({...b,high:10-b.low,low:10-b.high,open:10-b.open,close:10-b.close}));
+ const snapshot=snap(4,{...br,side:"high",price:6.5});
+ const fallback=demandStory(rows,"4h",snapshot,[]);
+ assert.equal(fallback.top,10-4.13);
+ const original={bottom:5.3,top:6.4,previousHigh:6.5,active:true,originIndex:1,confirmationIndex:4};
+ const idea=demandStory(rows,"4h",snapshot,[original]);
+ assert.deepEqual([idea.bottom,idea.top],[5.3,6.4]);
+ assert.equal(idea.internalDemand.top,10-4.13);
+});
