@@ -9,6 +9,7 @@ const hooks=registerHooks({resolve(n,c,next){
 const {buildCanonicalStructureSnapshot:snapshot}=await import('../src/components/chart/studies/StructureStudy.ts');
 const {bosZones}=await import('../src/components/chart/vela/BosZones.ts');
 const {buildAutomaticDemandZones}=await import('../src/components/chart/DemandZoneEngine.ts');
+const {dailySqueezeWatches}=await import('../src/components/chart/vela/InternalProtectedHigh.ts');
 hooks.deregister();
 
 const round=n=>Number(n.toFixed(6));
@@ -57,12 +58,17 @@ export function dailyIdea(rows){
   add(4,long?'Prior candle high':'Prior candle low',long?previous.high:previous.low);
   const closes=bars.slice(-50).map(x=>x.close);
   if(closes.length===50)add(5,'Yellow CSMA 50',round(closes.reduce((x,y)=>x+y,0)/50));
+  // Independent overhead objectives can remain open after the original T1–T5.
+  const squeeze=long?dailySqueezeWatches(full,structure.confirmedPoints,n,structure.breaks)
+    .filter(z=>z.taken===undefined&&z.top>entry)
+    .map(z=>({bottom:z.bottom,top:z.top,reference:z.reference,origin:day(bars[z.origin]),
+      retest:day(bars[z.retest]),ready:day(bars[z.ready])})):[];
   const stops=[entry,swing,extreme].map((level,i)=>{
     const price=buffered(level,dir),risk=round(dir*(entry-price));
     return {label:['Body','Swing','Wick'][i],price,risk,
       ratios:targets.map(t=>Number((dir*(t.price-entry)/risk).toFixed(2)))};
   }).filter(s=>s.price>0&&s.risk>0);
-  return {model:2,priorDay:day(previous),day:day(b),side:long?'Long':'Short',entry,swing,extreme,
+  return {model:2,squeeze,priorDay:day(previous),day:day(b),side:long?'Long':'Short',entry,swing,extreme,
     swingDay:day(bars[point.index]),known:day(bars[point.confirmationIndex]),
     zoneDay:zone&&day(bars[zone.originIndex]),targets,stops};
 }

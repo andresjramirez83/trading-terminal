@@ -127,3 +127,20 @@ class Reversal(unittest.IsolatedAsyncioTestCase):
             dr.write(directory/"daily_reversals.json",dict(model=2,plans=plans,day="2026-12-29",scanned=3))
             queue=[dict(symbol="B",scanners=["first","second"])]
             self.assertEqual([p["symbol"] for p in dr.board(directory,queue=queue)["rows"]],["C","B","A"])
+
+    def test_watch_outlives_primary_targets(self):
+        plan = dict(side="Long", swing=1.45, entry=1.65, extreme=1.32,
+                    targets=[dict(id=2, price=2.11)], squeeze=[dict(bottom=3.11, top=3.39)])
+        plan.update(dr.progress(plan,[dict(time=300000,low=1.67,high=2.8,close=2.5)]))
+        self.assertEqual(plan["state"], "Completed")
+        self.assertFalse(dr.finished(plan))
+        plan.update(dr.progress(plan,[dict(time=600000,low=3,high=3.39,close=3.2)]))
+        self.assertEqual(plan["squeeze"][0]["entered"], 900000)
+        self.assertFalse(dr.finished(plan))
+        for close, reaction in [(3.2,"Rejected below"), (3.4,"Closed above")]:
+            result = dr.progress(plan,[dict(time=900000,low=3,high=3.41,close=close)])
+            self.assertEqual(result["squeeze"][0]["reaction"], reaction)
+            self.assertTrue(dr.finished(result))
+        expired = dr.progress(plan,[dict(time=900000,low=1.31,high=2,close=1.4)])
+        self.assertTrue(dr.finished(expired))
+        self.assertIn("expired",expired["squeeze"][0])

@@ -51,11 +51,21 @@ def evaluate(market, data, end, averages=None):
 TERMINAL = {"Invalidated", "Completed"}
 
 
+def watching(p):
+    return p.get("state") != "Invalidated" and any(
+        not z.get("crossed") and not z.get("expired") for z in p.get("squeeze", []))
+
+
+def finished(p):
+    return p.get("state") in TERMINAL and not watching(p)
+
+
 def progress(idea, bars):
     """Advance in bar order. An ambiguous stop/target bar invalidates first."""
-    if not bars or idea.get("state") in TERMINAL:
+    if not bars or finished(idea):
         return {}
     sign = 1 if idea["side"] == "Long" else -1
+    squeeze = [dict(z) for z in idea.get("squeeze", [])]
     targets = idea["targets"]
     marks = [dict(m) for m in idea.get("marks", [{} for _ in targets])]
     reached = list(idea.get("reached", [False]*len(targets)))
@@ -70,8 +80,25 @@ def progress(idea, bars):
         checked = at
         bad, good = (bar["low"],bar["high"]) if sign>0 else (bar["high"],bar["low"])
         if sign*(bad-idea["extreme"]) < 0:
-            state = "Invalidated"
+            if state != "Completed":
+                state = "Invalidated"
+            for z in squeeze:
+                if not z.get("crossed"):
+                    z["expired"] = at
             break
+        for z in squeeze:
+            if z.get("crossed") or z.get("expired"):
+                continue
+            if bar["high"] >= z["bottom"] and bar["low"] <= z["top"]:
+                z.setdefault("entered",at)
+            if bar["high"] > z["top"]:
+                z["crossed"] = at
+                z["reaction"] = ("Closed above" if bar["close"]>z["top"] else
+                                 "Rejected below" if bar["close"]<z["top"] else "Closed at high level")
+        if state=="Completed":
+            if all(z.get("crossed") for z in squeeze):
+                break
+            continue
         if sign*(bad-idea["swing"]) < 0:
             state = "Swing breached"
         elif sign*(bad-idea["entry"]) < 0 and state != "Swing breached":
@@ -92,8 +119,9 @@ def progress(idea, bars):
                 reached[i] = True
         if targets and all(reached):
             state = "Completed"
-            break
-    return dict(state=state, confirmed=confirmed, reached=reached, marks=marks, checked=checked)
+            if all(z.get("crossed") for z in squeeze):
+                break
+    return dict(state=state, squeeze=squeeze, confirmed=confirmed, reached=reached, marks=marks, checked=checked)
 
 
 def tape_event(symbol, snapshot):
@@ -135,7 +163,7 @@ def evidence(directory, plans, now):
             if s not in observations:
                 continue
             stamp,value = observations[s]
-            if p.get("state") in TERMINAL and stamp*1000 > p["checked"]:
+            if finished(p) and stamp*1000 > p["checked"]:
                 continue
             if source=="tape":
                 value="BUYERS+" if value=="strong" else "BUYERS"
@@ -160,7 +188,7 @@ def board(directory, symbol=None, queue=()):
     if data.get("model") != 2:
         if symbol:
             return None
-        checkpoints = sorted((directory/"daily_reversal_history").glob("*-v2.json"))
+        checkpoints = sorted((directory/"daily_reversal_history").glob("*-v2-squeeze.json"))
         partial = read(checkpoints[-1]) if checkpoints else {}
         return dict(model=2, scanning=True, scanned=len(partial.get("done",[])),
                     count=0, rows=[])
@@ -168,15 +196,15 @@ def board(directory, symbol=None, queue=()):
     hits = {r["symbol"]:len(r.get("scanners",[])) for r in queue}
     def key(p):
         fresh = sum(0 <= time.time()-p.get(k,{}).get("at",0)/1000 < 3600 for k in ("volume","tape"))
-        return (p.get("state") in TERMINAL, p.get("state") in ("Swing breached","Body breached"),
-                not p.get("confirmed"), -hits.get(p["symbol"],0),
+        return (finished(p), p.get("state") in ("Swing breached","Body breached"),
+                not p.get("confirmed"), not watching(p), -hits.get(p["symbol"],0),
                 -fresh if p["side"]=="Long" else 0, -p["observed"], p["symbol"])
     if symbol:
         matches = sorted((p for p in plans if p["symbol"]==symbol),key=key)
         return dict(matches[0], other=matches[1:]) if matches else None
     active = {}
     for p in sorted(plans,key=key):
-        if p.get("state") not in TERMINAL:
+        if not finished(p):
             active.setdefault(p["symbol"],p)
     return dict(model=2,day=data["day"],count=len(active),scanned=data["scanned"],
                 rows=list(active.values())[:10])
@@ -187,7 +215,7 @@ async def advance(directory, market, data, now):
     until = int((now.timestamp()-10)//300)*300
     symbols = {}
     for p in plans.values():
-        if p.get("state") in TERMINAL:
+        if finished(p):
             continue
         start = datetime.fromisoformat(p["day"]).replace(tzinfo=ET,hour=20)
         cursor = max(int(start.timestamp()), p.get("checked",0)//1000, data.get("cursor",0)-600)
@@ -231,7 +259,7 @@ async def refresh(directory, market, now):
     data = read(path)
     if data.get("model") != 2:
         data = dict(plans={})
-    if data.get("day") != day:
+    if data.get("day") != day or not data.get("squeezeEnabled"):
         if data.get("day"):
             await advance(directory,market,data,now)
             await asyncio.to_thread(write,directory/"daily_reversal_history"/(data["day"]+"-resolved.json"),data)
@@ -241,7 +269,7 @@ async def refresh(directory, market, now):
             raise RuntimeError("Empty daily universe")
         archive = directory / "daily_reversal_history"
         archive.mkdir(exist_ok=True)
-        checkpoint = archive / (day+"-v2.json")
+        checkpoint = archive / (day+"-v2-squeeze.json")
         batch = read(checkpoint)
         averages = batch.get("averages", {})
         ideas = batch.get("ideas", {})
@@ -256,12 +284,23 @@ async def refresh(directory, market, now):
             done.update(names)
             await asyncio.to_thread(write, checkpoint, dict(day=day, ideas=ideas, done=sorted(done),averages=averages))
             await asyncio.sleep(.25)
-        plans = {k:p for k,p in data["plans"].items() if p.get("state") not in TERMINAL}
+        plans = {k:p for k,p in data["plans"].items() if not finished(p) or p.get("day")==day}
         for s,idea in ideas.items():
-            plans[day+":"+s] = dict(idea,symbol=s)
+            key = day+":"+s
+            if key in plans:
+                # Preserve the frozen plan on a same-session upgrade. Replay only
+                # when adding a watch, so an earlier crossing cannot be missed.
+                prior = plans[key]
+                if not idea.get("squeeze") or prior["side"] != "Long":
+                    continue
+                plans[key] = {k:v for k,v in prior.items() if k not in
+                              ("checked","confirmed","marks","reached","state")}
+                plans[key]["squeeze"] = idea["squeeze"]
+            else:
+                plans[key] = dict(idea,symbol=s)
         for plan in plans.values():
             plan["current50"] = averages.get(plan["symbol"])
-        data = dict(model=2,day=day,plans=plans,scanned=len(done),cursor=int(end.timestamp()))
+        data = dict(model=2,squeezeEnabled=True,day=day,plans=plans,scanned=len(done),cursor=int(end.timestamp()))
         LOG.info("Daily reversal %s · %s ideas / %s symbols", day, len(ideas), len(done))
     await advance(directory,market,data,now)
     await asyncio.to_thread(write, path, data)

@@ -89,10 +89,13 @@ type DailyPlan={
   stops:{price:number;label:string;risk:number;ratios:number[]}[];
   state?:string;checked?:number;confirmed?:number;other?:DailyPlan[];
   volume?:Participation;tape?:Participation;current50?:number;
+  squeeze?:{top:number;bottom:number;origin:string;reference:number;ready:string;retest:string;
+    entered?:number;crossed?:number;expired?:number;reaction?:string}[];
   marks?:{tap?:number;sweep?:number;rejection?:number}[];
 };
 
 function stage(p:DailyPlan){
+  if(p.state==="Completed"&&p.squeeze?.some(z=>!z.crossed&&!z.expired))return "Completed · Squeeze watch";
   if(p.state==="Completed"||p.state==="Invalidated"||p.state?.includes("breached"))return p.state;
   return p.confirmed?"Confirmed":p.checked?"Watching":"Detected";
 }
@@ -115,6 +118,13 @@ function DailyReview({plan:p}:{plan:DailyPlan}):ReactElement{
         {m?.rejection?" · Rejected":""}
       </div>;
     })}
+    {p.squeeze?.map(z=><div key={z.origin} style={{marginBlock:7,borderLeft:"2px solid #fbbf24",paddingLeft:7}}>
+      <strong>{z.expired?"Watch expired":z.crossed?"High swept":"Potential short squeeze"} · {price(z.bottom)}–{price(z.top)}</strong>
+      <div>{z.origin} swept {price(z.reference)}. Retest rejected {z.retest}. Bearish structure confirmed by {z.ready}.</div>
+      {z.crossed?<div>{clock(z.crossed)} · {z.reaction} {price(z.top)} on 5m.</div>:!z.expired&&
+        <div>{z.entered?"Zone reached. ":""}Watch for a break above {price(z.top)} with rising volume and a close above. A close back below warns of rejection.</div>}
+      <small>Possible stop orders above the high. Short covering unverified.</small>
+    </div>)}
     {p.current50!=null&&<small>Latest closed 50 SMA {price(p.current50)} · original levels frozen</small>}
     {!p.targets.some(t=>t.id===1)&&<div>No confirmed opposing zone ahead.</div>}
     <div>{p.volume?p.volume.text+" · "+clock(p.volume.at):"No recorded volume expansion"}</div>
@@ -158,7 +168,7 @@ export function IdeaList({open}:{open:(symbol:string,tf:string)=>void}){
       <div>{data.daily.rows.length} of {data.daily.count} active · before CSMA filtering</div>
       {data.daily.rows.map(p=><button key={p.symbol} type="button" onClick={()=>open(p.symbol,"1d")}
         style={{display:"block",background:"transparent",border:0,color:p.side==="Long"?"#59e2bf":"#ffab91",cursor:"pointer",padding:"4px 0"}}>
-        {p.symbol} · {p.side} · {price(p.entry)} · {stage(p)}
+        {p.symbol} · {p.side} · {price(p.entry)} · {stage(p)}{p.state!=="Completed"&&p.squeeze?.some(z=>!z.crossed&&!z.expired)?" · Squeeze watch":""}
       </button>)}
     </div>}
     {!error&&data&&<ScannerQueue rows={data.queue??[]} open={open}/>}

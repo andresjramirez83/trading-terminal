@@ -377,3 +377,43 @@ export function activeSellerZones(tracked:readonly TrackedHigh[], live?:Bar){
 export function visibleSellerZones(tracked:readonly TrackedHigh[],tf:string,live?:Bar):TrackedHigh[]{
   return activeSellerZones(tracked,live).map(z=>({...z,color:"#d1d5db",fill:"#d1d5db20"}));
 }
+
+// Daily watch only. A rejection is observable, the size of any short position is not.
+// Use canonical seconds and return indices into the same closed history.
+export function dailySqueezeWatches(
+  bars: readonly {time:unknown;high:number;low:number;close:number}[],
+  points: readonly StructurePoint[], last:number, breaks:readonly StructureBreak[]
+){
+  const watches:{origin:number;bottom:number;top:number;reference:number;retest:number;ready:number;taken?:number}[]=[];
+  const highs=swingHighs(bars,points,last,breaks);
+  const index=new Map(bars.map((b,i)=>[Number(b.time)*1000,i]));
+  const seen=new Set<number>();
+  for(const h of highs){
+    if(!h.external||h.bosAt===undefined)continue;
+    const i=index.get(h.time), bos=index.get(h.bosAt), confirmed=index.get(h.confirmedAt);
+    if(i===undefined||bos===undefined||confirmed===undefined||i+2>last||seen.has(i))continue;
+    const peak=bars[i],top=peak.high,bottom=bars[i+1].high;
+    if(bottom>=top||bars[bos].close>=peak.low)continue;
+    // Select the highest intact, previously confirmed high swept and closed back under.
+    let reference=-Infinity;
+    for(const p of points){
+      if(p.side!=="high"||p.index<0||p.index>=i||p.confirmationIndex>=i)continue;
+      const level=bars[p.index].high;
+      if(level<=reference||top<=level||peak.close>=level||peak.low>level)continue;
+      if(!bars.slice(p.index+1,i).some(b=>b.high>level))reference=level;
+    }
+    if(!Number.isFinite(reference))continue;
+    let retest:number|undefined,taken:number|undefined;
+    for(let j=i+2;j<=last;j++){
+      const b=bars[j];
+      if(b.high>top){taken=j;break;}
+      if(b.high>=bottom&&b.close<bottom)retest??=j;
+    }
+    if(retest===undefined)continue;
+    const ready=Math.max(bos,confirmed,retest);
+    if(ready>last||(taken!==undefined&&taken<=ready))continue;
+    seen.add(i);
+    watches.push({origin:i,bottom,top,reference,retest,ready,taken});
+  }
+  return watches.sort((a,b)=>a.top-b.top);
+}
